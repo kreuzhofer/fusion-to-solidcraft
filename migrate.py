@@ -24,6 +24,12 @@ import subprocess
 import sys
 
 HOME = os.path.expanduser("~")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    # ends the solidcraft.exe the CLI starts on Windows too when a call times out
+    from timeline_to_solidcraft import cli_run
+except ImportError:
+    cli_run = subprocess.run
 
 
 def find_cli():
@@ -61,7 +67,7 @@ VOLUME_TOL = 1e-3  # relative
 
 
 def run_cli(cli, args, timeout=300):
-    p = subprocess.run(
+    p = cli_run(
         [cli] + args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
         cwd=os.path.dirname(cli) or None,
     )

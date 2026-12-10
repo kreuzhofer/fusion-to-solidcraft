@@ -70,6 +70,38 @@ def find_cli():
 DEFAULT_CLI = find_cli()
 
 
+def kill_tree(proc):
+    """End a CLI process and what it started. On Windows solidcraft-cli.exe runs the work in a
+    child solidcraft.exe; killing only the wrapper leaves the child running (an `eval` computes on
+    to the end, an `mcp` session waits for input), each with gigabytes of memory."""
+    if os.name == "nt" and proc.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def cli_run(cmd, timeout=None, capture_output=True, **kw):
+    """subprocess.run with captured output, except that a timeout also ends the process tree.
+    Raises subprocess.TimeoutExpired like subprocess.run."""
+    kw.setdefault("stdin", subprocess.DEVNULL)
+    if capture_output:
+        kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with subprocess.Popen(cmd, **kw) as p:
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(p)
+            try:
+                p.communicate(timeout=30)
+            except Exception:
+                pass
+            raise
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 # Fusion's FeatureOperations enum arrives as a number; these are its documented values.
 OPERATION = {
     "0": "join", "1": "cut", "2": "intersect", "3": "new", "4": "new",
@@ -457,7 +489,7 @@ def target_profiles(name, ctx):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({"commands": cmds + [{"command": "sketch.inspect", "params": {}}]}, fh)
-        p = subprocess.run([cli, "run", tmp, "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+        p = cli_run([cli, "run", tmp, "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=120, cwd=os.path.dirname(cli) or None)
         res = json.loads(p.stdout)
         res = res.get("results", res) if isinstance(res, dict) else res
@@ -1692,7 +1724,7 @@ def _cli_json(cli, args, cmds):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({"commands": cmds}, fh)
-        p = subprocess.run([cli, args[0], tmp] + list(args[1:]), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        p = cli_run([cli, args[0], tmp] + list(args[1:]), capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=LOCKSTEP_TIMEOUT_S, cwd=os.path.dirname(cli) or None)
         txt = (p.stdout or "").strip()
         if not txt[:1] in ("{", "["):
@@ -1825,7 +1857,8 @@ class Session(object):
 
     def close(self):
         try:
-            self.proc.kill()
+            kill_tree(self.proc)   # on Windows the session itself is a child of the CLI
+            self.proc.stdin.close()
             self.proc.wait(timeout=10)
         except Exception:
             pass
@@ -2917,7 +2950,7 @@ def verify(cli, script_path):
     # The CLI runs from its own directory, so the script must be addressed absolutely.
     script_path = os.path.abspath(script_path)
     try:
-        p = subprocess.run([cli, "eval", script_path], capture_output=True, text=True, encoding="utf-8", errors="replace",
+        p = cli_run([cli, "eval", script_path], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=VERIFY_TIMEOUT_S, cwd=os.path.dirname(cli) or None)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "timeout"}
@@ -3114,7 +3147,7 @@ def geometry_fallback(timeline_path, out_path, report, cli, export_step=None):
         rec["error"] = v.get("error")
     else:
         try:
-            subprocess.run([cli, "run", os.path.abspath(geo_json), "--save", os.path.abspath(geo_sc),
+            cli_run([cli, "run", os.path.abspath(geo_json), "--save", os.path.abspath(geo_sc),
                             "--quiet"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
                            cwd=os.path.dirname(cli) or None)
         except Exception as e:
@@ -3232,14 +3265,14 @@ def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None
                 # Crosslink 2026-11-16: --results instead of --quiet: file.insert_step answers
                 # with warnings (a body imported as surfaces, a body left out and why), which
                 # are SolidCraft's own reasons for an import that differs from Fusion.
-                r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save", os.path.abspath(sc_path),
+                r = cli_run([cli, "run", os.path.abspath(out_path), "--save", os.path.abspath(sc_path),
                                     "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
                                    cwd=os.path.dirname(cli) or None)
                 if r.returncode != 0 and not os.path.exists(sc_path):
                     # SolidCraft writes nothing when a feature fails on replay; keep the design
                     # anyway (the bodies are what was measured) and say so in the report.
                     report["sc_replay_errors"] = (r.stderr or "").strip()[:800]
-                    r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save",
+                    r = cli_run([cli, "run", os.path.abspath(out_path), "--save",
                                         os.path.abspath(sc_path), "--results", "--allow-errors"],
                                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
                                        cwd=os.path.dirname(cli) or None)

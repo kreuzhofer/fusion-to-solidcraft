@@ -34,15 +34,16 @@ import sys
 HOME = os.path.expanduser("~")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
-    from timeline_to_solidcraft import find_cli
+    from timeline_to_solidcraft import find_cli, cli_run
 except ImportError:
     def find_cli():
         return os.environ.get("SOLIDCRAFT_CLI", "solidcraft-cli")
+    cli_run = subprocess.run
 
 
 def run_cli(cli, args, timeout=600):
     try:
-        p = subprocess.run([cli] + args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        p = cli_run([cli] + args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
                            cwd=os.path.dirname(cli) or None)
         return p.returncode, p.stdout or "", p.stderr or ""
     except subprocess.TimeoutExpired:
