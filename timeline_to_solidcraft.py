@@ -589,6 +589,7 @@ def _emit_extrude_one(step, out, ctx):
             got = (ctx.get("names") or {}).get(owners.pop())
             if got:
                 params["face_body"] = got
+        _set_targets(params, step, ctx)
     elif not step.get("profiles"):
         # Without a recorded profile the extrude would take whatever sketch came last: in run 6
         # none of the 171 such extrudes came out right. It is a face of the body that Fusion
@@ -596,6 +597,7 @@ def _emit_extrude_one(step, out, ctx):
         raise Skip("extrude starts from a face of the body, which was not recorded")
     else:
         params.update({"profiles": profiles_param(step, ctx), "operation": op_of(step)})
+        _set_targets(params, step, ctx)
     if ctx.get("use_sketch"):
         params["sketch"] = ctx.pop("use_sketch")
     if "profiles" in params and params.get("profiles") is None:
@@ -604,7 +606,13 @@ def _emit_extrude_one(step, out, ctx):
     if t and not str(t).startswith("0"):
         params["taper"] = t
     if str(step.get("extent_type")) == "2" or step.get("is_symmetric") in (True, "True"):
+        # Crosslink 2026-12-11: a symmetric Fusion extrude's own distance is what each side
+        # measures, same as typed into the dialog -- the engine's default instead splits that
+        # one number in half between the two sides, quietly halving the solid's whole thickness.
+        # A real design's Extrude22 (the symmetric depth of a hinge knuckle) built at half its
+        # true volume this way, matched to Fusion's recorded delta only at the doubled figure.
         params["direction"] = "symmetric"
+        params["convention"] = "legacy_per_side"
     d2 = expr(step.get("distance_two"))
     if d2:
         params["distance2"] = d2
@@ -642,6 +650,59 @@ def _only_body(step, ctx):
     if name in (ctx.get("groups") or {}):
         return None
     return (ctx.get("names") or {}).get(name)
+
+
+def _set_targets(params, step, ctx):
+    """Restrict a join/cut/intersect extrude to the bodies Fusion actually joined it with.
+
+    Without `targets`, `solid.extrude`'s join/cut/intersect takes every body the new volume
+    touches on each rebuild. Fusion instead keeps its own participant list (a Join From Face's
+    body, or the bodies shown when the feature ran) -- two bodies can touch without Fusion
+    joining them into one, which a default-to-every-touching-body extrude gets wrong (Crosslink
+    2026-12-10: Extrude4 of a real design merged two always-separate bodies into one).
+    """
+    if op_of(step) not in ("join", "cut", "intersect"):
+        return
+    x = step.get("x") or {}
+    bs = x.get("bodies") or []
+    fusion_bodies = ctx.get("fusion_bodies") or []
+    fusion_names = {b.get("name") for b in fusion_bodies}
+    names = ctx.get("names") or {}
+    pairs = getattr(names, "pairs", None) or []
+    groups = ctx.get("groups") or {}
+    after_by_name = {}
+    for b in step.get("bodies_after") or []:
+        after_by_name.setdefault(b.get("name"), []).append(b)
+    before_by_name = {}
+    for i, fb in enumerate(fusion_bodies):
+        before_by_name.setdefault(fb.get("name"), []).append(i)
+    targets = []
+    for b in bs:
+        name = b.get("name")
+        if not name or name in groups or name not in fusion_names:
+            continue
+        got = names.get(name)
+        before = before_by_name.get(name) or []
+        if len(before) > 1:
+            # Fusion can have two bodies of one name (a split leaves "Top Cover" and "Top
+            # Cover"); `names[name]` then stands for whichever was paired last, which is not
+            # always the one this step names. `x.bodies` carries this participant's own volume
+            # after the step, which matches one entry of `bodies_after`'s own same-named group
+            # at the same position its body holds among Fusion's bodies before the step
+            # (Crosslink 2026-12-10: Extrude21 of a real design joined into the wrong one).
+            after = after_by_name.get(name) or []
+            bv = b.get("volume_mm3")
+            k = next((j for j, ab in enumerate(after)
+                      if bv is not None and ab.get("volume_mm3") is not None
+                      and abs(ab["volume_mm3"] - bv) <= max(1e-6, 1e-6 * abs(bv))), None)
+            if k is not None and k < len(before):
+                pr = pairs[before[k]] if before[k] < len(pairs) else None
+                if pr:
+                    got = pr[0]
+        if got and got not in targets:
+            targets.append(got)
+    if targets:
+        params["targets"] = targets
 
 
 def emit_fillet(step, out, ctx):
@@ -2531,7 +2592,10 @@ def translate(doc, with_constraints=False, cli=None):
     for p in order_parameters(doc.get("parameters", [])):
         expression, used = resolve(p["expression"])
         prm = {"name": p["name"], "expression": expression}
-        if p.get("unit"):
+        if "unit" in p:
+            # an empty string is a real answer here, not "no opinion": the engine defaults an
+            # untagged parameter to mm, so a dimensionless Fusion parameter (a count, unit "")
+            # must say so explicitly or every later `count * length` turns into an area.
             prm["unit"] = p["unit"]
         if p.get("comment"):
             prm["comment"] = p["comment"]
@@ -2603,6 +2667,28 @@ def translate(doc, with_constraints=False, cli=None):
         # the script as a whole still builds.
         if cli and rec.get("status") == "translated" and len(cmds) > mark:
             built, err = lockstep(cli, cmds)
+            if err and kind == "FilletFeature":
+                # Crosslink 2026-12-11: a rolling-ball fillet that would consume a whole face is
+                # refused, but names the largest radius that does fit ("it builds at a radius of
+                # X mm"). Dropping the whole step instead leaves the face unrounded and bigger
+                # than Fusion's, which a later face-picked feature measures from; the error then
+                # cascades, growing, through everything built on that body since (Crosslink
+                # 2026-12-11: Extrude58 of a real design diverged two features after exactly this
+                # fillet failed, far from the fillet itself). Retrying once at the reported radius
+                # recovers a visually negligible approximation instead of that cascade.
+                m = re.search(r"step (\d+) \(solid\.fillet\):.*builds at a radius of ([\d.]+) ?mm",
+                               err)
+                if m and 1 <= int(m.group(1)) <= len(cmds):
+                    idx = int(m.group(1)) - 1
+                    retry_cmds = list(cmds)
+                    retry_cmds[idx] = dict(retry_cmds[idx],
+                                           params=dict(retry_cmds[idx]["params"],
+                                                       radius=float(m.group(2))))
+                    retried, retry_err = lockstep(cli, retry_cmds)
+                    if not retry_err:
+                        cmds[:] = retry_cmds
+                        built, err = retried, None
+                        rec["radius_reduced_to_mm"] = float(m.group(2))
             if err:
                 del cmds[mark:]
                 rec.update(status="build-failed", reason=err)
@@ -2612,6 +2698,21 @@ def translate(doc, with_constraints=False, cli=None):
                     ctx["sketches"].discard(nm)
                     (ctx.get("sc_sketch") or {}).pop(nm, None)
             else:
+                if kind == "Sketch" and (ctx.get("sc_sketch") or {}).get(
+                        (step.get("sketch") or {}).get("name")):
+                    # Crosslink 2026-12-10: the guess above counts only the sketch.create calls
+                    # this script itself issued. A face-picked extrude can make SolidCraft create
+                    # a sketch of its own that this script never asked for (seen after a Press
+                    # Pull extrude); from there on every guessed name is one or more off, and a
+                    # later feature's profile picks land on a stranger's sketch instead of its
+                    # own. Ask the engine what it actually just called this one.
+                    nm = (step.get("sketch") or {}).get("name")
+                    real, err = _cli_json(cli, ["eval"], cmds)
+                    sks = (real or {}).get("sketches") or []
+                    if not err and sks:
+                        newest = max(sks, key=lambda s: s.get("id", -1))
+                        if newest.get("name") and newest["name"] != ctx["sc_sketch"][nm]:
+                            ctx["sc_sketch"][nm] = newest["name"]
                 # Which of the rebuild's features this step became: a later pattern names them.
                 tl = lockstep_timeline.get(threading.get_ident()) or []
                 seen = ctx.setdefault("sc_tl_len", 0)
