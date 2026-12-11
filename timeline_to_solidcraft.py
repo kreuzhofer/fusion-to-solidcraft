@@ -3253,6 +3253,9 @@ def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None
         json.dump(script, fh, indent=2)
     with open(os.path.splitext(out_path)[0] + ".coverage.json", "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2)
+    # The step-by-step checks are over: free the session's design (gigabytes for a large
+    # assembly) before verify and the save load the whole script once more.
+    end_session()
 
     if do_verify:
         report["verify"] = verify(cli, out_path)
