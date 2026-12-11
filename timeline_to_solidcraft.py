@@ -589,6 +589,7 @@ def _emit_extrude_one(step, out, ctx):
             got = (ctx.get("names") or {}).get(owners.pop())
             if got:
                 params["face_body"] = got
+        _set_targets(params, step, ctx)
     elif not step.get("profiles"):
         # Without a recorded profile the extrude would take whatever sketch came last: in run 6
         # none of the 171 such extrudes came out right. It is a face of the body that Fusion
@@ -596,6 +597,7 @@ def _emit_extrude_one(step, out, ctx):
         raise Skip("extrude starts from a face of the body, which was not recorded")
     else:
         params.update({"profiles": profiles_param(step, ctx), "operation": op_of(step)})
+        _set_targets(params, step, ctx)
     if ctx.get("use_sketch"):
         params["sketch"] = ctx.pop("use_sketch")
     if "profiles" in params and params.get("profiles") is None:
@@ -642,6 +644,34 @@ def _only_body(step, ctx):
     if name in (ctx.get("groups") or {}):
         return None
     return (ctx.get("names") or {}).get(name)
+
+
+def _set_targets(params, step, ctx):
+    """Restrict a join/cut/intersect extrude to the bodies Fusion actually joined it with.
+
+    Without `targets`, `solid.extrude`'s join/cut/intersect takes every body the new volume
+    touches on each rebuild. Fusion instead keeps its own participant list (a Join From Face's
+    body, or the bodies shown when the feature ran) -- two bodies can touch without Fusion
+    joining them into one, which a default-to-every-touching-body extrude gets wrong (Crosslink
+    2026-12-10: Extrude4 of a real design merged two always-separate bodies into one).
+    """
+    if op_of(step) not in ("join", "cut", "intersect"):
+        return
+    x = step.get("x") or {}
+    bs = x.get("bodies") or []
+    fusion_names = {b.get("name") for b in ctx.get("fusion_bodies") or []}
+    names = ctx.get("names") or {}
+    groups = ctx.get("groups") or {}
+    targets = []
+    for b in bs:
+        name = b.get("name")
+        if not name or name in groups or name not in fusion_names:
+            continue
+        got = names.get(name)
+        if got and got not in targets:
+            targets.append(got)
+    if targets:
+        params["targets"] = targets
 
 
 def emit_fillet(step, out, ctx):
@@ -2531,7 +2561,10 @@ def translate(doc, with_constraints=False, cli=None):
     for p in order_parameters(doc.get("parameters", [])):
         expression, used = resolve(p["expression"])
         prm = {"name": p["name"], "expression": expression}
-        if p.get("unit"):
+        if "unit" in p:
+            # an empty string is a real answer here, not "no opinion": the engine defaults an
+            # untagged parameter to mm, so a dimensionless Fusion parameter (a count, unit "")
+            # must say so explicitly or every later `count * length` turns into an area.
             prm["unit"] = p["unit"]
         if p.get("comment"):
             prm["comment"] = p["comment"]
