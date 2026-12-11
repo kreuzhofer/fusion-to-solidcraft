@@ -97,7 +97,24 @@ Which designs are read:
 - Grades per design: `exact`, `exact-with-frozen-steps`, `partial-but-matching`, `imported-as-is`,
   `volume-mismatch`, checked against Fusion's own measurements body by body.
 - Every design that does not come back right with history also gets `<design>.geometry.sc`: its exact final shape.
+- A parameter with Fusion's unit `""` (a plain count, no dimension) sent no `unit` at all, so the engine defaulted
+  it to `mm`; mixed with an explicit length in the same formula, that turned a length into an area and the
+  parameter failed to add (`golden/run_golden.py`: `DimensionlessParameter`).
+- A join, cut or intersect extrude now passes `targets`, built from the bodies Fusion's own feature recorded, so it
+  only touches those; without it, the engine joined every body the new volume happened to touch, merging bodies
+  Fusion kept separate (`golden/run_golden.py`: `ExtrudeTargets`).
 - Bodies end up in the components Fusion had them in, with Fusion's body names.
+- A sketch's name in SolidCraft is now read back from the engine after it is confirmed built, not assumed from how
+  many `sketch.create` calls this script itself issued. A face-picked extrude can make SolidCraft create a sketch
+  of its own that the script never asked for; from there every later sketch's assumed name was one or more off,
+  and a later feature's profile picks silently landed on a stranger's sketch instead of its own
+  (`golden/run_golden.py`: `SketchNamingDrift`).
+- A join/cut/intersect that Fusion recorded against one of two bodies sharing a name (a split
+  that left "Top Cover" and "Top Cover") now lands on the one it actually named, found by that
+  participant's own volume after the step, not by name alone -- a name shared by two bodies only
+  ever stood for whichever was paired last. The total volume can still come out close to right
+  even when the growth lands on the wrong one, so only checking each body's own volume catches
+  it (`golden/run_golden.py`: `SameNameTargets`).
 - Writes `state-wanted.json` (what the next extraction should fetch) after every run.
 - `--jobs`, `--verify-timeout` and an automatic second try of designs that ran out of time.
 - A later run builds only designs whose input changed since the last one (`--full` builds all).
