@@ -54,6 +54,9 @@ Reading more of each design:
 - Timeline groups are expanded before reading (a whole history inside one collapsed group used to come out as a
   single step).
 - Extrude profiles that cannot be read in the finished model (Press Pull) are read with the model rolled back.
+- A text parameter (Fusion's "Text" type, used for engraving) has no numeric `.value` and threw reading it, which
+  aborted the whole parameters loop and silently lost every parameter after it in Fusion's list order, numeric or
+  not. Only that one parameter is skipped now.
 
 Geometry from Fusion where a step cannot be rebuilt:
 - After a base or derive feature, and for every step the rebuild asks for (`STATE_WANTED`), the bodies the step
