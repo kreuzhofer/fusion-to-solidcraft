@@ -1835,6 +1835,7 @@ class Session(object):
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      cwd=os.path.dirname(cli) or None)
         self.buf, self.rid = b"", 0
+        self.builds, self.mem_checked = 0, time.time()
         # Windows' select() takes sockets only: on a pipe it fails with "OSError: [WinError 10093]
         # Either the application has not called WSAStartup", so every check fell back to `eval`.
         # There a thread reads the pipe into a queue and rpc() waits on the queue instead.
@@ -2048,13 +2049,84 @@ def end_session():
         s.close()
 
 
+SESSION_MAX_BYTES = None     # set in main(): --session-max-gb, or a share of the machine's memory
+SESSION_MEM_EVERY_S = 60     # how often a session's memory is looked at
+SESSION_MIN_BUILDS = 20      # checks a session gets after a start before it may be restarted
+
+
+def physical_memory():
+    """-> bytes of RAM, or None"""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + \
+                           [(n, ctypes.c_ulonglong) for n in ("total", "avail", "page_total", "page_avail",
+                                                              "virt_total", "virt_avail", "ext_avail")]
+            m = MemoryStatus()
+            m.dwLength = ctypes.sizeof(MemoryStatus)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+                return m.total
+            return None
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except Exception:
+        return None
+
+
+def tree_memory(pid):
+    """-> bytes held by a process and its children (Windows: private bytes, which also counts
+    what was paged out; elsewhere resident size), or None"""
+    try:
+        if os.name == "nt":
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Process -Filter \"ProcessId={0} or ParentProcessId={0}\" "
+                 "| ForEach-Object {{ $_.PrivatePageCount }}".format(int(pid))],
+                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL).stdout
+            return sum(int(x) for x in out.split() if x.isdigit())
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss="], capture_output=True, text=True,
+                             timeout=30).stdout
+        total = 0
+        for line in out.splitlines():
+            p = line.split()
+            if len(p) == 3 and str(pid) in (p[0], p[1]):
+                total += int(p[2]) * 1024
+        return total
+    except Exception:
+        return None
+
+
+def _session_too_big(s, st):
+    """A session keeps everything it was asked to do (undo history): on a large assembly it
+    grew past 39 GB on a 64 GB machine before the system began to kill processes. Past the
+    limit it is ended; the next check starts a fresh one, which costs one replay of the script
+    and changes no result."""
+    if not SESSION_MAX_BYTES or s.builds < SESSION_MIN_BUILDS or \
+            time.time() - s.mem_checked < SESSION_MEM_EVERY_S:
+        return False
+    s.mem_checked = time.time()
+    used = tree_memory(s.proc.pid)
+    if not used:
+        return False
+    st["session_memory_peak_gb"] = round(max(st.get("session_memory_peak_gb", 0), used / 2 ** 30), 2)
+    if used <= SESSION_MAX_BYTES:
+        return False
+    st["session_memory_restarts"] = st.get("session_memory_restarts", 0) + 1
+    return True
+
+
 def _lockstep_session(cli, cmds):
     """-> (bodies, None), (None, error), or None when the session could not do it"""
     tid = threading.get_ident()
     try:
         s = lockstep_sessions.get(tid)
+        if s is not None and _session_too_big(s, lockstep_stats.setdefault(tid, {})):
+            end_session()
+            s = None
         if s is None:
             s = lockstep_sessions[tid] = Session(cli)
+        s.builds += 1
         bodies, tl, err = s.build(cmds)
         if err:
             return None, err.splitlines()[0][:300] if err.strip() else "no output"
@@ -3375,7 +3447,7 @@ def utf8_output():
 
 
 def main():
-    global LOCKSTEP_TIMEOUT_S, VERIFY_TIMEOUT_S
+    global LOCKSTEP_TIMEOUT_S, VERIFY_TIMEOUT_S, SESSION_MAX_BYTES
     ap = argparse.ArgumentParser()
     ap.add_argument("input", help=".timeline.json file, or a folder with --all")
     ap.add_argument("-o", "--out", default=None)
@@ -3394,6 +3466,10 @@ def main():
     ap.add_argument("--verify-timeout", type=int, default=VERIFY_TIMEOUT_S, metavar="SECONDS",
                     help="longest a build check may take, for the final build and for each step "
                          "(default %(default)s). Raise it for big assemblies or a slow machine.")
+    ap.add_argument("--session-max-gb", type=float, default=None, metavar="GB",
+                    help="restart a step-by-step session whose SolidCraft process holds more than "
+                         "this (default: the machine's memory / (2 x (jobs + 1)), 16 GB on 64 GB "
+                         "with one job; 0 = no limit)")
     ap.add_argument("--no-retry", action="store_true",
                     help="with --all: do not try designs that timed out again one at a time")
     ap.add_argument("--full", action="store_true",
@@ -3402,6 +3478,11 @@ def main():
     args = ap.parse_args()
 
     LOCKSTEP_TIMEOUT_S = VERIFY_TIMEOUT_S = max(1, args.verify_timeout)
+    if args.session_max_gb is not None:
+        SESSION_MAX_BYTES = int(args.session_max_gb * 2 ** 30) or None
+    else:
+        ram = physical_memory()
+        SESSION_MAX_BYTES = int(ram / (2 * (max(1, args.jobs) + 1))) if ram else None
 
     if args.verify and not os.path.exists(args.cli):
         sys.exit("solidcraft-cli not found at {}".format(args.cli))
