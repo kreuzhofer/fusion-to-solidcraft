@@ -3130,6 +3130,53 @@ def geometry_fallback(timeline_path, out_path, report, cli, export_step=None):
         json.dump(report, fh, indent=2)
 
 
+def save_sc_file(cli, out_path, sc_path, report):
+    """Crosslink 2026-11-15: keep the design itself, not only the script that makes it, so it
+    can be opened in SolidCraft: <design>.sc next to the script. Partial rebuilds are saved
+    too; the report says which they are. Mutates report in place."""
+    if (report.get("verify") or {}).get("bodies") or (report.get("verify") or {}).get("meshes"):
+        if os.path.exists(sc_path):
+            # Crosslink 2026-12-12: a .sc from an earlier run at this same path must not be
+            # mistaken for this run's result. The checks below read os.path.exists(sc_path) to
+            # tell whether *this* save wrote something; left over from before, it made a failed
+            # save look as if it had succeeded (skipping the --allow-errors retry below, and
+            # reporting the stale file as sc_file with no error at all) -- on any repeat run
+            # into the same --outdir, which is the usual way to run this.
+            os.remove(sc_path)
+        try:
+            # Crosslink 2026-11-16: --results instead of --quiet: file.insert_step answers with
+            # warnings (a body imported as surfaces, a body left out and why), which are
+            # SolidCraft's own reasons for an import that differs from Fusion.
+            r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save", os.path.abspath(sc_path),
+                                "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                               cwd=os.path.dirname(cli) or None)
+            if r.returncode != 0 and not os.path.exists(sc_path):
+                # SolidCraft writes nothing when a feature fails on replay; keep the design
+                # anyway (the bodies are what was measured) and say so in the report.
+                report["sc_replay_errors"] = (r.stderr or "").strip()[:800]
+                r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save",
+                                    os.path.abspath(sc_path), "--results", "--allow-errors"],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                                   cwd=os.path.dirname(cli) or None)
+            warned = []
+            try:
+                results = json.loads(r.stdout)
+            except Exception:
+                results = []
+            for k, res in enumerate(results if isinstance(results, list) else []):
+                if isinstance(res, dict) and res.get("warnings"):
+                    warned.append({"command": k, "file": os.path.basename(res.get("path") or ""),
+                                   "count": len(res["warnings"]),
+                                   "warnings": [str(w)[:400] for w in res["warnings"][:8]]})
+            if warned:
+                report["import_warnings"] = warned
+        except Exception:
+            pass
+        report["sc_file"] = os.path.basename(sc_path) if os.path.exists(sc_path) else None
+    elif os.path.exists(sc_path):
+        os.remove(sc_path)      # a design file from an earlier run that no longer builds
+
+
 def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None):
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)
@@ -3223,43 +3270,8 @@ def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None
 
     if do_verify:
         report["verify"] = verify(cli, out_path)
-        # Crosslink 2026-11-15: keep the design itself, not only the script that makes it, so
-        # it can be opened in SolidCraft: <design>.sc next to the script. Partial rebuilds are
-        # saved too; the report says which they are.
         sc_path = os.path.splitext(out_path)[0] + ".sc"
-        if (report["verify"] or {}).get("bodies") or (report["verify"] or {}).get("meshes"):
-            try:
-                # Crosslink 2026-11-16: --results instead of --quiet: file.insert_step answers
-                # with warnings (a body imported as surfaces, a body left out and why), which
-                # are SolidCraft's own reasons for an import that differs from Fusion.
-                r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save", os.path.abspath(sc_path),
-                                    "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-                                   cwd=os.path.dirname(cli) or None)
-                if r.returncode != 0 and not os.path.exists(sc_path):
-                    # SolidCraft writes nothing when a feature fails on replay; keep the design
-                    # anyway (the bodies are what was measured) and say so in the report.
-                    report["sc_replay_errors"] = (r.stderr or "").strip()[:800]
-                    r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save",
-                                        os.path.abspath(sc_path), "--results", "--allow-errors"],
-                                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-                                       cwd=os.path.dirname(cli) or None)
-                warned = []
-                try:
-                    results = json.loads(r.stdout)
-                except Exception:
-                    results = []
-                for k, res in enumerate(results if isinstance(results, list) else []):
-                    if isinstance(res, dict) and res.get("warnings"):
-                        warned.append({"command": k, "file": os.path.basename(res.get("path") or ""),
-                                       "count": len(res["warnings"]),
-                                       "warnings": [str(w)[:400] for w in res["warnings"][:8]]})
-                if warned:
-                    report["import_warnings"] = warned
-            except Exception:
-                pass
-            report["sc_file"] = os.path.basename(sc_path) if os.path.exists(sc_path) else None
-        elif os.path.exists(sc_path):
-            os.remove(sc_path)      # a design file from an earlier run that no longer builds
+        save_sc_file(cli, out_path, sc_path, report)
         with open(os.path.splitext(out_path)[0] + ".coverage.json", "w", encoding="utf-8") as fh:
             json.dump(report, fh, indent=2)
     if lockstep_stats.get(threading.get_ident()):

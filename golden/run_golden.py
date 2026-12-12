@@ -22,7 +22,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 TRANSLATOR = os.path.join(os.path.dirname(HERE), "timeline_to_solidcraft.py")
 sys.path.insert(0, os.path.dirname(HERE))
-from timeline_to_solidcraft import find_cli  # noqa: E402
+from timeline_to_solidcraft import find_cli, save_sc_file  # noqa: E402
 
 CLI = find_cli()
 
@@ -169,6 +169,33 @@ def measure(path):
     return d, None
 
 
+def check_stale_sc_not_served_as_current():
+    """2026-12-12: a .sc left at the save path from an earlier run must never be mistaken for
+    this run's result. Pre-seed a stale placeholder, then save a script whose replay fails
+    outright (an unknown body -- no amount of --allow-errors recovers that one), and confirm
+    the stale file is gone afterward and the failure is on record, rather than the stale file
+    being left in place and reported as though this run had produced it. -> None, or why it
+    failed."""
+    sc_path = os.path.join(HERE, "_stale_check.sc")
+    out_path = os.path.join(HERE, "_stale_check.json")
+    script = {"commands": [
+        {"command": "solid.box", "params": {"body_name": "Box1", "length": "10", "width": "10", "height": "10"}},
+        {"command": "solid.remove", "params": {"bodies": ["DoesNotExist"]}}]}
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(script, fh)
+    with open(sc_path, "w", encoding="utf-8") as fh:
+        fh.write("a .sc from an earlier, unrelated run")
+    report = {"verify": {"bodies": 1}}
+    save_sc_file(CLI, out_path, sc_path, report)
+    if os.path.exists(sc_path):
+        return "the stale .sc was still there after its regeneration failed"
+    if not report.get("sc_replay_errors"):
+        return "a failed regeneration went unrecorded"
+    if report.get("sc_file"):
+        return "sc_file was reported even though nothing was written this run"
+    return None
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("solidcraft-cli not found at " + CLI)
@@ -239,6 +266,14 @@ def main():
             want, got, "pass" if ok else "FAIL"))
         if not ok:
             failures.append(("ParametricPlate", "rebuild gave {} not {}".format(got, want)))
+
+    print("\nstale .sc check")
+    why = check_stale_sc_not_served_as_current()
+    if why:
+        failures.append(("StaleSc", why))
+        print("  FAILED: {}".format(why))
+    else:
+        print("  a .sc left from an earlier run is not served as this run's result  pass")
 
     print("\n" + "=" * 78)
     if failures:
