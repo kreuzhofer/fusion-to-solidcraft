@@ -1836,6 +1836,9 @@ class Session(object):
                                      cwd=os.path.dirname(cli) or None)
         self.buf, self.rid = b"", 0
         self.builds, self.mem_checked = 0, time.time()
+        self.memory_peak, self.memory_killed = 0, None
+        if SESSION_MAX_BYTES:
+            threading.Thread(target=self._watch_memory, daemon=True).start()
         # Windows' select() takes sockets only: on a pipe it fails with "OSError: [WinError 10093]
         # Either the application has not called WSAStartup", so every check fell back to `eval`.
         # There a thread reads the pipe into a queue and rpc() waits on the queue instead.
@@ -1863,6 +1866,23 @@ class Session(object):
             self.proc.wait(timeout=10)
         except Exception:
             pass
+
+    def _watch_memory(self):
+        """The limit between checks (_session_too_big) cannot stop a session that grows within one
+        check or before it has done SESSION_MIN_BUILDS of them: on one design a session went from
+        nothing to 38 GB in 45 minutes. So while it runs, its memory is looked at here too, and past
+        twice the limit it is ended. The check waiting on it then fails, and the steps fall back to
+        `eval`, a new process per check."""
+        while self.proc.poll() is None:
+            time.sleep(SESSION_MEM_EVERY_S / 2)
+            used = tree_memory(self.proc.pid)
+            if not used or self.proc.poll() is not None:
+                continue
+            self.memory_peak = max(self.memory_peak, used)
+            if SESSION_MAX_BYTES and used > 2 * SESSION_MAX_BYTES:
+                self.memory_killed = used
+                kill_tree(self.proc)
+                return
 
     def _pump(self):
         """Windows only: move the session's output into self.chunks; b"" when it ends."""
@@ -2128,13 +2148,19 @@ def _lockstep_session(cli, cmds):
             s = lockstep_sessions[tid] = Session(cli)
         s.builds += 1
         bodies, tl, err = s.build(cmds)
+        if s.memory_peak:
+            st = lockstep_stats.setdefault(tid, {})
+            st["session_memory_peak_gb"] = round(max(st.get("session_memory_peak_gb", 0), s.memory_peak / 2 ** 30), 2)
         if err:
             return None, err.splitlines()[0][:300] if err.strip() else "no output"
         lockstep_timeline[tid] = tl
         return [b for b in bodies if b.get("measured_by") != "mesh"], None
     except Exception as e:
+        s = lockstep_sessions.get(tid)
         end_session()
         st = lockstep_stats.setdefault(tid, {})
+        if s is not None and s.memory_killed:
+            st["session_memory_kills"] = st.get("session_memory_kills", 0) + 1
         st["session_failed"] = st.get("session_failed", 0) + 1
         st["session_error"] = "{}: {}".format(type(e).__name__, e)[:200]
         return None
@@ -3469,7 +3495,7 @@ def main():
     ap.add_argument("--session-max-gb", type=float, default=None, metavar="GB",
                     help="restart a step-by-step session whose SolidCraft process holds more than "
                          "this (default: the machine's memory / (2 x (jobs + 1)), 16 GB on 64 GB "
-                         "with one job; 0 = no limit)")
+                         "with one job; 0 = no limit). One that grows past twice this while it works is ended.")
     ap.add_argument("--no-retry", action="store_true",
                     help="with --all: do not try designs that timed out again one at a time")
     ap.add_argument("--full", action="store_true",
