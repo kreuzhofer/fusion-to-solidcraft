@@ -398,3 +398,43 @@ matched by geometry, each route body used once (`match_visible.py`).
 - Demo takes picked for a visible parameter change (`09-demo-plan.md`): A 203 (MitCAD right),
   B 207 (MitCAD right), C 208 (fallback trap: normal import stays, history only right), D 66 (MitCAD
   wrong, Fusion +80 %). Files in `~/cad/mitcad-compare/demo/` (local).
+
+### 2026-12-14: why the toolkit's history does not follow a parameter change
+
+Diagnosis from the translator's code and the 0.59 scripts (no toolkit change made):
+
+1. **Sketch dimensions are off by default.** `emit_sketch_relations` runs only with `--constraints`
+   ("an over-constrained one fails the whole script"). Fusion has 1,065 sketch dimensions in 91
+   designs, and the scripts contain 0. Sketches are fixed coordinates, so a parameter that drives
+   a sketch dimension (design 207: the plate size `dimX`/`dimY`) has nothing to drive.
+2. **Frozen steps replace the body.** 180 of 215 scripts contain a STEP insert. From a frozen step
+   on, the body is the one Fusion exported, so every change before it is lost. Design 207: the
+   pattern (driven by `numX - 1`) is frozen. The most frozen kinds: extrude 436, occurrence 254,
+   cylinder 194, offset faces 136, fillet 98, hole 80.
+3. **Counts become lengths.** `parameters.add` passes `unit` only when it is not empty. SolidCraft
+   then takes a bare number as mm, and `(numX * 25) * 1 mm` becomes an area that is refused: 138
+   parameters in 6 designs (`parameters_refused`). Tested on 0.59.0: with `"unit": ""` it works.
+4. **Pick points are absolute coordinates.** Hole positions and face picks are fixed points. When
+   a parameter moves a face, the point misses it (207: the thickness breaks the hole).
+5. **Nothing tests a change.** Grading and the lockstep compare with Fusion at the default values
+   only.
+
+### 2026-12-14: proof of concept, design 207 made parametric by hand
+
+- A copy of the toolkit's script for design 207 (`~/cad/mitcad-compare/poc/d207-poc.json`; toolkit
+  and `fusion-rebuild*` untouched), with four changes, each one of the diagnosed causes:
+  1. `"unit": ""` for the counts (`numX`, `numY`), so `dimX`/`dimY` are lengths and are kept;
+  2. the plate sketch with horizontal/vertical constraints and two dimensions `dimX`, `dimY`
+     (dof 0);
+  3. the hole position as expressions (`["25 mm", "25 mm", "thickness"]`) instead of a fixed
+     point;
+  4. the frozen pattern translated: `solid.pattern.rectangular` with `numX - 1` / `numY - 1` and
+     Fusion's own directions. In Fusion, direction one is Y, driven by `numX`; a first try with X
+     was off by 7.5 holes after the change, so the directions have to come from the timeline
+     (`directionOne`/`directionTwo`, which the extractor already records).
+- Judged against Fusion's exports (`run_poc.py`): unchanged, `numX` = 6 and thickness = 2 mm all
+  **match** (volume and area within 1e-3), with no failed features. MitCAD also gets 207 right; the
+  delivered toolkit 0 of 2.
+- What it shows: for this design the data was all in the timeline already. The toolkit lost it
+  in the translation (unit, sketch dimensions off, fixed point, pattern frozen). One design, done
+  by hand; whether the translator can do it in general is not shown.
