@@ -438,3 +438,18 @@ Diagnosis from the translator's code and the 0.59 scripts (no toolkit change mad
 - What it shows: for this design the data was all in the timeline already. The toolkit lost it
   in the translation (unit, sketch dimensions off, fixed point, pattern frozen). One design, done
   by hand; whether the translator can do it in general is not shown.
+
+### 2026-12-14: wider parameter test, sketch dimensions in 40 designs
+
+- `param2_select.py`, `param_test.py --dir param2`, and `fusion_param_probe2` (the user ran it; all
+  40 designs from the local .f3d). Fusion's unchanged exports match the original references.
+- Counted: 32 changes (6 leave Fusion's part unchanged; in 151 and 190 Fusion drops the body, an
+  empty STEP with no error shown). 27 of them Fusion makes cleanly: MitCAD 8 right (normal and
+  history only alike), 10 wrong, 9 unchanged; Dutchman 3 right (history mode, Fusion's names and
+  values carried), 2 wrong, 19 unchanged, 3 errors; toolkit 0, because its scripts carry no
+  sketch dimensions. In the 5 changes where Fusion's own features fail, no route is right.
+- **Trap found:** the toolkit's delivered `.sc` accepts `--param d1`, but that `d1` is SolidCraft's
+  own auto-name for a feature input. Its part changed by +42 % to +20,791 % where Fusion's changed
+  by +8 to +20 %. A fix that brings in sketch dimensions has to give them Fusion's names, or the
+  referee addresses the wrong parameter. Told soldcraft.
+- Written to `04-results.md`, section "Wider test: sketch dimensions".

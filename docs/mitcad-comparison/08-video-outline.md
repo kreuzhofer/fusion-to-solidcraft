@@ -73,6 +73,8 @@ PhysCAD is not tested and appears only in the outlook.
   frozen.
 - My toolkit: **0**. It declares the parameters, but the features carry plain numbers. An honest
   own goal.
+- Wider test, sketch dimensions in 40 more designs: MitCAD 8 of 27 right, Dutchman 3, toolkit 0
+  (it doesn't carry them). Over both tests, MitCAD gets 13 of 42 clean edits right.
 - Dutchman: the parameter is often not in its file at all, or the change is refused.
 - Takeaway: "imports with history" is not the same as "you can keep designing". Even the best route gets under a third of these edits right.
 - Demo: design 207 or 208, `numX` 8 → 6, in Fusion, MitCAD and SolidCraft side by side.

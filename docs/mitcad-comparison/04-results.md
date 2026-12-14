@@ -159,3 +159,35 @@ hidden bodies are judged as in the main run (extra hidden route bodies allowed).
 Raw data: `~/cad/mitcad-compare/param/` (`cases.json`, `results.jsonl`, `judged.json`, Fusion
 exports in `fusion/`); scripts `param_test.py`, `fusion_param_probe/` and
 `fusion_param_probe_hub/`.
+
+## Wider test: sketch dimensions (2026-12-14)
+
+40 more designs (`param2_select.py`: trusted STEP reference, no hidden bodies, MitCAD import under
+60 s, spread evenly over the 46 that qualify). In each, the first sketch dimension with a plain
+number is raised by 20 % (e.g. `d1` 34 → 40.8 mm). Referee: Fusion (`fusion_param_probe2`, all 40
+from the local .f3d, nothing saved). For all 40, Fusion's unchanged export matches the original
+reference. Not counted: 6 changes leave Fusion's part unchanged, and in 2 Fusion drops the body
+(an empty export, no error shown). That leaves 32. In 5 of them Fusion itself has features that
+fail after the change.
+
+| Of 27 changes Fusion makes cleanly | gives Fusion's changed part | follows but wrong | does not change | no result |
+|---|---|---|---|---|
+| MitCAD, normal import | **8** | 10 | 9 | 0 |
+| MitCAD, history only | **8** | 10 | 9 | 0 |
+| Dutchman | 3 | 2 | 19 | 3 |
+| Toolkit | 0 | – | – | 27: the dimension is not carried |
+
+- The 5 changes where Fusion's own features fail: no route gives Fusion's part (MitCAD 3 wrong,
+  2 unchanged).
+- **MitCAD** imports the sketch dimensions under Fusion's names and follows most of them, but more
+  than a third of its results differ from Fusion. A third of the changes do not reach its part.
+- **Dutchman** carries Fusion's sketch dimensions under their names in its history mode (`d1` =
+  16.5 mm as in Fusion). Its 3 right results are genuine; in import mode nothing follows.
+- **Toolkit:** the scripts declare no sketch dimensions, so `--param d1` is refused. The delivered
+  `.sc` does accept `d1`, but that is SolidCraft's own name for one of its feature inputs, not
+  Fusion's dimension. The part then changes by +42 % where Fusion's changes by +8 %, and in one
+  case by +20,791 %. So those are not counted as "follows". A fix has to keep Fusion's names.
+- Together with the user-parameter test, MitCAD gives Fusion's changed part in 13 of 42 clean
+  changes (history only; 5 of 15 and 8 of 27); Dutchman in 3; the toolkit in none.
+
+Raw data: `~/cad/mitcad-compare/param2/` (same layout as `param/`); `fusion_param_probe2/`.
