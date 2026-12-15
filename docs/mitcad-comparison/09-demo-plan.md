@@ -19,8 +19,8 @@ parameters; the counts are in `04-results.md`.
 | Take | Design | Change | Fusion | MitCAD normal | MitCAD history only | Toolkit | Dutchman | Shows |
 |---|---|---|---|---|---|---|---|---|
 | A | 203 (tray) | wall thickness 2 → 3 mm | +26 % volume | right | right | stays | stays | the good case: edit in MitCAD, same part as Fusion |
-| B | 207 (decoration panel) | cells across 8 → 6 | −25 %, plate narrower | right | right | stays | stays | a count parameter driving a pattern |
-| C | 208 (panel with standoffs) | cells across 8 → 6 | −22 % | **stays** | right | stays | stays | the fallback trap: a step taken from stored bodies stays frozen |
+| B | 207 (plate with a hole grid) | cells across 8 → 6 | −25 %, plate narrower | right | right | stays | stays | a count parameter driving a pattern |
+| C | 208 (a variant of 207) | cells across 8 → 6 | −22 % | **stays** | right | stays | stays | the fallback trap: a step taken from stored bodies stays frozen |
 | D | 66 (storage bin) | width 1 → 2 units | +80 %, bin twice as wide | wrong, 13 features fail | wrong, 16 fail | stays | parameter missing | the limit: even MitCAD breaks on a real edit |
 
 Also checked and usable: wall thickness of design 207 (1.2 → 2 mm, MitCAD right; the toolkit's

@@ -48,7 +48,7 @@ PhysCAD is not tested and appears only in the outlook.
 
 | | MitCAD | MitCAD history only | Dutchman | Toolkit |
 |---|---|---|---|---|
-| matches (of 203) | **192** | 114 | 165 | 171 |
+| matches (of 203) | **192** | 114 | 165 | 175 |
 
 - Where each one fails, and the 2 designs nobody gets right.
 - Caveat: a matching shape doesn't mean a matching history. MitCAD fills in the steps it can't
@@ -82,8 +82,9 @@ PhysCAD is not tested and appears only in the outlook.
 ## 9. What my toolkit gets wrong, and what's next (≈2 min)
 - Four gaps: outdated `.sc` files, no body-count check, a tolerance that's too loose, and
   parameters that drive nothing.
-- The 0.59.0 rerun used older translator code. Results from the current code are coming *(rerun
-  in progress)*.
+- The first 0.59.0 run used older translator code. Rebuilt with the current code: 175 of 203
+  match (was 171), none got worse. History alone still reproduces 29; the gap to MitCAD's 114 is
+  real, not old code.
 - Whether to fix it, or point people to MitCAD for import and SolidCraft for its plugins and
   ecosystem.
 
@@ -97,6 +98,5 @@ PhysCAD is not tested and appears only in the outlook.
 
 ## Still to do before recording
 
-- The toolkit rerun results from the soldcraft session.
 - Spot checks of a few "only one route misses" designs, as B-roll.
 - Screen recordings of the MitCAD and SolidCraft demos.

@@ -280,8 +280,8 @@ matched by geometry, each route body used once (`match_visible.py`).
 - **Numbering, decided:** `04-results` uses one number per design: its 1-based position in the
   sorted list of stems (the "solidcraft" session's numbering, `my_number` in
   `~/cad/fusion-rebuild-0.59/grades-0.59.json`). `run_all.py`'s file names (`dNNN`) follow the
-  manifest order and are mapped by stem when the table is written. Their design 51 = our run's 53
-  (Y bearing holder), 203 = 209 (Skadis tray); both went from exact-with-frozen-steps to
+  manifest order and are mapped by stem when the table is written. Their design 51 = our run's 53,
+  203 = 209; both went from exact-with-frozen-steps to
   volume-mismatch. The trial's 1–8 are labels for the trial only.
 - Grades for all 215 (0.41 and 0.59, regraded from the coverage files, equal to the run reports
   where those exist) are in `grades-0.59.json`.
@@ -453,3 +453,45 @@ Diagnosis from the translator's code and the 0.59 scripts (no toolkit change mad
   by +8 to +20 %. A fix that brings in sketch dimensions has to give them Fusion's names, or the
   referee addresses the wrong parameter. Told soldcraft.
 - Written to `04-results.md`, section "Wider test: sketch dimensions".
+
+## 2026-12-15: toolkit rebuilt with current code, measured again
+
+- The "solidcraft" session rebuilt all 215 designs on SolidCraft 0.59.0 with current translator
+  code (origin/main ab6bd5a plus its Windows commits, which do not change results), `--verify`,
+  one job; 116 designs were translated again. Its grades, 0.41 / first 0.59 / this rebuild: exact
+  30 / 33 / 33, exact-with-frozen-steps 95 / 95 / 96, imported-as-is 50 / 53 / 53,
+  partial-but-matching 12 / 17 / 17, volume-mismatch 26 / 17 / 16, no grade 2 / 0 / 0. Against 0.41
+  only design 51 is worse (SMLib `offset_face`, as known); 203 is exact-with-frozen-steps again
+  (the marker fix).
+- Measured here with the same referee as the 215 run (`measure_main.py`: script and `.sc` of every
+  design, per body against Fusion's STEP export, within 1e-3; body lists cached as
+  `*-main.json`): **175 of 203 match** for both the script and the `.sc` (was 171). Better: 31,
+  143, 203, 211; worse: none. History alone (grade exact and matching) still 29.
+- Of the 4, only 203 changed grade; 31, 143 and 211 kept their grade but now match per body.
+- A 13-design sample on SolidCraft 0.64 (soldcraft, `docs/windows-test-results.md` on
+  `windows-test`) gives the same grades and drift as 0.59; design 48 has one `split_body` step
+  refused, 51 fails there too. Not used in `04-results`.
+- The parameter tests are not repeated for this rebuild: main has no parameter fix, so the
+  toolkit stays at 0 there until soldcraft's parameter branch is measured.
+- Privacy: two short descriptions close to design names (LOG 2026-12-12 numbering note; demo
+  plan takes B and C) replaced by numbers or generic words.
+- Written to `04-results.md` (table, per-grade table, lists, conclusions) and the outline's
+  chapters 6 and 9.
+
+### 2026-12-15: first state of the parameter fix, refereed
+
+- soldcraft's branch `params-follow` (local, not pushed; outdir `fusion-rebuild-params-5`, the 50
+  test designs only). It keeps empty units, turns sketch constraints and dimensions on, reserves
+  Fusion's dimension names up front (the `d1` trap) and starts holes above their face.
+- Refereed here with `param_test.py --reb … --tag params5` (new option: toolkit routes only, MitCAD
+  and Dutchman results taken from the earlier run; same Fusion exports, same judge).
+- User parameters, 18 changes: **2 right** in the script and in the `.sc` (207 `numX`, 207
+  thickness; was 0). Script: 1 wrong, 12 unchanged, 3 stop with an error (204–206: a sketch's face
+  no longer exists after the change). `.sc`: 3 wrong (162, 203 thickness, 204), 13 unchanged.
+- Sketch dimensions, 27 clean changes: script **3 right** (34, 36, 95), 3 wrong, 14 unchanged, 7
+  stop with an error (absolute edge or face picks that miss after the change, one over-constrained
+  sketch, one profile lost). `.sc` **5 right** (25, 34, 36, 41, 95), 7 wrong, 15 unchanged. MitCAD
+  gets 8 here; all 5 of the `.sc`'s are among them.
+- Together 7 of 45 clean changes in the `.sc` (MitCAD 13, Dutchman 3). soldcraft's own count (2
+  and 3) is the script route; the `.sc` follows two more because its picks stay on their features.
+- Not in `04-results` yet: a branch in progress, not the toolkit as published.

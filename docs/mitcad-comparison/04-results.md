@@ -7,7 +7,7 @@ Run 2026-12-12/13 on one Windows 11 machine, one process at a time.
 | MitCAD | 0.84.0, automatic update off | `mitcad-cli import-f3d --time-limit 900`; replays the timeline and, where its result differs from the file, takes the file's stored bodies ("fallback") |
 | MitCAD, history only | same | the same with `--no-fallback`: only what its replay builds |
 | Dutchman | 0.5.1 (converter; targets SolidCraft 0.52) | `dutchman convert --verify-timeout 900`; maps features until the first it cannot, the rest is the stored final shape |
-| Our toolkit | translator on SolidCraft 0.59.0 | Fusion timeline → SolidCraft command script; steps it cannot translate are "frozen" (Fusion's STEP state imported). Measured twice: the script (what its grade measured) and the `.sc` file a user opens |
+| Our toolkit | translator (current code, origin/main ab6bd5a) on SolidCraft 0.59.0, rebuilt 2026-12-15 | Fusion timeline → SolidCraft command script; steps it cannot translate are "frozen" (Fusion's STEP state imported). Measured twice: the script (what its grade measured) and the `.sc` file a user opens |
 
 Design numbers are positions in the sorted list of design paths (as in the toolkit's
 `grades-0.59.json`); names stay outside the repository.
@@ -39,28 +39,32 @@ place components many times). That pass gave misleading numbers and is not used;
 
 | | MitCAD | MitCAD, history only | Dutchman 0.5.1 | toolkit, as graded | toolkit, as delivered |
 |---|---|---|---|---|---|
-| **matches** | **192** | **114** | **165** | **171** | **171** |
-| differs | 11 | 89 | 35 | 32 | 31 |
+| **matches** | **192** | **114** | **165** | **175** | **175** |
+| differs | 11 | 89 | 35 | 28 | 27 |
 | no result | 0 | 0 | 3 | 0 | 1 |
+
+The toolkit's first 0.59 run used translator code 33 commits behind and gave 171 for both. The
+rebuild with current code matches in 4 more designs (31, 143, 203, 211) and in none fewer
+(LOG 2026-12-15).
 
 By the toolkit's own 0.59 grade (matches / designs judged in that group):
 
 | toolkit grade | judged | MitCAD | MitCAD, history only | Dutchman | toolkit, as graded | toolkit, as delivered |
 |---|---|---|---|---|---|---|
 | exact | 32 | 32 | 27 | 29 | 29 | 29 |
-| exact-with-frozen-steps | 94 | 92 | 68 | 82 | 85 | 85 |
+| exact-with-frozen-steps | 95 | 93 | 69 | 83 | 89 | 89 |
 | partial-but-matching | 17 | 13 | 11 | 14 | 15 | 15 |
 | imported-as-is | 44 | 43 | 1 | 32 | 37 | 37 |
-| volume-mismatch | 16 | 12 | 7 | 8 | 5 | 5 |
+| volume-mismatch | 15 | 11 | 6 | 7 | 5 | 5 |
 
 Where only one route misses (the other two match):
 
 - only MitCAD (3): 39, 115, 122
 - only Dutchman (20): 3, 37, 49, 54, 57, 63, 70, 71, 73, 88, 111, 128, 129, 133, 134, 145, 146, 154, 169, 195
-- only the toolkit's `.sc` (16): 22, 31, 40, 42, 51, 101, 110, 140, 142, 143, 160, 162, 163, 178, 203, 211
+- only the toolkit's `.sc` (12): 22, 40, 42, 51, 101, 110, 140, 142, 160, 162, 163, 178
 - all three miss: 68, 72 (large assemblies judged by totals)
 
-Of the toolkit's grades, 3 "exact" and 9 "exact-with-frozen-steps" designs do **not** match Fusion
+Of the toolkit's grades, 3 "exact" and 6 "exact-with-frozen-steps" designs do **not** match Fusion
 under this per-body check (the toolkit's own check is looser: it pairs bodies within 0.2–0.5 % and
 did not always check the body count; LOG 2026-12-10).
 
@@ -109,9 +113,10 @@ two minutes of light SolidCraft checks.
   times as many designs as our toolkit's fully translated ones, and Dutchman mostly imports the
   final shape.
 - **Our toolkit has documented gaps** (LOG 2026-12-10/13): stale or partial `.sc` files, a missing
-  body-count check, a pairing tolerance too loose to see 0.1–0.2 % per-body errors, and a 0.59 rerun
-  made with translator code 33 commits behind (the 0.41 → 0.59 grade changes are therefore partly
-  code, not SolidCraft).
+  body-count check, and a pairing tolerance too loose to see 0.1–0.2 % per-body errors. The first
+  0.59 run used translator code 33 commits behind; rebuilt with current code it matches in 175
+  instead of 171; against the 0.41 run only design 51 got a worse grade (a SolidCraft 0.59
+  issue).
 - **Editing is the weak spot for every route** (next section): after a parameter change MitCAD
   gives Fusion's part in 5 of 18 checked changes (history only) or 4 (normal import); the toolkit
   and Dutchman in none.
