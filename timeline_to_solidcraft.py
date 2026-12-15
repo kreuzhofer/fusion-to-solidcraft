@@ -315,14 +315,21 @@ def emit_sketch(step, out, ctx):
                 at["origin"] = [0.0, 0.0]
                 break
         rel = []
-        made_rel = emit_sketch_relations(sk, ids, out, pts=pts, at=at, rel=rel,
-                                         reserved=ctx.get("reserved_dims") or set())
-        if rel:
-            why = relations_hold(ctx, out[first_cmd:], rel)
-            if why:
-                made_rel = {"relations_dropped": why}
-            else:
-                out.extend(rel)
+        try:
+            made_rel = emit_sketch_relations(sk, ids, out, pts=pts, at=at, rel=rel,
+                                             reserved=ctx.get("reserved_dims") or set())
+            refused = []
+            why = relations_hold(ctx, out[first_cmd:], rel, refused) if rel else None
+            if refused and not why:
+                made_rel = dict(made_rel, relations_refused=len(refused),
+                                relations_refused_first=refused[0])
+        except Exception as e:
+            # the relations are an extra: a fault in them must not cost the sketch itself
+            made_rel, why = {}, "{}: {}".format(type(e).__name__, e)[:200]
+        if why:
+            made_rel = {"relations_dropped": why}
+        elif rel:
+            out.extend(rel)
         extra = made_rel
     return dict({"curves_made": made}, **extra) if not unsupported else \
         dict({"curves_made": made, "curves_skipped": unsupported}, **extra)
@@ -458,19 +465,40 @@ def emit_sketch_relations(sk, ids, out, pts=None, at=None, rel=None, reserved=()
     return {"relations": made} if (made["constraints"] or made["dimensions"]) else {}
 
 
-def relations_hold(ctx, sketch_cmds, rel):
+RELATIONS_REFUSED_MAX = 8
+
+
+def relations_hold(ctx, sketch_cmds, rel, refused=None):
     """Build the sketch alone with its relations and see that nothing moved.
 
     The relations are Fusion's own and the curves are where Fusion's solver left them, so a
     right translation of them moves nothing. A wrong one (a dimension read along the wrong axis,
-    a constraint on the wrong curve) moves curves or is refused; then the sketch is drawn as
-    before, without them. -> None when they hold, else why not."""
+    a constraint on the wrong curve) moves curves; then the sketch is drawn as before, without
+    them. One that SolidCraft refuses by itself (a dimension its solver counts as already
+    determined by others, where Fusion's did not) is left out of `rel` and the rest tried again,
+    up to RELATIONS_REFUSED_MAX times; `refused` gets the reasons.
+    -> None when they hold, else why not."""
     cli = ctx.get("cli")
     if not cli:
         return "no SolidCraft to check them with"
-    script = list(ctx.get("param_cmds") or []) + list(sketch_cmds) + list(rel) + [
-        {"command": "sketch.inspect", "params": {}}]
-    res, err = _cli_json(cli, ["run", "--results"], script)
+    head = list(ctx.get("param_cmds") or []) + list(sketch_cmds)
+    while True:
+        script = head + list(rel) + [{"command": "sketch.inspect", "params": {}}]
+        res, err = _cli_json(cli, ["run", "--results"], script)
+        if isinstance(res, dict) and isinstance(res.get("error"), dict):
+            e = res["error"]
+            k = (e.get("step") or 0) - 1 - len(head)  # "step" counts from 1
+            if not (0 <= k < len(rel)) or (refused is not None and len(refused) >= RELATIONS_REFUSED_MAX):
+                return "{}: {}".format(e.get("command"), e.get("error"))[:200]
+            if refused is not None:
+                refused.append("{}: {}".format(e.get("command"), e.get("error"))[:200])
+            del rel[k]
+            if not rel:
+                return "every relation was refused"
+            continue
+        if isinstance(res, dict) and isinstance(res.get("results"), list):
+            res = res["results"]
+        break
     if err or not isinstance(res, list) or not res or not isinstance(res[-1], dict):
         return (err or "no answer")[:200]
     got = {c.get("id"): c for c in res[-1].get("curves") or []}
@@ -486,10 +514,13 @@ def relations_hold(ctx, sketch_cmds, rel):
         g = got.get("{}{}".format(kind, seq[kind]))
         if g is None:
             return "curve {}{} is missing after the relations".format(kind, seq[kind])
-        want = {"l": [("start_at", p["points"][0]), ("end_at", p["points"][1])],
-                "c": [("center_at", p.get("center"))],
-                "a": [("center_at", p.get("center")), ("start_at", p.get("start")),
-                      ("end_at", p.get("end"))]}[kind]
+        if kind == "l":
+            want = [("start_at", p["points"][0]), ("end_at", p["points"][1])]
+        elif kind == "c":
+            want = [("center_at", p.get("center"))]
+        else:
+            want = [("center_at", p.get("center")), ("start_at", p.get("start")),
+                    ("end_at", p.get("end"))]
         for key, w in want:
             v = g.get(key)
             if not v or not w or math.hypot(v[0] - w[0], v[1] - w[1]) > 1e-6 * max(1.0, abs(w[0]), abs(w[1])):

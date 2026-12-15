@@ -202,6 +202,11 @@ def case_counted_holes():
     return doc, counted_holes_volume(N), 4
 
 
+def named_dimension_volume(w):
+    """A 40 x 20 x 10 block, and beside it a w x 30 x 5 plate with a 4 mm hole."""
+    return 40.0 * 20.0 * 10.0 + (w * 30.0 - math.pi * 2.0 ** 2) * 5.0
+
+
 def case_named_dimension():
     """A sketch dimension keeps Fusion's name ("d1"), also when a feature before the sketch
     would take that name in SolidCraft, so a change of d1 reaches the sketch."""
@@ -215,6 +220,11 @@ def case_named_dimension():
     sk["points"] = [{"at": [0.0, 0.0], "construction": False, "token": "origin"}] + [
         {"at": c["start"], "construction": False, "token": corners[i]}
         for i, c in enumerate(sk["curves"])]
+    # a hole of 4 mm in the plate, its diameter dimensioned too
+    sk["curves"].append({"type": "circle", "construction": False, "center": [10.0, 22.0],
+                         "radius_mm": 2.0, "token": "circle0",
+                         "point_tokens": {"center": "pc"}})
+    sk["points"].append({"at": [10.0, 22.0], "construction": False, "token": "pc"})
     sk["constraints"] = [
         {"type": "coincident", "refs": ["origin", "p0"]},
         {"type": "horizontal", "refs": ["line0"]}, {"type": "vertical", "refs": ["line1"]},
@@ -223,7 +233,9 @@ def case_named_dimension():
         {"type": "linear", "name": "d1", "expression": "20 mm", "value_mm": 20.0,
          "refs": ["p0", "p1"]},
         {"type": "linear", "name": "d2", "expression": "30 mm", "value_mm": 30.0,
-         "refs": ["p1", "p2"]}]
+         "refs": ["p1", "p2"]},
+        {"type": "diameter", "name": "d3", "expression": "4 mm", "value_mm": 4.0,
+         "refs": ["circle0"]}]
     doc = design("NamedDimension", [], [
         {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
          "sketch": sketch_rect(40.0, 20.0)},
@@ -233,8 +245,9 @@ def case_named_dimension():
         {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False, "sketch": sk},
         {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
          "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "3",
-         "profiles": [{"sketch": "Sketch2", "point": [10.0, 15.0], "area_mm2": 600.0}]}])
-    return doc, 40.0 * 20.0 * 10.0 + 20.0 * 30.0 * 5.0, 4
+         "profiles": [{"sketch": "Sketch2", "point": [10.0, 15.0],
+                       "area_mm2": 600.0 - math.pi * 4.0}]}])
+    return doc, named_dimension_volume(20.0), 4
 
 
 def hole_on_face_volume(t):
@@ -282,7 +295,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
 REBUILDS = [
     ("ParametricPlate", "thk", "20 mm", 50.0 * 25.0 * 20.0),
     ("CountedHoles", "n", "5", counted_holes_volume(5)),
-    ("NamedDimension", "d1", "25 mm", 40.0 * 20.0 * 10.0 + 25.0 * 30.0 * 5.0),
+    ("NamedDimension", "d1", "25 mm", named_dimension_volume(25.0)),
     ("HoleFollowsFace", "thk", "8 mm", hole_on_face_volume(8.0)),
 ]
 
