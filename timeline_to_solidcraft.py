@@ -2453,6 +2453,9 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
                 off[pair[0]] = v - fb["volume_mm3"]
                 if abs(off[pair[0]]) > 1e-9:
                     rec["volume_offsets"] = rec.get("volume_offsets", 0) + 1
+    if rec.get("lockstep") and not rec["lockstep"].get("ok"):
+        # what the step's own build got wrong, before Fusion's state replaced it
+        rec["mismatch_before_freeze"] = rec["lockstep"]
     rec["lockstep"] = {"fusion_bodies": len(after), "built_bodies": len(built),
                        "matched": len(names2), "ok": True}
     if lost_now:
