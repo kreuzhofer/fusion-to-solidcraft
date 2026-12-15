@@ -291,10 +291,33 @@ def case_hole_follows_face():
     return doc, hole_on_face_volume(T), 3
 
 
+
+def case_sketch_after_face_extrude():
+    """An extrude of a face (Press Pull) makes a sketch of its own in SolidCraft; a sketch drawn
+    after it must still be the one the next extrude takes its profiles from."""
+    two = sketch_rect(10.0, 10.0, name="Sketch2", x0=50.0)
+    two["curves"] += sketch_rect(20.0, 20.0, x0=70.0)["curves"]
+    two["profile_count"] = 2
+    doc = design("SketchAfterFaceExtrude", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}]},
+        {"index": 2, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "0",
+         "profile_count": 1, "profile_faces": [{"point": [20.0, 10.0, 10.0]}]},
+        {"index": 3, "name": "Sketch2", "entity": "Sketch", "suppressed": False, "sketch": two},
+        {"index": 4, "name": "Extrude3", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [80.0, 10.0], "area_mm2": 400.0}]}])
+    return doc, 40.0 * 20.0 * 15.0 + 20.0 * 20.0 * 5.0, 5
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
-         case_hole_follows_face]
+         case_hole_follows_face,
+         case_sketch_after_face_extrude]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

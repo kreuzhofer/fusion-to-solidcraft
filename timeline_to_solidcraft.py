@@ -2866,6 +2866,14 @@ def translate(doc, with_constraints=True, cli=None):
                     tl = lockstep_timeline.get(threading.get_ident()) or []
                     seen = ctx.setdefault("sc_tl_len", 0)
                     made = [t.get("name") for t in tl[seen:] if t.get("type") != "Sketch" and t.get("name")]
+                    if kind == "Sketch":
+                        # The engine's own name for the sketch. Counting sketch.create is not
+                        # enough: an extrude of faces makes a sketch of its own, and every later
+                        # sketch was then one off (a feature took the wrong sketch's profiles).
+                        sks = [t.get("name") for t in tl[seen:] if t.get("type") == "Sketch"]
+                        nm = (step.get("sketch") or {}).get("name")
+                        if sks and sks[-1] and nm in (ctx.get("sc_sketch") or {}):
+                            ctx["sc_sketch"][nm] = sks[-1]
                     ctx["sc_tl_len"] = len(tl)
                     if made:
                         ctx.setdefault("sc_features", {})[step.get("name")] = made
