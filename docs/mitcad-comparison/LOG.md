@@ -485,13 +485,17 @@ Diagnosis from the translator's code and the 0.59 scripts (no toolkit change mad
   Fusion's dimension names up front (the `d1` trap) and starts holes above their face.
 - Refereed here with `param_test.py --reb … --tag params5` (new option: toolkit routes only, MitCAD
   and Dutchman results taken from the earlier run; same Fusion exports, same judge).
-- User parameters, 18 changes: **2 right** in the script and in the `.sc` (207 `numX`, 207
-  thickness; was 0). Script: 1 wrong, 12 unchanged, 3 stop with an error (204–206: a sketch's face
-  no longer exists after the change). `.sc`: 3 wrong (162, 203 thickness, 204), 13 unchanged.
+- User parameters, 15 clean changes (the 18 counted ones without the 3 where Fusion's own chamfer
+  fails, as in `04-results`): **2 right** in the script and in the `.sc` (207 `numX`, 207
+  thickness; was 0). Script: 1 wrong, 11 unchanged, 1 stops with an error (205: a sketch's face no
+  longer exists after the change; 204 and 206 stop the same way in the Fusion-failing changes).
+  `.sc`: 2 wrong (162, 203 thickness), 11 unchanged.
 - Sketch dimensions, 27 clean changes: script **3 right** (34, 36, 95), 3 wrong, 14 unchanged, 7
   stop with an error (absolute edge or face picks that miss after the change, one over-constrained
   sketch, one profile lost). `.sc` **5 right** (25, 34, 36, 41, 95), 7 wrong, 15 unchanged. MitCAD
   gets 8 here; all 5 of the `.sc`'s are among them.
-- Together 7 of 45 clean changes in the `.sc` (MitCAD 13, Dutchman 3). soldcraft's own count (2
+- Together 7 of 42 clean changes in the `.sc` (2 of 15 and 5 of 27), on the same 42 as MitCAD's 13
+  (history only) and Dutchman's 3. (First written as "of 45", counting all 18 user-parameter
+  changes; corrected the same day.) soldcraft's own count (2
   and 3) is the script route; the `.sc` follows two more because its picks stay on their features.
 - Not in `04-results` yet: a branch in progress, not the toolkit as published.
