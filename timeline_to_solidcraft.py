@@ -1238,8 +1238,42 @@ def emit_hole(step, out, ctx):
         if params["type"] == "simple":
             params["type"] = "drilled"
         params["tip_angle"] = tip
+    detail = {"diameter": d, "type": params["type"], "thread": params.get("thread")}
+    # Fusion keeps a hole on its face when a parameter moves the face (a plate made thicker).
+    # SolidCraft drills from a fixed point, which is then inside the part or above it, and a point
+    # on no face is refused. Started above the part instead, the hole runs along its direction to
+    # the first face it meets, which is the hole's face as long as nothing stands above it. Where
+    # something does, the step no longer matches Fusion, and the plain hole is used (fallback).
+    # Only where the step can be checked against Fusion's bodies.
+    lift = _hole_lift(step, pos, direction, ctx)
+    if lift and depth:
+        plain = {"command": "solid.hole", "params": dict(params)}
+        params["position"] = lift
+        detail["fallback"] = [plain]
     out.append({"command": "solid.hole", "params": params})
-    return {"diameter": d, "type": params["type"], "thread": params.get("thread")}
+    return detail
+
+
+def _hole_lift(step, pos, direction, ctx):
+    """A start point for a hole outside every body, back along its direction. -> [x,y,z] or None"""
+    if not isinstance(step.get("bodies_after"), list) or not ctx.get("cli"):
+        return None
+    try:
+        pos = [float(c) for c in pos]
+        dv = [float(c) for c in direction]
+    except (TypeError, ValueError):
+        return None
+    n = math.sqrt(sum(c * c for c in dv))
+    if len(pos) != 3 or len(dv) != 3 or n < 1e-9:
+        return None
+    boxes = [b.get("bbox_mm") for b in (ctx.get("fusion_bodies") or []) + step["bodies_after"]
+             if b.get("bbox_mm")]
+    if not boxes:
+        return None
+    lo = [min(b[0][k] for b in boxes) for k in range(3)]
+    hi = [max(b[1][k] for b in boxes) for k in range(3)]
+    reach = math.sqrt(sum((hi[k] - lo[k]) ** 2 for k in range(3))) + 1.0
+    return [round(pos[k] - dv[k] / n * reach, 9) for k in range(3)]
 
 
 def emit_remove(step, out, ctx):
@@ -2758,7 +2792,8 @@ def translate(doc, with_constraints=True, cli=None):
                 raise Skip("no mapping for {} yet".format(kind))
             detail = handler(step, cmds, ctx) or {}
             rec.update(status="carried" if detail.get("carried") else "translated",
-                       commands=len(cmds) - mark, **detail)
+                       commands=len(cmds) - mark,
+                       **{k: v for k, v in detail.items() if k != "fallback"})
         except Skip as e:
             del cmds[mark:]  # never leave half a feature behind
             rec.update(status="untranslated", reason=str(e))
@@ -2771,67 +2806,88 @@ def translate(doc, with_constraints=True, cli=None):
         # leaving a wrong final volume, tells which rebuilt body is which Fusion body (later
         # steps refer to bodies by name), and a step the engine refuses is taken out again so
         # the script as a whole still builds.
-        if cli and rec.get("status") == "translated" and len(cmds) > mark:
-            built, err = lockstep(cli, cmds)
-            if err:
-                del cmds[mark:]
-                rec.update(status="build-failed", reason=err)
-                if kind == "Sketch":
-                    # a later feature must not reach for a sketch that is not in the script
-                    nm = (step.get("sketch") or {}).get("name")
-                    ctx["sketches"].discard(nm)
-                    (ctx.get("sc_sketch") or {}).pop(nm, None)
-            else:
-                # Which of the rebuild's features this step became: a later pattern names them.
-                tl = lockstep_timeline.get(threading.get_ident()) or []
-                seen = ctx.setdefault("sc_tl_len", 0)
-                made = [t.get("name") for t in tl[seen:] if t.get("type") != "Sketch" and t.get("name")]
-                ctx["sc_tl_len"] = len(tl)
-                if made:
-                    ctx.setdefault("sc_features", {})[step.get("name")] = made
-                if detail.get("drop_doubles"):
-                    # A late import whose file holds the whole model: of the bodies that just
-                    # came in, those that are bodies Fusion already had before this step are
-                    # doubles of what the script built itself. Take them out again.
-                    old = {b.get("name") for b in ctx.get("built") or []}
-                    fresh = [b for b in built if b.get("name") not in old]
-                    dn, _, dg = match_bodies(ctx.get("fusion_bodies") or [], fresh)
-                    doubles = sorted({b for n in dn for b in (dg.get(n) or [dn[n]])})
-                    if doubles:
-                        cmds.append({"command": "solid.remove", "params": {"bodies": doubles}})
-                        built2, err2 = lockstep(cli, cmds)
-                        if err2:
-                            cmds.pop()
-                        else:
-                            built = built2
-                            rec["doubles_removed"] = len(doubles)
-                ctx["built"] = built
-                fb = step.get("bodies_after")
-                if isinstance(fb, list):
-                    checked_now = True
-                    fb = _without_lost([b for b in fb if b.get("solid") is not False])
-                    names, ok, groups = match_bodies(fb, built)
-                    if (not ok and kind.endswith("PatternFeature") and len(built) > len(fb)
-                            and names.matched == len(fb)):
-                        # Fusion lets single instances of a pattern be switched off, and the
-                        # timeline does not say which. Every Fusion body has its partner, so
-                        # the bodies left over are those instances: take them out again.
-                        used = {b for n in names for b in (groups.get(n) or [names[n]])}
-                        extra = [b.get("name") for b in built if b.get("name") not in used]
-                        cmds.append({"command": "solid.remove", "params": {"bodies": extra}})
-                        built2, err2 = lockstep(cli, cmds)
-                        if err2:
-                            cmds.pop()
-                        else:
-                            built = built2
-                            names, ok, groups = match_bodies(fb, built)
-                            rec["pattern_instances_removed"] = len(extra)
-                    ctx["names"] = names
-                    ctx["groups"] = groups
-                    rec["lockstep"] = {"fusion_bodies": len(fb), "built_bodies": len(built),
-                                       "matched": names.matched, "ok": ok}
-                    if not ok:
-                        rec["lockstep"]["why"] = explain_mismatch(fb, built, names, groups)
+        # A handler may offer a second way to write its step ("fallback"): the first one follows
+        # the parameters further, the second is the plain one. The second is taken when the
+        # first does not build or does not match Fusion here.
+        saved = (ctx.get("sc_tl_len", 0), ctx.get("built"), ctx.get("names"), ctx.get("groups"))
+        for attempt in range(2):
+            if cli and rec.get("status") == "translated" and len(cmds) > mark:
+                built, err = lockstep(cli, cmds)
+                if err:
+                    del cmds[mark:]
+                    rec.update(status="build-failed", reason=err)
+                    if kind == "Sketch":
+                        # a later feature must not reach for a sketch that is not in the script
+                        nm = (step.get("sketch") or {}).get("name")
+                        ctx["sketches"].discard(nm)
+                        (ctx.get("sc_sketch") or {}).pop(nm, None)
+                else:
+                    # Which of the rebuild's features this step became: a later pattern names them.
+                    tl = lockstep_timeline.get(threading.get_ident()) or []
+                    seen = ctx.setdefault("sc_tl_len", 0)
+                    made = [t.get("name") for t in tl[seen:] if t.get("type") != "Sketch" and t.get("name")]
+                    ctx["sc_tl_len"] = len(tl)
+                    if made:
+                        ctx.setdefault("sc_features", {})[step.get("name")] = made
+                    if detail.get("drop_doubles"):
+                        # A late import whose file holds the whole model: of the bodies that just
+                        # came in, those that are bodies Fusion already had before this step are
+                        # doubles of what the script built itself. Take them out again.
+                        old = {b.get("name") for b in ctx.get("built") or []}
+                        fresh = [b for b in built if b.get("name") not in old]
+                        dn, _, dg = match_bodies(ctx.get("fusion_bodies") or [], fresh)
+                        doubles = sorted({b for n in dn for b in (dg.get(n) or [dn[n]])})
+                        if doubles:
+                            cmds.append({"command": "solid.remove", "params": {"bodies": doubles}})
+                            built2, err2 = lockstep(cli, cmds)
+                            if err2:
+                                cmds.pop()
+                            else:
+                                built = built2
+                                rec["doubles_removed"] = len(doubles)
+                    ctx["built"] = built
+                    fb = step.get("bodies_after")
+                    if isinstance(fb, list):
+                        checked_now = True
+                        fb = _without_lost([b for b in fb if b.get("solid") is not False])
+                        names, ok, groups = match_bodies(fb, built)
+                        if (not ok and kind.endswith("PatternFeature") and len(built) > len(fb)
+                                and names.matched == len(fb)):
+                            # Fusion lets single instances of a pattern be switched off, and the
+                            # timeline does not say which. Every Fusion body has its partner, so
+                            # the bodies left over are those instances: take them out again.
+                            used = {b for n in names for b in (groups.get(n) or [names[n]])}
+                            extra = [b.get("name") for b in built if b.get("name") not in used]
+                            cmds.append({"command": "solid.remove", "params": {"bodies": extra}})
+                            built2, err2 = lockstep(cli, cmds)
+                            if err2:
+                                cmds.pop()
+                            else:
+                                built = built2
+                                names, ok, groups = match_bodies(fb, built)
+                                rec["pattern_instances_removed"] = len(extra)
+                        ctx["names"] = names
+                        ctx["groups"] = groups
+                        rec["lockstep"] = {"fusion_bodies": len(fb), "built_bodies": len(built),
+                                           "matched": names.matched, "ok": ok}
+                        if not ok:
+                            rec["lockstep"]["why"] = explain_mismatch(fb, built, names, groups)
+            alt = detail.get("fallback") if attempt == 0 else None
+            failed = rec.get("status") == "build-failed" or (
+                rec.get("lockstep") and not rec["lockstep"]["ok"])
+            if not (cli and alt is not None and failed):
+                break
+            rec["fallback_because"] = (rec.get("reason") or (rec.get("lockstep") or {}).get("why")
+                                       or "the bodies differ from Fusion's")
+            if not isinstance(rec["fallback_because"], str):
+                rec["fallback_because"] = json.dumps(rec["fallback_because"])[:300]
+            del cmds[mark:]
+            cmds.extend(alt)
+            ctx["sc_tl_len"], ctx["built"], ctx["names"], ctx["groups"] = saved
+            for k in ("reason", "lockstep"):
+                rec.pop(k, None)
+            rec["status"] = "translated"
+            checked_now = False
         if cli and (rec.get("status") in ("untranslated", "build-failed", "error")
                     or (rec.get("lockstep") and not rec["lockstep"]["ok"])):
             if use_frozen_state(step, cmds, mark, ctx, cli, rec):

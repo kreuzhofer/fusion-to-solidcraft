@@ -237,15 +237,53 @@ def case_named_dimension():
     return doc, 40.0 * 20.0 * 10.0 + 20.0 * 30.0 * 5.0, 4
 
 
+def hole_on_face_volume(t):
+    """A 60 x 40 plate t mm thick with a 6 mm hole drilled from its top face."""
+    return 60.0 * 40.0 * t - math.pi * 3.0 ** 2 * t
+
+
+def case_hole_follows_face():
+    """A hole drilled into the top face stays on it when the plate gets thicker."""
+    W, H, T = 60.0, 40.0, 5.0
+    plate = {"name": "Body1", "solid": True, "visible": True, "faces": 6,
+             "bbox_mm": [[0.0, 0.0, 0.0], [W, H, T]], "volume_mm3": W * H * T}
+    drilled = dict(plate, faces=7, volume_mm3=hole_on_face_volume(T))
+    doc = design("HoleFollowsFace", [
+        {"name": "thk", "expression": "5 mm", "unit": "mm", "value": 0.5, "comment": ""}], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "thk", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "bodies_after": [drilled],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 0,
+             "position": {"_": "point", "mm": [20.0, 20.0, T]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, -1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "6 mm",
+                              "value": 0.6, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "30 mm", "value": 3.0,
+                                               "unit": "mm"}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "180 deg",
+                          "value": 3.14159265, "unit": "deg"}}}}])
+    return doc, hole_on_face_volume(T), 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
-         case_constrained_sketch, case_counted_holes, case_named_dimension]
+         case_constrained_sketch, case_counted_holes, case_named_dimension,
+         case_hole_follows_face]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
     ("ParametricPlate", "thk", "20 mm", 50.0 * 25.0 * 20.0),
     ("CountedHoles", "n", "5", counted_holes_volume(5)),
     ("NamedDimension", "d1", "25 mm", 40.0 * 20.0 * 10.0 + 25.0 * 30.0 * 5.0),
+    ("HoleFollowsFace", "thk", "8 mm", hole_on_face_volume(8.0)),
 ]
 
 

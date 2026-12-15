@@ -118,6 +118,10 @@ Which designs are read:
   `d1` is reserved as a parameter holding the dimension's expression before anything is built, so a change of d1
   reaches the sketch and not a feature SolidCraft would have named d1. Curve end points, the sketch origin, points
   on curves, midpoints and linear dimensions along x, along y or point to point are translated now.
+- A hole whose step can be checked against Fusion starts above the part and runs along its direction to its face,
+  so it stays on that face when a parameter moves it (a plate made thicker). Where that does not build or does not
+  match Fusion (something stands above the hole), the hole is placed as before (`fallback_because`). Handlers can
+  offer such a fallback for any step.
 
 ## Documentation
 
