@@ -109,6 +109,9 @@ Which designs are read:
   (`lost_on_import` per step, `bodies_lost_on_import` per design) and left out of every later comparison, so one
   refused body no longer stops every later state from being used. Such a design is graded at best
   `partial-but-matching` (`fidelity_capped`): it is short of those bodies.
+- A unitless parameter (a count, a factor) keeps its empty unit. Without it SolidCraft read a bare number as a
+  length: a pattern counted by such a parameter was refused, and an expression like `(n * 25) * 1 mm` became an
+  area, so the parameter was left out.
 
 ## Documentation
 

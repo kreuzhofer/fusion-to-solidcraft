@@ -151,9 +151,66 @@ def case_constrained_sketch():
     return doc, W * H * T, 2
 
 
+def counted_holes_volume(n):
+    """A 120 x 20 plate (n * 2) mm thick with a row of n through holes of 4 mm, 20 mm apart."""
+    t = n * 2.0
+    return 120.0 * 20.0 * t - n * math.pi * 2.0 ** 2 * t
+
+
+def case_counted_holes():
+    """A unitless parameter (a count) drives a pattern and, through an expression, a length."""
+    W, H, N = 120.0, 20.0, 3
+    T = N * 2.0
+    doc = design("CountedHoles", [
+        {"name": "n", "expression": "3", "unit": "", "value": 3.0, "comment": ""},
+        {"name": "thk", "expression": "( n * 2 ) * 1 mm", "unit": "mm", "value": T / 10,
+         "comment": ""}], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "thk", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}]},
+        # Drilled up from the bottom face, so its position stays on the part when thk changes.
+        {"index": 2, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 0,
+             "position": {"_": "point", "mm": [10.0, 10.0, 0.0]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, 1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "4 mm",
+                              "value": 0.4, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "30 mm", "value": 3.0,
+                                               "unit": "mm"}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "180 deg",
+                          "value": 3.14159265, "unit": "deg"}}}},
+        {"index": 3, "name": "Pattern1", "entity": "RectangularPatternFeature", "suppressed": False,
+         "x": {"props": {
+             "type": "RectangularPatternFeature", "name": "Pattern1",
+             "directionOne": {"_": "vector", "v": [1.0, 0.0, 0.0]},
+             "quantityOne": {"_": "parameter", "name": "d6", "expression": "n", "value": 3.0,
+                             "unit": ""},
+             "distanceOne": {"_": "parameter", "name": "d7", "expression": "20 mm",
+                             "value": 2.0, "unit": "mm"},
+             "quantityTwo": {"_": "parameter", "name": "d8", "expression": "1", "value": 1.0,
+                             "unit": ""},
+             "patternDistanceType": 1,
+             "isSymmetricInDirectionOne": False, "isSymmetricInDirectionTwo": False},
+             "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                          "items": [{"_": "object", "type": "HoleFeature",
+                                                     "name": "Hole1"}]}}}}])
+    return doc, counted_holes_volume(N), 4
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
-         case_constrained_sketch]
+         case_constrained_sketch, case_counted_holes]
+
+# Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
+REBUILDS = [
+    ("ParametricPlate", "thk", "20 mm", 50.0 * 25.0 * 20.0),
+    ("CountedHoles", "n", "5", counted_holes_volume(5)),
+]
 
 
 def run(cmd):
@@ -216,29 +273,31 @@ def main():
         print("{:<20} {:>14.4f} {:>14.4f} {:>10.2e}  {}".format(
             name, expected_vol, got, drift, "pass" if ok else "FAIL"))
 
-    # The parametric case must actually rebuild when the parameter changes.
+    # The parametric cases must actually rebuild when a parameter changes.
     print("\nparametric rebuild check")
-    sj = os.path.join(HERE, "ParametricPlate.json")
-    bump = os.path.join(HERE, "_bump.json")
-    with open(bump, "w", encoding="utf-8") as fh:
-        json.dump({"commands": [{"command": "parameters.change",
-                                 "params": {"name": "thk", "expression": "20 mm"}}]}, fh)
-    out = os.path.join(HERE, "_bumped.json")
-    run([CLI, "run", os.path.abspath(sj), "--quiet", "--save", os.path.abspath(out)])
-    run([CLI, "run", os.path.abspath(bump), "--in", os.path.abspath(out),
-         "--quiet", "--save", os.path.abspath(out)])
-    d, err = measure(out)
-    want = 50.0 * 25.0 * 20.0
-    if err or not d:
-        failures.append(("ParametricPlate", "rebuild failed: " + str(err)))
-        print("  FAILED: {}".format(err))
-    else:
+    for name, param, expression, want in REBUILDS:
+        sj = os.path.join(HERE, name + ".json")
+        bump = os.path.join(HERE, "_bump.json")
+        with open(bump, "w", encoding="utf-8") as fh:
+            json.dump({"commands": [{"command": "parameters.change",
+                                     "params": {"name": param, "expression": expression}}]}, fh)
+        out = os.path.join(HERE, "_bumped.json")
+        if os.path.exists(out):
+            os.remove(out)
+        run([CLI, "run", os.path.abspath(sj), "--quiet", "--save", os.path.abspath(out)])
+        run([CLI, "run", os.path.abspath(bump), "--in", os.path.abspath(out),
+             "--quiet", "--save", os.path.abspath(out)])
+        d, err = measure(out)
+        if err or not d:
+            failures.append((name, "rebuild failed: " + str(err)))
+            print("  {} {} -> {}: FAILED: {}".format(name, param, expression, err))
+            continue
         got = d["total"]["volume_mm3"]
         ok = abs(got - want) / want <= TOL
-        print("  thk 8mm -> 20mm: expected {:.1f}, got {:.4f}  {}".format(
-            want, got, "pass" if ok else "FAIL"))
+        print("  {} {} -> {}: expected {:.1f}, got {:.4f}  {}".format(
+            name, param, expression, want, got, "pass" if ok else "FAIL"))
         if not ok:
-            failures.append(("ParametricPlate", "rebuild gave {} not {}".format(got, want)))
+            failures.append((name, "rebuild gave {} not {}".format(got, want)))
 
     print("\n" + "=" * 78)
     if failures:

@@ -2531,7 +2531,10 @@ def translate(doc, with_constraints=False, cli=None):
     for p in order_parameters(doc.get("parameters", [])):
         expression, used = resolve(p["expression"])
         prm = {"name": p["name"], "expression": expression}
-        if p.get("unit"):
+        # An empty unit is Fusion's unitless parameter (a count, a factor). Left out, SolidCraft
+        # takes a bare number as a length: "numX - 1" is then refused as a pattern count, and
+        # "(numX * 25) * 1 mm" becomes an area and the parameter is refused.
+        if p.get("unit") is not None:
             prm["unit"] = p["unit"]
         if p.get("comment"):
             prm["comment"] = p["comment"]
