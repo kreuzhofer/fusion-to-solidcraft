@@ -112,6 +112,12 @@ Which designs are read:
 - A unitless parameter (a count, a factor) keeps its empty unit. Without it SolidCraft read a bare number as a
   length: a pattern counted by such a parameter was refused, and an expression like `(n * 25) * 1 mm` became an
   area, so the parameter was left out.
+- Sketch constraints and dimensions are re-applied by default (`--no-constraints` turns it off; `--constraints` is
+  kept and now changes nothing). Each sketch is first built alone with them and read back; one whose curves they
+  move, or that SolidCraft refuses, is drawn without them (`relations_dropped`). Dimensions keep Fusion's names:
+  `d1` is reserved as a parameter holding the dimension's expression before anything is built, so a change of d1
+  reaches the sketch and not a feature SolidCraft would have named d1. Curve end points, the sketch origin, points
+  on curves, midpoints and linear dimensions along x, along y or point to point are translated now.
 
 ## Documentation
 

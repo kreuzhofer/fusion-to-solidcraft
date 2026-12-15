@@ -202,14 +202,50 @@ def case_counted_holes():
     return doc, counted_holes_volume(N), 4
 
 
+def case_named_dimension():
+    """A sketch dimension keeps Fusion's name ("d1"), also when a feature before the sketch
+    would take that name in SolidCraft, so a change of d1 reaches the sketch."""
+    sk = sketch_rect(20.0, 30.0, name="Sketch2")
+    # Fusion's records: curves with their tokens and their end points' tokens, the sketch
+    # origin as a point of its own, constraints and dimensions by those tokens.
+    corners = ["p0", "p1", "p2", "p3"]
+    for i, c in enumerate(sk["curves"]):
+        c["token"] = "line%d" % i
+        c["point_tokens"] = {"start": corners[i], "end": corners[(i + 1) % 4]}
+    sk["points"] = [{"at": [0.0, 0.0], "construction": False, "token": "origin"}] + [
+        {"at": c["start"], "construction": False, "token": corners[i]}
+        for i, c in enumerate(sk["curves"])]
+    sk["constraints"] = [
+        {"type": "coincident", "refs": ["origin", "p0"]},
+        {"type": "horizontal", "refs": ["line0"]}, {"type": "vertical", "refs": ["line1"]},
+        {"type": "horizontal", "refs": ["line2"]}, {"type": "vertical", "refs": ["line3"]}]
+    sk["dimensions"] = [
+        {"type": "linear", "name": "d1", "expression": "20 mm", "value_mm": 20.0,
+         "refs": ["p0", "p1"]},
+        {"type": "linear", "name": "d2", "expression": "30 mm", "value_mm": 30.0,
+         "refs": ["p1", "p2"]}]
+    doc = design("NamedDimension", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False, "sketch": sk},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [10.0, 15.0], "area_mm2": 600.0}]}])
+    return doc, 40.0 * 20.0 * 10.0 + 20.0 * 30.0 * 5.0, 4
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
-         case_constrained_sketch, case_counted_holes]
+         case_constrained_sketch, case_counted_holes, case_named_dimension]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
     ("ParametricPlate", "thk", "20 mm", 50.0 * 25.0 * 20.0),
     ("CountedHoles", "n", "5", counted_holes_volume(5)),
+    ("NamedDimension", "d1", "25 mm", 40.0 * 20.0 * 10.0 + 25.0 * 30.0 * 5.0),
 ]
 
 

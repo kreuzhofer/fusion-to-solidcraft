@@ -223,6 +223,8 @@ def emit_sketch(step, out, ctx):
     seq = {"line": 0, "circle": 0, "arc": 0}
     prefix = {"line": "l", "circle": "c", "arc": "a"}
     ids = {}  # Fusion entity token -> SolidCraft curve id
+    pts = {}  # Fusion point token -> SolidCraft point id ("l1.start", "c1.center")
+    at = {}   # SolidCraft point id -> where it was drawn
 
     for c in curves:
         kind = c.get("type")
@@ -277,9 +279,15 @@ def emit_sketch(step, out, ctx):
             made += 1
             if kind in seq:
                 seq[kind] += 1
+                cid = "{}{}".format(prefix[kind], seq[kind])
                 tok = c.get("token")
                 if tok:
-                    ids[tok] = "{}{}".format(prefix[kind], seq[kind])
+                    ids[tok] = cid
+                for role, ptok in (c.get("point_tokens") or {}).items():
+                    if role in ("start", "end", "center") and c.get(role) and ptok:
+                        # a point shared by two curves keeps the id of the first one drawn
+                        pts.setdefault(ptok, "{}.{}".format(cid, role))
+                        at.setdefault("{}.{}".format(cid, role), c[role])
         except Exception as e:
             unsupported[kind] = unsupported.get(kind, 0) + 1
             del e
@@ -297,7 +305,25 @@ def emit_sketch(step, out, ctx):
 
     extra = {}
     if ctx.get("constraints"):
-        extra = emit_sketch_relations(sk, ids, out)
+        # Fusion's sketch origin: a sketch point at (0, 0) that ends no curve. SolidCraft's is
+        # "origin", and a curve drawn through (0, 0) is joined to it already.
+        ends = {t for c in curves for t in (c.get("point_tokens") or {}).values()}
+        for p in sk.get("points") or []:
+            if p.get("token") and p.get("token") not in ends and \
+                    list(p.get("at") or [])[:2] == [0.0, 0.0]:
+                pts.setdefault(p["token"], "origin")
+                at["origin"] = [0.0, 0.0]
+                break
+        rel = []
+        made_rel = emit_sketch_relations(sk, ids, out, pts=pts, at=at, rel=rel,
+                                         reserved=ctx.get("reserved_dims") or set())
+        if rel:
+            why = relations_hold(ctx, out[first_cmd:], rel)
+            if why:
+                made_rel = {"relations_dropped": why}
+            else:
+                out.extend(rel)
+        extra = made_rel
     return dict({"curves_made": made}, **extra) if not unsupported else \
         dict({"curves_made": made, "curves_skipped": unsupported}, **extra)
 
@@ -325,39 +351,152 @@ DIMENSION_KINDS = {
 }
 
 
-def emit_sketch_relations(sk, ids, out):
+def emit_sketch_relations(sk, ids, out, pts=None, at=None, rel=None, reserved=()):
     """Re-apply Fusion's constraints and dimensions to the curves just created.
 
     Without these the geometry lands in the right place but holds no relationships, so changing a
     parameter moves nothing in the sketch. With them, a dimension driven by "width" still drives
-    the part. Coincidence is left to the curve commands, which already join points that meet;
-    re-stating it would only risk an over-constrained sketch for no gain.
+    the part.
+
+    ids maps Fusion's curve tokens to SolidCraft's curve ids, pts its point tokens to point ids
+    ("l1.start", "origin") and at those point ids to where they were drawn. Commands go to rel
+    (or to out when rel is not given). A dimension whose Fusion name is in `reserved` uses that
+    parameter, so a change of "d1" reaches it as it does in Fusion.
+
+    Coincidence of two points drawn at the same place is left to the curve commands, which join
+    them already; re-stating it would only over-constrain the sketch.
     """
+    pts, at = pts or {}, at or {}
+    dest = out if rel is None else rel
     made = {"constraints": 0, "dimensions": 0, "skipped": 0}
 
+    def ref(t):
+        return ids.get(t) or pts.get(t)
+
+    def is_point(r):
+        return r == "origin" or "." in (r or "")
+
     for k in sk.get("constraints") or []:
-        cmd = CONSTRAINT_CMDS.get((k.get("type") or "").lower())
-        refs = [ids.get(t) for t in (k.get("refs") or [])]
-        refs = [r for r in refs if r]
-        if not cmd or len(refs) < 2:
+        kind = (k.get("type") or "").lower()
+        refs = [ref(t) for t in (k.get("refs") or [])]
+        if not refs or any(r is None for r in refs):
             made["skipped"] += 1
             continue
-        out.append({"command": cmd, "params": {"a": refs[0], "b": refs[1]}})
+        cmd = None
+        if kind in ("horizontal", "vertical") and len(refs) == 1 and not is_point(refs[0]):
+            cmd, params = "sketch.constraint." + kind, {"line": refs[0]}
+        elif kind in ("horizontalpoints", "verticalpoints") and len(refs) == 2 \
+                and all(is_point(r) for r in refs):
+            cmd, params = "sketch.constraint." + kind[:-6], {"points": refs}
+        elif kind == "coincident" and len(refs) == 2:
+            a, b = refs
+            if is_point(a) and is_point(b):
+                pa, pb = at.get(a), at.get(b)
+                if pa and pb and math.hypot(pa[0] - pb[0], pa[1] - pb[1]) < 1e-9:
+                    continue    # drawn at the same place: joined already
+                cmd, params = "sketch.constraint.coincident", {"a": a, "b": b}
+            else:
+                # SolidCraft takes the point first; two lines would become collinear instead
+                if not (is_point(a) or is_point(b)):
+                    made["skipped"] += 1
+                    continue
+                p, c = (a, b) if is_point(a) else (b, a)
+                cmd, params = "sketch.constraint.coincident", {"a": p, "b": c}
+        elif kind == "midpoint" and len(refs) == 2:
+            p, c = (refs[0], refs[1]) if is_point(refs[0]) else (refs[1], refs[0])
+            if not is_point(p) or is_point(c):
+                made["skipped"] += 1
+                continue
+            cmd, params = "sketch.constraint.midpoint", {"point": p, "line": c}
+        elif kind == "symmetry" and len(refs) == 3:
+            cmd, params = "sketch.constraint.symmetry", {"a": refs[0], "b": refs[1], "line": refs[2]}
+        elif kind in CONSTRAINT_CMDS and kind != "symmetry" and len(refs) == 2:
+            if kind != "concentric" and any(is_point(r) for r in refs):
+                made["skipped"] += 1
+                continue
+            cmd, params = CONSTRAINT_CMDS[kind], {"a": refs[0], "b": refs[1]}
+        if not cmd:
+            made["skipped"] += 1
+            continue
+        dest.append({"command": cmd, "params": params})
         made["constraints"] += 1
 
     for d in sk.get("dimensions") or []:
         kind = DIMENSION_KINDS.get((d.get("type") or "").lower())
-        refs = [ids.get(t) for t in (d.get("refs") or [])]
-        refs = [r for r in refs if r]
+        refs = [ref(t) for t in (d.get("refs") or [])]
         value = d.get("expression")
-        if not kind or not refs or not value:
+        if not kind or not refs or any(r is None for r in refs) or not value:
             made["skipped"] += 1
             continue
-        params = {"entities": refs[:2], "type": kind, "value": value}
-        out.append({"command": "sketch.dimension", "params": params})
+        if kind == "distance" and len(refs) == 1 and not is_point(refs[0]):
+            kind = "length"
+        elif kind == "distance" and len(refs) == 2 and all(is_point(r) for r in refs):
+            # Fusion's linear dimension measures along x, along y or point to point; the record
+            # does not say which, the drawn points and the value do.
+            pa, pb = at.get(refs[0]), at.get(refs[1])
+            v = d.get("value_mm")
+            if not pa or not pb or v is None:
+                made["skipped"] += 1
+                continue
+            dx, dy = abs(pb[0] - pa[0]), abs(pb[1] - pa[1])
+            tol = 1e-6 * max(1.0, abs(v))
+            if dy > tol and abs(dx - v) <= tol:
+                kind = "horizontal"
+            elif dx > tol and abs(dy - v) <= tol:
+                kind = "vertical"
+            elif abs(math.hypot(dx, dy) - v) <= tol:
+                kind = "distance"
+            else:
+                made["skipped"] += 1
+                continue
+        if (d.get("name") or "") in reserved:
+            value = d["name"]
+        dest.append({"command": "sketch.dimension",
+                     "params": {"entities": refs[:2], "type": kind, "value": value}})
         made["dimensions"] += 1
 
     return {"relations": made} if (made["constraints"] or made["dimensions"]) else {}
+
+
+def relations_hold(ctx, sketch_cmds, rel):
+    """Build the sketch alone with its relations and see that nothing moved.
+
+    The relations are Fusion's own and the curves are where Fusion's solver left them, so a
+    right translation of them moves nothing. A wrong one (a dimension read along the wrong axis,
+    a constraint on the wrong curve) moves curves or is refused; then the sketch is drawn as
+    before, without them. -> None when they hold, else why not."""
+    cli = ctx.get("cli")
+    if not cli:
+        return "no SolidCraft to check them with"
+    script = list(ctx.get("param_cmds") or []) + list(sketch_cmds) + list(rel) + [
+        {"command": "sketch.inspect", "params": {}}]
+    res, err = _cli_json(cli, ["run", "--results"], script)
+    if err or not isinstance(res, list) or not res or not isinstance(res[-1], dict):
+        return (err or "no answer")[:200]
+    got = {c.get("id"): c for c in res[-1].get("curves") or []}
+    if res[-1].get("failing"):
+        return "the solver reports failing constraints"
+    seq = {"l": 0, "c": 0, "a": 0}
+    for c in sketch_cmds:
+        cmd, p = c["command"], c["params"]
+        kind = {"sketch.line": "l", "sketch.circle.center": "c", "sketch.arc.center_point": "a"}.get(cmd)
+        if not kind:
+            continue
+        seq[kind] += 1
+        g = got.get("{}{}".format(kind, seq[kind]))
+        if g is None:
+            return "curve {}{} is missing after the relations".format(kind, seq[kind])
+        want = {"l": [("start_at", p["points"][0]), ("end_at", p["points"][1])],
+                "c": [("center_at", p.get("center"))],
+                "a": [("center_at", p.get("center")), ("start_at", p.get("start")),
+                      ("end_at", p.get("end"))]}[kind]
+        for key, w in want:
+            v = g.get(key)
+            if not v or not w or math.hypot(v[0] - w[0], v[1] - w[1]) > 1e-6 * max(1.0, abs(w[0]), abs(w[1])):
+                return "{}{} moved: {} {} instead of {}".format(kind, seq[kind], key, v, w)
+        if kind == "c" and abs((g.get("radius") or 0) - (p.get("radius") or 0)) > 1e-6 * max(1.0, p.get("radius") or 0):
+            return "c{} changed its radius".format(seq[kind])
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -2487,7 +2626,7 @@ def disambiguate_bodies(doc):
     return len(shared)
 
 
-def translate(doc, with_constraints=False, cli=None):
+def translate(doc, with_constraints=True, cli=None):
     """Timeline document -> (command script, coverage report)."""
     # before the renaming below, which leaves `final_bodies` as they are
     marker = saved_marker(doc)
@@ -2542,6 +2681,28 @@ def translate(doc, with_constraints=False, cli=None):
             substituted[p["name"]] = used
         cmds.append({"command": "parameters.add", "params": prm})
 
+    # Fusion names every sketch dimension ("d1") and a change of the design goes through that
+    # name. SolidCraft names its own feature inputs and dimensions d1, d2, … as it makes them,
+    # so an extrude made before the sketch would take "d1" and a change of d1 would reach the
+    # extrude. Reserve Fusion's names first, as parameters holding the dimension's expression;
+    # the sketch dimensions then use them (emit_sketch_relations), and SolidCraft's own names
+    # go round them.
+    dim_names = []
+    if with_constraints:
+        seen = set(user_names)
+        for step in doc.get("timeline", []):
+            for d in ((step.get("sketch") or {}).get("dimensions") or []):
+                nm, ex = d.get("name"), d.get("expression")
+                if not nm or not ex or nm in seen or not d.get("refs") \
+                        or not re.match(r"^[A-Za-z_]\w*$", nm):
+                    continue
+                seen.add(nm)
+                expression, _used = resolve(ex)
+                cmds.append({"command": "parameters.add", "params": {
+                    "name": nm, "expression": expression,
+                    "comment": "sketch dimension {} in Fusion".format(nm)}})
+                dim_names.append(nm)
+
     # Crosslink 2026-11-15 (night): a parameter the engine refuses ("cannot add a length and
     # a ...") made every later build of the script fail, so not one step of such a design could
     # be checked (LCD_ender_mount: 2 of 25). Build the parameters alone first and leave out the
@@ -2556,6 +2717,12 @@ def translate(doc, with_constraints=False, cli=None):
             bad = cmds.pop(int(m.group(1)) - 1)
             dropped_params.append({"name": bad["params"].get("name"),
                                    "expression": bad["params"].get("expression"), "error": err[:160]})
+    present = {c["params"].get("name") for c in cmds if c["command"] == "parameters.add"}
+    ctx["reserved_dims"] = {n for n in dim_names if n in present}
+    ctx["param_cmds"] = list(cmds)
+    # a refused dimension name is not a refused design parameter: report the two apart
+    dims_refused = [d for d in dropped_params if d["name"] in set(dim_names)]
+    dropped_params = [d for d in dropped_params if d["name"] not in set(dim_names)]
 
     for step in doc.get("timeline", []):
         kind = step.get("entity") or "unknown"
@@ -2719,6 +2886,7 @@ def translate(doc, with_constraints=False, cli=None):
         "structure": finish,
         "marker_rolled_back": rolled,
         "parameters_refused": dropped_params,
+        "dimension_names_refused": dims_refused,
         # Fusion's manifest volume is of the visible bodies; the rebuild holds the hidden ones
         # too. With hidden bodies the last body comparison is the judge, not the volume.
         "fusion_hidden_bodies": sum(1 for b in ctx.get("fusion_bodies") or [] if b.get("visible") is False),
@@ -3133,7 +3301,7 @@ def geometry_fallback(timeline_path, out_path, report, cli, export_step=None):
         json.dump(report, fh, indent=2)
 
 
-def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None):
+def one(path, out_path, cli, do_verify, with_constraints=True, export_step=None):
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)
     expand_linked(doc)
@@ -3350,10 +3518,12 @@ def main():
     ap.add_argument("--outdir", default=os.path.join(HOME, "cad", "rebuilt"))
     ap.add_argument("--verify", action="store_true", help="build each script and measure it")
     ap.add_argument("--cli", default=DEFAULT_CLI)
-    ap.add_argument("--constraints", action="store_true",
-                    help="also re-apply sketch constraints and dimensions "
-                         "(parametric sketches, but an over-constrained one fails "
-                         "the whole script)")
+    ap.add_argument("--constraints", dest="constraints", action="store_true", default=True,
+                    help="re-apply Fusion's sketch constraints and dimensions (the default): "
+                         "each sketch is built alone with them first, and one whose curves "
+                         "they move or that SolidCraft refuses is drawn without them")
+    ap.add_argument("--no-constraints", dest="constraints", action="store_false",
+                    help="draw every sketch without its constraints and dimensions")
     ap.add_argument("--jobs", type=int, default=1,
                     help="designs translated at the same time (with --all)")
     ap.add_argument("--against", default=os.path.join(HOME, "cad", "fusion-export"),
