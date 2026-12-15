@@ -437,6 +437,12 @@ def emit_sketch_relations(sk, ids, out, pts=None, at=None, rel=None, reserved=()
             continue
         if kind == "distance" and len(refs) == 1 and not is_point(refs[0]):
             kind = "length"
+        elif kind == "distance" and len(refs) == 2 and all(
+                r.startswith("l") and not is_point(r) for r in refs):
+            # Between two lines SolidCraft measures the angle, and a distance only while they are
+            # parallel: a parameter that tilts one turns it into an angle and the script fails.
+            # Fusion's distance between parallel lines is that of a point of one to the other.
+            refs = [refs[0] + ".start", refs[1]]
         elif kind == "distance" and len(refs) == 2 and all(is_point(r) for r in refs):
             # Fusion's linear dimension measures along x, along y or point to point; the record
             # does not say which, the drawn points and the value do.

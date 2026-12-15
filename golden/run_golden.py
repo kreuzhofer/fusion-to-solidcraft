@@ -236,8 +236,9 @@ def case_named_dimension():
     sk["dimensions"] = [
         {"type": "linear", "name": "d1", "expression": "20 mm", "value_mm": 20.0,
          "refs": ["p0", "p1"]},
+        # between the two long sides, as Fusion records a distance between parallel lines
         {"type": "linear", "name": "d2", "expression": "30 mm", "value_mm": 30.0,
-         "refs": ["p1", "p2"]},
+         "refs": ["line0", "line2"]},
         {"type": "diameter", "name": "d3", "expression": "4 mm", "value_mm": 4.0,
          "refs": ["circle0"]}]
     doc = design("NamedDimension", [], [
