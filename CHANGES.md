@@ -124,7 +124,7 @@ Which designs are read:
   offer such a fallback for any step.
 - A feature takes its profiles from the sketch SolidCraft really made for it. The translator counted `sketch.create`
   commands, but an extrude of a face makes a sketch too, and every later feature reached for the sketch before its own
-  (\"there is no profile 2 in Sketch5\"); now the name is read from the build after each sketch.
+  ("there is no profile 2 in Sketch5"); now the name is read from the build after each sketch.
 
 ## Documentation
 
