@@ -220,6 +220,10 @@ def case_named_dimension():
     sk["points"] = [{"at": [0.0, 0.0], "construction": False, "token": "origin"}] + [
         {"at": c["start"], "construction": False, "token": corners[i]}
         for i, c in enumerate(sk["curves"])]
+    # a construction spline drawn before the circle: its points must not get in the way of the
+    # circle's own
+    sk["curves"].append({"type": "fitted_spline", "construction": True, "token": "spline0",
+                         "points": [[2.0, 2.0], [6.0, 4.0], [12.0, 3.0]]})
     # a hole of 4 mm in the plate, its diameter dimensioned too
     sk["curves"].append({"type": "circle", "construction": False, "center": [10.0, 22.0],
                          "radius_mm": 2.0, "token": "circle0",

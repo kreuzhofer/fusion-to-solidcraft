@@ -223,7 +223,7 @@ def emit_sketch(step, out, ctx):
     seq = {"line": 0, "circle": 0, "arc": 0}
     prefix = {"line": "l", "circle": "c", "arc": "a"}
     ids = {}  # Fusion entity token -> SolidCraft curve id
-    pts = {}  # Fusion point token -> SolidCraft point id ("l1.start", "c1.center")
+    point_ids = {}  # Fusion point token -> SolidCraft point id ("l1.start", "c1.center")
     at = {}   # SolidCraft point id -> where it was drawn
 
     for c in curves:
@@ -286,7 +286,7 @@ def emit_sketch(step, out, ctx):
                 for role, ptok in (c.get("point_tokens") or {}).items():
                     if role in ("start", "end", "center") and c.get(role) and ptok:
                         # a point shared by two curves keeps the id of the first one drawn
-                        pts.setdefault(ptok, "{}.{}".format(cid, role))
+                        point_ids.setdefault(ptok, "{}.{}".format(cid, role))
                         at.setdefault("{}.{}".format(cid, role), c[role])
         except Exception as e:
             unsupported[kind] = unsupported.get(kind, 0) + 1
@@ -311,12 +311,12 @@ def emit_sketch(step, out, ctx):
         for p in sk.get("points") or []:
             if p.get("token") and p.get("token") not in ends and \
                     list(p.get("at") or [])[:2] == [0.0, 0.0]:
-                pts.setdefault(p["token"], "origin")
+                point_ids.setdefault(p["token"], "origin")
                 at["origin"] = [0.0, 0.0]
                 break
         rel = []
         try:
-            made_rel = emit_sketch_relations(sk, ids, out, pts=pts, at=at, rel=rel,
+            made_rel = emit_sketch_relations(sk, ids, out, pts=point_ids, at=at, rel=rel,
                                              reserved=ctx.get("reserved_dims") or set())
             refused = []
             why = relations_hold(ctx, out[first_cmd:], rel, refused) if rel else None
