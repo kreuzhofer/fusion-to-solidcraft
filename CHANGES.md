@@ -451,3 +451,8 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   then the profiles, with the same extent and operation; the faces' extrude is tried the other
   way too, as SolidCraft takes a face's own side. Golden case FaceAndProfile.
 
+- An extrude whose profile plane (Fusion's `startExtent.profilePlane`) lies off its sketch's
+  plane along the normal starts that far from the sketch (17 Dec): the timeline has a sketch as
+  it ended up, and one moved onto another plane after the extrude is drawn there (a disc came
+  out 120 mm below Fusion's). The extrude as written before stays among the ways tried. Golden
+  case SketchMovedLater.

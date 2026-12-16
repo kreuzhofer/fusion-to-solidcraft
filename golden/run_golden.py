@@ -1495,6 +1495,27 @@ def case_face_and_profile():
     return doc, 3800.0, 4
 
 
+def case_sketch_moved_later():
+    """A plate extruded 5 mm from a sketch that was moved onto another plane afterwards: the
+    timeline has the sketch where it ended up (XY), the extrude started 12 mm above it, where its
+    profile lay then (its profile plane). The plate came out 12 mm too low."""
+    plate = {"name": "Body1", "solid": True, "visible": True,
+             "bbox_mm": [[0.0, 0.0, 12.0], [30.0, 20.0, 17.0]], "volume_mm3": 3000.0}
+    doc = design("SketchMovedLater", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(30.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "3",
+         "start_definition": "ProfilePlaneStartDefinition",
+         "profiles": [{"sketch": "Sketch1", "point": [15.0, 10.0], "area_mm2": 600.0,
+                       "centroid_model": [15.0, 10.0, 12.0]}],
+         "x": {"props": {"startExtent": {"type": "ProfilePlaneStartDefinition", "profilePlane": {
+             "origin": [15.0, 10.0, 12.0], "normal": [0.0, 0.0, 1.0],
+             "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]}}}},
+         "bodies_after": [plate]}])
+    return doc, 3000.0, 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1511,7 +1532,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
          case_noisy_corners, case_side_drawn_twice, case_spline_ring, case_sketch_drawn_on,
-         case_splines_above_plane, case_sliver_left_out, case_face_and_profile]
+         case_splines_above_plane, case_sliver_left_out, case_face_and_profile,
+         case_sketch_moved_later]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

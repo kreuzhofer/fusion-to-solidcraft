@@ -1300,6 +1300,10 @@ def _emit_extrude_one(step, out, ctx):
     d2 = expr(step.get("distance_two"))
     if d2:
         params["distance2"] = d2
+    moved = _profile_plane_moved(step, ctx) if "sketch" in params or step.get("profiles") else None
+    if moved is not None:
+        step = dict(step, start_definition="OffsetStartDefinition",
+                    start_offset={"expression": "{} mm".format(moved), "value_mm": moved})
     ways = _extrude_ways(step, params)
     out.append({"command": "solid.extrude", "params": ways[0]})
     if len(ways) == 1:
@@ -1318,6 +1322,37 @@ def _emit_extrude_one(step, out, ctx):
             chain.append(aimed)
         chain.append(c)
     return {"fallbacks": chain, "extent_ways": len(ways)}
+
+
+def _profile_plane_moved(step, ctx):
+    """How far (mm, along the sketch's normal) the plane Fusion's extrude started on lies from
+    its sketch's plane as drawn, or None when they are the same plane.
+
+    The extractor reads a sketch as it is at the end of the timeline. A sketch moved onto
+    another plane after the extrude (and drawn on further) is drawn there, while the extrude
+    started from where its profiles were then (`startExtent.profilePlane`: 120 mm above the
+    sketch on one design). The extrude then starts that far from the sketch; the extrude as
+    written before stays among the ways tried (see _extrude_ways), the step check tells."""
+    if step.get("start_definition") != "ProfilePlaneStartDefinition":
+        return None
+    pp = (((step.get("x") or {}).get("props") or {}).get("startExtent") or {}).get("profilePlane")
+    names = {p.get("sketch") for p in step.get("profiles") or [] if isinstance(p, dict)}
+    if not isinstance(pp, dict) or len(names) != 1:
+        return None
+    fr = (ctx.get("frames") or {}).get(next(iter(names)))
+    o, n = pp.get("origin"), pp.get("normal")
+    if not isinstance(fr, dict) or not o or not n or len(o) < 3 or len(n) < 3:
+        return None
+    x, y, so = fr.get("x_dir"), fr.get("y_dir"), fr.get("origin")
+    if not x or not y or not so:
+        return None
+    sn = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
+    ln = math.sqrt(sum(c * c for c in sn)) or 1.0
+    sn = [c / ln for c in sn]
+    if abs(abs(sum(a * b for a, b in zip(sn, n))) - 1.0) > 1e-9:
+        return None
+    d = sum((o[k] - so[k]) * sn[k] for k in range(3))
+    return round(d, 6) if abs(d) > 1e-4 else None
 
 
 def _negated(e):
