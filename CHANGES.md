@@ -434,3 +434,11 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   bodies overlap each other (a post standing through a plate as a body of its own): both lose
   the space they share, so their sum counts it twice. Where the changed bodies' extents overlap,
   each body's own change is what the primitive bounds. Golden case CutTwoOverlapping.
+
+- A combine whose target and tool have one name (a split leaves "Body1" and "Body1" in one
+  component) was written against itself ("a body cannot be combined with itself"): the name
+  stands for one of them only. Where names among the bodies are not unique, the target and the
+  tools are found by their recorded extent and volume among Fusion's bodies before the step, and
+  their partners in the rebuild by shape; the combine by names stays as the fallback. On the
+  test designs 3 combines in 3 designs rebuild (two of them now exact). Golden case
+  SameNameJoin.

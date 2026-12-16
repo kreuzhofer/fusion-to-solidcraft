@@ -2965,26 +2965,94 @@ def emit_move(step, out, ctx):
     return {"bodies": names}
 
 
+def _body_records(v):
+    """The recorded body dicts of a described body or list of bodies (name, bbox_mm, volume_mm3)."""
+    if isinstance(v, dict) and v.get("_") == "body":
+        return [v.get("body") or {}]
+    if isinstance(v, dict) and v.get("_") == "list":
+        return [(it or {}).get("body") or {} for it in v.get("items") or []]
+    return []
+
+
+def _sc_bodies_by_shape(recs, ctx):
+    """The rebuilt bodies of recorded Fusion bodies, found by shape where names are not unique
+    (a split leaves "Body1" and "Body1"; a name then stands for one of them only). Each record is
+    the body among Fusion's bodies before the step with its name, extent and volume; its partner
+    in the rebuild is the one match_bodies pairs with it. -> [[names] per record] or None"""
+    before, built = ctx.get("fusion_bodies") or [], ctx.get("built")
+    if not before or built is None or not recs:
+        return None
+    pairs = match_bodies(before, built)[0].pairs or []
+    got, used = [], set()
+    for r in recs:
+        bb, vol = r.get("bbox_mm"), r.get("volume_mm3")
+        if not bb or vol is None:
+            return None
+        size = max(max(bb[1][k] - bb[0][k] for k in range(3)), 1e-6)
+        hits = []
+        for i, b in enumerate(before):
+            fbb, fv = b.get("bbox_mm"), b.get("volume_mm3")
+            if i in used or b.get("name") != r.get("name") or not fbb or fv is None:
+                continue
+            d = max(abs(fbb[j][k] - bb[j][k]) for j in range(2) for k in range(3))
+            if d <= 1e-4 * size + 1e-5 and abs(fv - vol) <= 1e-5 * max(abs(vol), 1.0):
+                hits.append(i)
+        if len(hits) != 1 or not (pairs[hits[0]] if hits[0] < len(pairs) else None):
+            return None
+        used.add(hits[0])
+        got.append(list(pairs[hits[0]]))
+    return got
+
+
 def emit_combine(step, out, ctx):
     x = _x(step)
     ins = x.get("inputs") or {}
     target = _body_names(ins.get("targetBody"))
     tools = _body_names(ins.get("toolBodies"))
+    # Two bodies of one name (the target and a tool both "Body1" after a split): the name stands
+    # for one of them only, and the combine was written against itself. Such bodies are found by
+    # their shape; the combine by names stays as the fallback.
+    by_shape = None
+    seen = [b.get("name") for b in ctx.get("fusion_bodies") or []]
+    if len(target) == 1 and tools and any(seen.count(n) > 1 for n in target + tools):
+        by_shape = _sc_bodies_by_shape(_body_records(ins.get("targetBody"))
+                                       + _body_records(ins.get("toolBodies")), ctx)
+        if by_shape and (len(by_shape[0]) != 1 or
+                         set(by_shape[0]) & {b for g in by_shape[1:] for b in g}):
+            by_shape = None
     if len(target) != 1 or not tools:
         raise Skip("combine has no recorded target and tools")
     op = {"0": "join", "1": "cut", "2": "intersect"}.get(str(step.get("operation")))
     if not op:
         raise Skip("combine operation {} unknown".format(step.get("operation")))
-    if len(sc_bodies(target[0], ctx)) > 1:
-        raise Skip("combine target {} is several separate lumps in the rebuild".format(target[0]))
-    params = {"target": sc_body(target[0], ctx),
-              "tools": [b for n in tools for b in sc_bodies(n, ctx)], "operation": op}
-    if step.get("keep_tools"):
-        params["keep_tools"] = True
     if (x.get("props") or {}).get("isNewComponent"):
         raise Skip("combine into a new component")
+    detail = {"target": target[0], "tools": tools, "operation": op}
+    shaped = None
+    if by_shape:
+        shaped = {"target": by_shape[0][0], "tools": [b for g in by_shape[1:] for b in g],
+                  "operation": op}
+        if step.get("keep_tools"):
+            shaped["keep_tools"] = True
+    try:
+        if len(sc_bodies(target[0], ctx)) > 1:
+            raise Skip("combine target {} is several separate lumps in the rebuild".format(target[0]))
+        params = {"target": sc_body(target[0], ctx),
+                  "tools": [b for n in tools for b in sc_bodies(n, ctx)], "operation": op}
+    except Skip:
+        if not shaped:
+            raise
+        params = None
+    if params and step.get("keep_tools"):
+        params["keep_tools"] = True
+    if shaped and shaped != params:
+        out.append({"command": "solid.combine", "params": shaped})
+        detail["found_by"] = "shape"
+        if params:
+            detail["fallback"] = [{"command": "solid.combine", "params": params}]
+        return detail
     out.append({"command": "solid.combine", "params": params})
-    return {"target": target[0], "tools": tools, "operation": op}
+    return detail
 
 
 def emit_hole(step, out, ctx):

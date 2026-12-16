@@ -1437,6 +1437,29 @@ def case_cut_two_overlapping():
     return doc, 8000.0 - 480.0 + 2000.0 - 240.0, 3
 
 
+def body_rec(b, component="Part"):
+    return {"_": "body", "body": dict(b, component=component)}
+
+
+def case_same_name_join():
+    """Two blocks of one name in one component (as a split leaves its halves), 40 x 20 x 10 and
+    20 x 20 x 10 side by side, joined: the target and the tool are told apart by shape."""
+    left = solid("Body1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), 8000.0)
+    right = solid("Body1", (40.0, 0.0, 0.0), (60.0, 20.0, 10.0), 4000.0)
+    whole = solid("Body1", (0.0, 0.0, 0.0), (60.0, 20.0, 10.0), 12000.0)
+    doc = design("SameNameJoin", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [left]),
+        box_step(1, "Box2", (40.0, 0.0, 0.0), (60.0, 20.0, 10.0), [left, right]),
+        {"index": 2, "name": "Combine1", "entity": "CombineFeature", "suppressed": False,
+         "operation": "0", "bodies_after": [whole],
+         "x": {"props": {"type": "CombineFeature", "name": "Combine1", "operation": 0,
+                         "isKeepToolBodies": False, "isNewComponent": False},
+               "inputs": {"targetBody": body_rec(right),
+                          "toolBodies": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                         "items": [body_rec(left)]}}}}])
+    return doc, 12000.0, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1453,7 +1476,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
          case_divide_by_length, case_turned_box, case_cylinder_merges_tubes,
-         case_cut_two_overlapping]
+         case_cut_two_overlapping, case_same_name_join]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
