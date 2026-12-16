@@ -177,3 +177,17 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   SolidCraft 0.62 to 0.66 read a 6 MB state file in over 5 minutes with the default reader (0.59:
   88 s); cadmpeg reads it in 6 s, the same bodies. On 30 sampled state files cadmpeg gave the
   same bodies for 28 and open shells for 2, which the check sends back to the default reader.
+
+- A feature made inside a component whose occurrence stands elsewhere in the design is built where
+  Fusion's bodies are. Fusion records such a feature in the component's own coordinates (its
+  sketch's plane, the faces and body it made, a hole's position and direction, a pattern's
+  directions, a move's matrix), while the bodies after the step are where they stand in the
+  design; the rebuild put the feature at the component's origin ("built, but not what Fusion
+  had", "position is not on a face of a body"). Where the occurrence stood is worked out per step:
+  the placement that carries the bodies a step made onto Fusion's (centre of mass, a point on the
+  body, the box; turns from the occurrence's transform and along the world axes), carried to the
+  steps between two moves of the occurrence (a Snapshot, a joint, or Fusion's bodies of the
+  component moving at a step of another component), else the occurrence's recorded transform
+  for the steps after its last move. The step as recorded stays as the fallback. A box turned off
+  the world axes is built where it was recorded and moved into place. Golden case
+  MovedOccurrence. A handler's fallback can now be a list of ways tried in turn.

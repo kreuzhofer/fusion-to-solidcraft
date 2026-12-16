@@ -297,7 +297,9 @@ def emit_sketch(step, out, ctx):
             ", ".join("{}x{}".format(v, k) for k, v in unsupported.items()) or "empty"))
 
     ctx["sketches"].add(sk.get("name"))
-    ctx.setdefault("fusion_frames", {})[sk.get("name")] = plane_frame(sk)
+    # the frame the profiles were recorded in: a sketch of a placed component keeps its own
+    ctx.setdefault("fusion_frames", {})[sk.get("name")] = plane_frame(
+        dict(sk, transform=sk["transform_local"]) if sk.get("transform_local") else sk)
     ctx.setdefault("curve_bounds", {})[sk.get("name")] = curve_bounds(curves)
     ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
     ctx.setdefault("frames", {})[sk.get("name")] = (
@@ -1254,6 +1256,354 @@ def emit_occurrence(step, out, ctx):
     out.append({"command": "component.create", "params": {"name": comp, "activate": False}})
     made.add(comp)
     return {"component": comp}
+
+
+# ---------------------------------------------------------------------------
+# Crosslink 2026-12-16: features inside a component whose occurrence is moved
+# ---------------------------------------------------------------------------
+# Fusion records a feature made in a component in that component's own coordinates (its
+# sketches, the faces and bodies it made, a hole's position), while `bodies_after` is where the
+# bodies stand in the design. The script builds every feature in the design's own space, so a
+# feature of a component placed elsewhere landed where the component's origin is ("no face at",
+# "built, but not what Fusion had"). Where the occurrence stood at that step is worked out from
+# the data: its recorded transform (the last placement), and for each step that made bodies the
+# placement that carries the feature's own bodies onto Fusion's (centre of mass, a point on the
+# body, the box). A Snapshot or a joint can move the occurrence between steps, so a placement is
+# only carried to the steps between two such moves.
+
+OCC_MOVERS = ("Snapshot", "Joint", "AsBuiltJoint", "RigidGroup")
+PLACED_KINDS = ("Sketch", "BoxFeature", "CylinderFeature", "SphereFeature", "HoleFeature",
+                "MoveFeature", "RectangularPatternFeature", "ShellFeature")
+
+
+def _m_mul(a, b):
+    return [sum(a[i * 4 + k] * b[k * 4 + j] for k in range(4)) for i in range(4) for j in range(4)]
+
+
+def _m_pt(m, p):
+    return [m[i * 4] * p[0] + m[i * 4 + 1] * p[1] + m[i * 4 + 2] * p[2] + m[i * 4 + 3] for i in range(3)]
+
+
+def _m_dir(m, v):
+    return [m[i * 4] * v[0] + m[i * 4 + 1] * v[1] + m[i * 4 + 2] * v[2] for i in range(3)]
+
+
+def _m_inv(m):
+    """Inverse of a rigid placement (rotation and translation)."""
+    r = [m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10]]
+    t = [m[3], m[7], m[11]]
+    it = [-(r[i * 3] * t[0] + r[i * 3 + 1] * t[1] + r[i * 3 + 2] * t[2]) for i in range(3)]
+    return [r[0], r[1], r[2], it[0], r[3], r[4], r[5], it[1], r[6], r[7], r[8], it[2], 0.0, 0.0, 0.0, 1.0]
+
+
+def _m_cm(m, scale):
+    """A Fusion matrix with its translation scaled (10: centimetres to mm, 0.1 back)."""
+    m = [float(v) for v in m[:12]] + [0.0, 0.0, 0.0, 1.0]
+    for k in (3, 7, 11):
+        m[k] *= scale
+    return m
+
+
+def _m_identity(m, tol=1e-9):
+    return all(abs(m[k] - (1.0 if k in (0, 5, 10, 15) else 0.0)) <= tol for k in range(16))
+
+
+def _m_rigid(m, tol=1e-6):
+    """A rotation (no mirror, no scale) and a translation."""
+    r = [m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]]
+    for i in range(3):
+        for j in range(3):
+            d = sum(r[i * 3 + k] * r[j * 3 + k] for k in range(3))
+            if abs(d - (1.0 if i == j else 0.0)) > tol:
+                return False
+    det = (r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6])
+           + r[2] * (r[3] * r[7] - r[4] * r[6]))
+    return det > 0
+
+
+def _axis_turns():
+    """The 24 turns that take the world axes onto world axes."""
+    out = []
+    for p in ((0, 1, 2), (0, 2, 1), (1, 0, 2), (1, 2, 0), (2, 0, 1), (2, 1, 0)):
+        for s in ((1, 1, 1), (1, 1, -1), (1, -1, 1), (1, -1, -1),
+                  (-1, 1, 1), (-1, 1, -1), (-1, -1, 1), (-1, -1, -1)):
+            m = [0.0] * 16
+            for i in range(3):
+                m[i * 4 + p[i]] = float(s[i])
+            m[15] = 1.0
+            if _m_rigid(m):
+                out.append(m)
+    return out
+
+
+AXIS_TURNS = _axis_turns()
+
+
+def _box_of(m, bb):
+    """The box of a turned box (Fusion's box of a body in a turned component)."""
+    lo, hi = bb
+    pts = [_m_pt(m, [(lo, hi)[a][0], (lo, hi)[b][1], (lo, hi)[c][2]])
+           for a in (0, 1) for b in (0, 1) for c in (0, 1)]
+    return [[min(p[k] for p in pts) for k in range(3)], [max(p[k] for p in pts) for k in range(3)]]
+
+
+def _same_place(a, b, tol=1e-3):
+    return all(abs(a[k] - b[k]) <= (tol if k in (3, 7, 11) else 1e-6) for k in range(16))
+
+
+def _place_fits(step, comp, turns):
+    """The placements (from the turns given) that carry the bodies this step made in `comp` onto
+    Fusion's bodies after the step. None when the step has nothing to compare."""
+    x = step.get("x") or {}
+    after = step.get("bodies_after")
+    if x.get("read_in_final_state") or not isinstance(after, list):
+        return None
+    world = {}
+    for b in after:
+        if isinstance(b, dict) and b.get("component") == comp and b.get("name"):
+            world.setdefault(b["name"], []).append(b)
+    pairs = []
+    for lb in x.get("bodies") or []:
+        if not isinstance(lb, dict) or lb.get("component") not in (None, comp):
+            continue
+        w = world.get(lb.get("name")) or []
+        if len(w) != 1:
+            continue
+        w = w[0]
+        if not all(isinstance(q, list) and len(q) == 3 for q in (lb.get("center_of_mass"), lb.get("pick"),
+                                                               w.get("center_of_mass"), w.get("pick"))):
+            continue
+        lv, wv = lb.get("volume_mm3"), w.get("volume_mm3")
+        if lv is None or wv is None or abs(lv - wv) > 1e-6 * max(abs(lv), abs(wv), 1.0):
+            continue
+        pairs.append((lb, w))
+    if not pairs:
+        return None
+    return _rigid_fits(pairs, turns)
+
+
+def _rigid_fits(pairs, turns):
+    """The motions (rotation from `turns`, translation from the first centre of mass) that carry
+    each first body of the pairs onto the second: centre of mass, pick point and box."""
+    fits = []
+    for r in turns:
+        lc, wc = pairs[0][0]["center_of_mass"], pairs[0][1]["center_of_mass"]
+        rc = _m_dir(r, lc)
+        m = list(r)
+        m[3], m[7], m[11] = wc[0] - rc[0], wc[1] - rc[1], wc[2] - rc[2]
+        ok = True
+        for lb, w in pairs:
+            bb, wbb = lb.get("bbox_mm"), w.get("bbox_mm")
+            size = max([bb[1][k] - bb[0][k] for k in range(3)] if bb else [1.0])
+            tol = 1e-3 + 1e-6 * size
+            for key in ("center_of_mass", "pick"):
+                q = _m_pt(m, lb[key])
+                if max(abs(q[k] - w[key][k]) for k in range(3)) > tol:
+                    ok = False
+            if ok and bb and wbb:
+                got = _box_of(m, bb)
+                btol = 1e-3 * size + 1e-2
+                if max(abs(got[i][k] - wbb[i][k]) for i in (0, 1) for k in range(3)) > btol:
+                    ok = False
+            if not ok:
+                break
+        if ok and not any(_same_place(m, f) for f in fits):
+            fits.append(m)
+    return fits
+
+
+def _moved_bodies(before, after, comp):
+    """Did a body of `comp` move between two recorded states (same name, same volume)?"""
+    def of(lst):
+        d = {}
+        for b in lst or []:
+            if isinstance(b, dict) and b.get("component") == comp and b.get("name"):
+                d.setdefault(b["name"], []).append(b)
+        return {n: v[0] for n, v in d.items() if len(v) == 1}
+    a, b = of(before), of(after)
+    for n, x in a.items():
+        y = b.get(n)
+        if not y or not x.get("center_of_mass") or not y.get("center_of_mass"):
+            continue
+        va, vb = x.get("volume_mm3") or 0.0, y.get("volume_mm3") or 0.0
+        if abs(va - vb) > 1e-6 * max(abs(va), abs(vb), 1.0):
+            continue
+        if max(abs(x["center_of_mass"][k] - y["center_of_mass"][k]) for k in range(3)) > 1e-4:
+            return True
+    return False
+
+
+def _turn_of(m):
+    return m[:3] + [0.0] + m[4:7] + [0.0] + m[8:11] + [0.0, 0.0, 0.0, 0.0, 1.0]
+
+
+def occurrence_places(doc):
+    """-> {timeline position: (placement 4x4 row-major in mm, how it was found)} for the steps
+    whose own coordinates are not the design's (see above)."""
+    tl = doc.get("timeline") or []
+    occ = {}
+    for s in tl:
+        if s.get("entity") == "Occurrence" and s.get("component"):
+            occ.setdefault(s["component"], []).append(s)
+    by_path = {}
+    for comp, recs in occ.items():
+        for r in recs:
+            if r.get("full_path"):
+                by_path[r["full_path"]] = r
+    places = {}
+    for comp, recs in occ.items():
+        paths = {r.get("full_path") for r in recs if r.get("full_path")}
+        if len(paths) > 1:
+            continue        # placed more than once: the rebuild makes one copy, which one is unknown
+        steps = [i for i, s in enumerate(tl) if s.get("parent_component") == comp]
+        if not steps:
+            continue
+        # the last placement Fusion had, through every occurrence above this one
+        static = None
+        path = next(iter(paths)) if paths else None
+        if path:
+            static = [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]
+            parts = path.split("+")
+            for k in range(len(parts)):
+                r = by_path.get("+".join(parts[:k + 1])) or (by_path.get(parts[k]) if k else None)
+                t = (r or {}).get("transform")
+                if not t or len(t) < 12:
+                    static = None
+                    break
+                static = _m_mul(static, _m_cm(t, 10.0))
+            if static is not None and not _m_rigid(static):
+                static = None
+        turns = ([_turn_of(static)] if static else []) + AXIS_TURNS
+        # stretches of the timeline in which the occurrence stays where it is
+        seg, segs, before = 0, {}, None
+        for i, s in enumerate(tl):
+            after = s.get("bodies_after") if isinstance(s.get("bodies_after"), list) else None
+            if s.get("parent_component") != comp and (
+                    s.get("entity") in OCC_MOVERS or
+                    (after is not None and before is not None and _moved_bodies(before, after, comp))):
+                seg += 1
+            segs[i] = seg
+            if after is not None:
+                before = after
+        last = seg
+        found = {}
+        for i in steps:
+            f = _place_fits(tl[i], comp, turns)
+            if f:
+                found.setdefault(segs[i], []).append(f)
+        for i in steps:
+            sets = found.get(segs[i])
+            m, how = None, None
+            if sets:
+                agree = [c for c in sets[0] if all(any(_same_place(c, d) for d in o) for o in sets[1:])]
+                if len(agree) > 1 and static:
+                    agree = [c for c in agree if _same_place(c, static)] or agree
+                if len(agree) == 1:
+                    m, how = agree[0], "fitted to Fusion's bodies"
+            elif static and segs[i] == last:
+                m, how = static, "occurrence transform"
+            if m is not None and not _m_identity(m):
+                places[i] = ([round(v, 12) for v in m], how)
+    return places
+
+
+def _placed_emit(handler, wstep, out, ctx):
+    """Run a handler on a placed step. A box turned off the world axes is built where Fusion
+    recorded it and then moved into place (SolidCraft's box stands along the axes)."""
+    mark = len(out)
+    detail = handler(wstep, out, ctx) or {}
+    m = wstep.get("_place_after")
+    if m is not None:
+        made = [c for c in out[mark:] if c.get("command") in ("solid.box", "solid.cylinder", "solid.sphere")]
+        names = [b.get("name") for b in (wstep.get("x") or {}).get("bodies") or []]
+        if len(made) != 1 or made[0]["params"].get("operation") != "new" or len(names) != 1 \
+                or not names[0] or names[0] in {b.get("name") for b in ctx.get("built") or []}:
+            raise Skip("turned primitive that is not a new body of its own")
+        made[0]["params"]["body_name"] = names[0]
+        out.append({"command": "solid.move", "params": {"bodies": [names[0]], "matrix": m}})
+        detail = dict(detail, moved_into_place=True)
+    return detail
+
+
+def placed_step(step, m):
+    """The step with what Fusion recorded in its component's coordinates carried into the
+    design's (m: the occurrence's placement, 4x4 row-major, mm). None when nothing changes."""
+    import copy
+    s = copy.deepcopy(step)
+    kind = s.get("entity")
+    changed = False
+
+    def pt(q):
+        return [round(v, 9) for v in _m_pt(m, q)] if isinstance(q, list) and len(q) == 3 else q
+
+    def dv(q):
+        return [round(v, 12) for v in _m_dir(m, q)] if isinstance(q, list) and len(q) == 3 else q
+
+    if kind == "Sketch":
+        sk = s.get("sketch") or {}
+        t = sk.get("transform")
+        if not t or len(t) < 12:
+            return None
+        sk["transform_local"] = t
+        sk["transform"] = [round(v, 12) for v in _m_cm(_m_mul(m, _m_cm(t, 10.0)), 0.1)]
+        if (sk.get("plane") or {}).get("name") in ORIGIN_PLANES:
+            sk["plane"] = dict(sk["plane"], name=None, component_plane=sk["plane"]["name"])
+        return s
+
+    x = s.get("x") or {}
+    if kind == "BoxFeature" and not any(
+            all(abs(m[k] - r[k]) <= 1e-9 for k in (0, 1, 2, 4, 5, 6, 8, 9, 10)) for r in AXIS_TURNS):
+        # turned off the world axes: built where Fusion recorded it, then moved into place
+        s["_place_after"] = m
+        return s
+    for f in x.get("faces") or []:
+        sf = f.get("surface") or {}
+        for k in ("origin",):
+            if sf.get(k):
+                sf[k] = pt(sf[k])
+        for k in ("normal", "axis"):
+            if sf.get(k):
+                sf[k] = dv(sf[k])
+        if f.get("point"):
+            f["point"] = pt(f["point"])
+        if f.get("bbox_mm"):
+            f["bbox_mm"] = _box_of(m, f["bbox_mm"])
+        changed = True
+    for b in x.get("bodies") or []:
+        for k in ("center_of_mass", "pick"):
+            if b.get(k):
+                b[k] = pt(b[k])
+        if b.get("bbox_mm"):
+            b["bbox_mm"] = _box_of(m, b["bbox_mm"])
+        changed = True
+    if s.get("face_points") and s.get("face_pick_source") == "faces":
+        s["face_points"] = [pt(q) for q in s["face_points"]]
+        changed = True
+    p = x.get("props") or {}
+    if kind == "HoleFeature":
+        for k, f in (("position", pt), ("direction", dv)):
+            v = p.get(k)
+            if isinstance(v, dict) and v.get("_") == "point" and v.get("mm"):
+                p[k] = dict(v, mm=f(v["mm"]))
+            elif isinstance(v, dict) and v.get("_") == "vector" and v.get("v"):
+                p[k] = dict(v, v=f(v["v"]))
+        changed = True
+    if kind == "RectangularPatternFeature":
+        for k in ("directionOne", "directionTwo"):
+            v = p.get(k)
+            if isinstance(v, dict) and v.get("_") == "vector" and v.get("v"):
+                p[k] = dict(v, v=dv(v["v"]))
+                changed = True
+    if kind == "MoveFeature":
+        inv = _m_inv(m)
+        tr = p.get("transform") or {}
+        if tr.get("row_major_cm"):
+            p["transform"] = dict(tr, row_major_cm=_m_cm(_m_mul(_m_mul(m, _m_cm(tr["row_major_cm"], 10.0)), inv), 0.1))
+            changed = True
+        if s.get("transform"):
+            s["transform"] = _m_cm(_m_mul(_m_mul(m, _m_cm(s["transform"], 10.0)), inv), 0.1)
+            changed = True
+    return s if changed else None
 
 
 def emit_move(step, out, ctx):
@@ -3013,7 +3363,8 @@ def translate(doc, with_constraints=True, cli=None):
     dims_refused = [d for d in dropped_params if d["name"] in set(dim_names)]
     dropped_params = [d for d in dropped_params if d["name"] not in set(dim_names)]
 
-    for step in doc.get("timeline", []):
+    places = occurrence_places(doc)
+    for pos, step in enumerate(doc.get("timeline", [])):
         kind = step.get("entity") or "unknown"
         rec = {"index": step.get("index"), "name": step.get("name"), "entity": kind}
 
@@ -3045,10 +3396,30 @@ def translate(doc, with_constraints=True, cli=None):
                 if st0.get("mesh_base"):
                     raise Skip("mesh base: the model after the mesh steps comes from Fusion")
                 raise Skip("no mapping for {} yet".format(kind))
-            detail = handler(step, cmds, ctx) or {}
+            # A step of a component placed elsewhere is written in the design's coordinates
+            # (see occurrence_places); the step as before stays as the fallback.
+            place = places.get(pos) if kind in PLACED_KINDS else None
+            wstep = placed_step(step, place[0]) if place else None
+            old = None
+            if wstep is not None and kind != "Sketch":
+                scratch = []
+                try:
+                    old = (handler(step, scratch, ctx) or {}, scratch)
+                except Skip:
+                    old = None
+            placed = None
+            if wstep is not None:
+                try:
+                    placed = _placed_emit(handler, wstep, cmds, ctx)
+                    rec["occurrence_place"] = place[1]
+                except Skip as e:
+                    del cmds[mark:]
+                    rec["occurrence_place_failed"] = str(e)
+                    old = None
+            detail = placed if placed is not None else (handler(step, cmds, ctx) or {})
             rec.update(status="carried" if detail.get("carried") else "translated",
                        commands=len(cmds) - mark,
-                       **{k: v for k, v in detail.items() if k != "fallback"})
+                       **{k: v for k, v in detail.items() if k not in ("fallback", "fallbacks")})
             if cli and not detail.get("fallback") and not detail.get("carried"):
                 aimed = _with_targets(step, cmds[mark:], ctx)
                 if aimed:
@@ -3056,6 +3427,19 @@ def translate(doc, with_constraints=True, cli=None):
                     cmds[mark:] = aimed
                     rec["targets_from_fusion"] = len(next(
                         c["params"]["targets"] for c in aimed if "targets" in (c.get("params") or {})))
+            if old is not None:
+                o_detail, o_cmds = old
+                o_aimed = _with_targets(step, o_cmds, ctx) if cli and not o_detail.get("fallback") else None
+                o_ways = ([o_cmds, o_detail["fallback"]] if o_detail.get("fallback")
+                          else [o_aimed, o_cmds] if o_aimed else [o_cmds])
+                chain = [detail["fallback"]] if detail.get("fallback") else []
+                rec["occurrence_place_ways"] = 1 + len(chain)
+                for way in o_ways:
+                    if way != cmds[mark:] and way not in chain:
+                        chain.append(list(way))
+                detail.pop("fallback", None)
+                if chain:
+                    detail["fallbacks"] = chain
         except Skip as e:
             del cmds[mark:]  # never leave half a feature behind
             rec.update(status="untranslated", reason=str(e))
@@ -3101,7 +3485,7 @@ def translate(doc, with_constraints=True, cli=None):
         rel_queue = rel_current = rel_good = rel_failed = rel_winner = rel_queue_all = None
         rel_singles = []
         step_cmds = None
-        fb_done = False
+        alts = list(detail.get("fallbacks") or ([detail["fallback"]] if detail.get("fallback") else []))
         while True:
             tried = list(cmds[mark:])
             if cli and rec.get("status") == "translated" and len(cmds) > mark:
@@ -3175,7 +3559,7 @@ def translate(doc, with_constraints=True, cli=None):
                             rec["lockstep"]["why"] = explain_mismatch(fb, built, names, groups)
             failed = rec.get("status") == "build-failed" or bool(
                 rec.get("lockstep") and not rec["lockstep"]["ok"])
-            alt = detail.get("fallback") if not fb_done and rel_queue is None else None
+            alt = alts[0] if alts and rel_queue is None else None
             if not (cli and alt is not None and failed):
                 # ---- the relations retry (see above) ----
                 if rel_queue is None:
@@ -3225,7 +3609,8 @@ def translate(doc, with_constraints=True, cli=None):
                 rec["status"] = "translated"
                 checked_now = False
                 continue
-            fb_done = True
+            alts.pop(0)
+            rec["fallbacks_used"] = rec.get("fallbacks_used", 0) + 1
             rec["fallback_because"] = (rec.get("reason") or (rec.get("lockstep") or {}).get("why")
                                        or "the bodies differ from Fusion's")
             if not isinstance(rec["fallback_because"], str):
@@ -3237,6 +3622,9 @@ def translate(doc, with_constraints=True, cli=None):
                 rec.pop(k, None)
             rec["status"] = "translated"
             checked_now = False
+        if rec.get("occurrence_place") and rec.get("fallbacks_used", 0) >= \
+                rec.get("occurrence_place_ways", 99):
+            rec["occurrence_place"] = "not used: " + rec["occurrence_place"]
         if rel_winner:
             # the step matches with these sketches' relations left out: they stay out
             gone = {id(x) for x in rel_winner}
@@ -3310,6 +3698,8 @@ def translate(doc, with_constraints=True, cli=None):
                                    and not (rolled and "features_kept" not in rolled)
                                    and match_bodies(ctx["fusion_bodies"], ctx["built"])[1]),
         "body_names_shared_across_components": shared_names,
+        "steps_placed_in_occurrence": sum(1 for s in steps if s.get("occurrence_place")
+                                          and not s["occurrence_place"].startswith("not used")),
         "steps": steps,
     }
     return {"commands": cmds}, report

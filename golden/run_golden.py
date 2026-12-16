@@ -352,11 +352,62 @@ def case_join_apart_piece():
                "face_count": 3, "faces": [wall] + caps}}])
     return doc, 16000.0 + pin, 5
 
+def case_moved_occurrence():
+    """A plate with a hole, made in a component whose occurrence is turned 90 degrees about Z and
+    moved to (100, 50, 20). Fusion records the sketch, the plate's own body and the hole's position
+    in the component's coordinates and the bodies after each step where they stand in the design;
+    the rebuild must build them there."""
+    hole = math.pi * 3.0 ** 2 * 5.0
+
+    def local(vol, faces):
+        return {"name": "Body1", "component": "Bracket", "solid": True, "visible": True,
+                "faces": faces, "volume_mm3": vol, "bbox_mm": [[0.0, 0.0, 0.0], [40.0, 20.0, 10.0]],
+                "center_of_mass": [20.0, 10.0, 5.0], "pick": [30.0, 15.0, 10.0]}
+
+    def world(vol, faces):
+        # local (x, y, z) -> (100 - y, 50 + x, 20 + z)
+        return dict(local(vol, faces), bbox_mm=[[80.0, 50.0, 20.0], [100.0, 90.0, 30.0]],
+                    center_of_mass=[90.0, 70.0, 25.0], pick=[85.0, 80.0, 30.0])
+    sk = sketch_rect(40.0, 20.0)
+    sk["transform"] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    doc = design("MovedOccurrence", [], [
+        {"index": 0, "name": "Bracket:1", "entity": "Occurrence", "component": "Bracket",
+         "full_path": "Bracket:1", "bodies": 0, "bodies_after": [],
+         "transform": [0.0, -1.0, 0.0, 10.0, 1.0, 0.0, 0.0, 5.0, 0.0, 0.0, 1.0, 2.0,
+                       0.0, 0.0, 0.0, 1.0]},
+        {"index": 1, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "parent_component": "Bracket", "sketch": sk, "bodies_after": []},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "parent_component": "Bracket",
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0,
+                       "centroid_model": [20.0, 10.0, 0.0]}],
+         "bodies_after": [world(8000.0, 6)],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude1"},
+               "body_count": 1, "bodies": [local(8000.0, 6)]}},
+        {"index": 3, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "parent_component": "Bracket", "bodies_after": [world(8000.0 - hole, 8)],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 0,
+             "position": {"_": "point", "mm": [10.0, 10.0, 10.0]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, -1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "6 mm",
+                              "value": 0.6, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "5 mm", "value": 0.5,
+                                               "unit": "mm"}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "180 deg",
+                          "value": 3.14159265, "unit": "deg"}}}}])
+    doc["components"] = [{"name": "MovedOccurrence"}, {"name": "Bracket"}]
+    return doc, 8000.0 - hole, 4
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
          case_hole_follows_face,
-         case_sketch_after_face_extrude, case_join_apart_piece]
+         case_sketch_after_face_extrude, case_join_apart_piece, case_moved_occurrence]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
