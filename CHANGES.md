@@ -413,3 +413,22 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
 
 - Pipes along curves of one sketch, round, over the whole path, are translated as `solid.pipe`
   (diameter, and the wall of a hollow one). Golden case HollowPipe.
+
+- Fillet and chamfer picks (17 Dec):
+  - A fillet over several bodies, one set on each, names each set's body, read from the round
+    faces it made (each records its body): where two bodies touch, a pick on an edge both have
+    was refused ("lies on edges of 2 bodies: name the one to round"). Tried first among the
+    other ways (1 step in one test design). Golden case FilletTwoBodies.
+  - Fusion rounds all the sets of one fillet together; the rebuild makes one command per set.
+    Where an earlier set's tangent chain runs on into an edge a later set picks (a rim rounded
+    2 mm all round once its corners are rounded 10 mm), that edge is rounded already and the
+    later pick finds the smooth seam beside it ("the edge at ... is smooth: its faces meet
+    tangentially"). Now also tried: the sets of one radius as one command, the largest radius
+    first (1 step in one test design). Golden case RimInTwoSets.
+  - Where the extractor recorded one point for several edges of a set (the corner they meet at,
+    the same point five times), the other edges were not picked at all. Also tried: every edge
+    a round face of the step replaced, picked in its middle (the face's box carried onto the
+    edge), one command per radius as above, without tangent chains where Fusion rounded the
+    sets without them (1 step in one test design). Golden case TwoEdgesOnePick.
+  - On the test designs (SolidCraft 0.66): one design now exact (2 frozen fillets fewer), one
+    with a frozen fillet fewer.

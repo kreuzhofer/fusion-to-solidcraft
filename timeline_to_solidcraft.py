@@ -1093,7 +1093,7 @@ def _only_body(step, ctx):
     return (ctx.get("names") or {}).get(name)
 
 
-def _round_face_edges(step):
+def _round_face_edges(step, full=False):
     """The edges a fillet rounded, read from the faces it made: [(radius_mm, point, edge)].
 
     Crosslink 16 Dec. Where Fusion's fillet was given a face (all its edges are rounded), or an
@@ -1104,6 +1104,8 @@ def _round_face_edges(step):
     replaced lies beyond it seen from the arc's centre, at the radius times the square root of 2
     where the faces met square (the engine snaps a pick to the nearest edge, so another angle is
     near enough). `edge` is (kind, centre, axis, radius) of the line or circle that point is on.
+    With `full`, each record also has the name of the Fusion body the round face lies on and the
+    face's box.
     """
     out = []
     for f in (step.get("x") or {}).get("faces") or []:
@@ -1138,7 +1140,7 @@ def _round_face_edges(step):
             ctr = [o[i] + a[i] * off for i in range(3)]
             rr = _dot([q[i] - ctr[i] for i in range(3)], [q[i] - ctr[i] for i in range(3)]) ** 0.5
             edge = ("circle", ctr, a, rr)
-        out.append((r, q, edge))
+        out.append((r, q, edge, f.get("body"), f.get("bbox_mm")) if full else (r, q, edge))
     return out
 
 
@@ -1156,6 +1158,96 @@ def _off_edge(pt, edge):
 
 def _same_radius(a, b):
     return a is not None and b is not None and abs(a - b) <= 1e-6 * max(1.0, abs(a))
+
+
+def _in_box(p, bb, tol):
+    """True when a point lies in a box (min, max corners) grown by `tol`, or no box is known."""
+    if not bb or len(bb) != 2:
+        return True
+    return all(bb[0][i] - tol <= p[i] <= bb[1][i] + tol for i in range(3))
+
+
+def _set_bodies(step, ctx):
+    """Per edge set the rebuild's name of the body it rounds, read from the round faces it made,
+    or None where one set's body is not known for certain.
+
+    Crosslink 17 Dec. A fillet over several bodies (one set on each) names none, so where two
+    bodies touch, a pick on an edge they share is refused ("lies on edges of 2 bodies, Body2 and
+    Body2 (2): name the one to round"). Every round face records its body: the set's body is the
+    one whose round face of the set's radius has an edge through the set's picks, beside the
+    face (the edges of two bodies' rounds can lie on one line).
+    """
+    x = step.get("x") or {}
+    if (x.get("body_count") or 0) < 2:
+        return None
+    sets = _sets_of(step, ("radius",))
+    radii = _fillet_radii(step)
+    if not sets or len(radii) != len(sets):
+        return None
+    found = _round_face_edges(step, full=True)
+    fusion = ctx.get("fusion_bodies") or []
+    names, groups = ctx.get("names") or {}, ctx.get("groups") or {}
+    out = []
+    for (pts, _), r in zip(sets, radii):
+        tol = max(0.5 * (r or 0.0), 0.05)
+        on = {b for rr, _, e, b, bb in found
+              if _same_radius(rr, r) and any(_off_edge(p, e) <= tol and _in_box(p, bb, tol)
+                                             for p in pts)}
+        if len(on) != 1:
+            return None
+        name = on.pop()
+        if not name or name in groups or not names.get(name) or \
+                sum(1 for b in fusion if b.get("name") == name) != 1:
+            return None
+        out.append(names[name])
+    return out
+
+
+def _round_face_mids(step):
+    """For each round face of `_round_face_edges`: (radius_mm, point, edge), the point in the
+    middle of the edge the face replaced where its box tells (the middle of the box carried onto
+    the line, or out onto the circle), else the point beside the face's own point."""
+    out = []
+    for r, q, edge, _, bb in _round_face_edges(step, full=True):
+        kind, c, a, rr = edge
+        if bb and len(bb) == 2:
+            m = [(bb[0][i] + bb[1][i]) / 2.0 for i in range(3)]
+            v = [m[i] - c[i] for i in range(3)]
+            h = _dot(v, a)
+            if kind == "line":
+                q = [round(c[i] + a[i] * h, 9) for i in range(3)]
+            else:
+                w = [v[i] - a[i] * h for i in range(3)]
+                n = _dot(w, w) ** 0.5
+                if n > 0.2 * rr:        # not a whole circle (its box is centred on the axis)
+                    q = [round(c[i] + w[i] / n * rr, 9) for i in range(3)]
+        out.append((r, q, edge))
+    return out
+
+
+def _by_radius(cmds, radii, chains=None):
+    """One fillet command per radius and body, the largest radius first (see emit_fillet).
+    `chains`: per command False where Fusion rounded the set without its tangent chain."""
+    groups, order = {}, []
+    for k, (c, r) in enumerate(zip(cmds, radii)):
+        key = (round(r, 9), c["params"].get("body"))
+        if key not in groups:
+            groups[key] = dict(c, params=dict(c["params"], edges=[]))
+            order.append(key)
+            groups[key]["_chain"] = []
+        g = groups[key]
+        for p in c["params"]["edges"]:
+            if p not in g["params"]["edges"]:
+                g["params"]["edges"].append(p)
+        g["_chain"].append(chains[k] if chains else None)
+    out = []
+    for key in sorted(order, key=lambda kk: -kk[0]):
+        g = groups[key]
+        ch = g.pop("_chain")
+        if ch and all(x is False for x in ch):
+            g["params"]["tangent_chain"] = False
+        out.append(g)
+    return out
 
 
 def _fillet_radii(step):
@@ -1239,6 +1331,38 @@ def emit_fillet(step, out, ctx):
         if changed:
             ways.append(fixed)
             detail["edges_from_faces"] = True
+    if len(radii) == len(plain) and all(r for r in radii):
+        # Crosslink 17 Dec. Fusion rounds all the sets of one fillet together; the rebuild makes
+        # one command per set, in order. Where an earlier set's tangent chain runs on into an
+        # edge a later set picks (a rim rounded 2 mm all round once its corners are rounded
+        # 10 mm), the earlier command has rounded that edge already and the later pick finds the
+        # smooth seam beside it ("the edge at ... is smooth: its faces meet tangentially"). The
+        # sets of one radius as one command, the largest radius first, round each edge once and
+        # the corners before the rims that run round them.
+        merged = _by_radius(plain, radii)
+        if [c["params"]["radius"] for c in merged] != [c["params"]["radius"] for c in plain]:
+            ways.append(merged)
+        # Where the extractor recorded one point for several edges of a set (the corner they
+        # meet at, the same point five times) the other edges are not picked at all. The round
+        # faces Fusion made say which edges it rounded: a point in the middle of each such edge
+        # (_round_face_mids), all edges of one radius in one command as above, and without the
+        # tangent chains where Fusion rounded the sets without them.
+        mids = _round_face_mids(step)
+        items = ((((step.get("x") or {}).get("props") or {}).get("edgeSets") or {})
+                 .get("items") or [])
+        chains = [it.get("isTangentChain") for it in items] if len(items) == len(plain) else None
+        bodies = {}
+        for c, r in zip(plain, radii):
+            bodies.setdefault(round(r, 9), set()).add(c["params"].get("body"))
+        if mids and all(len(b) == 1 for b in bodies.values()) and \
+                all(any(_same_radius(rr, r) for rr, _, _ in mids) for r in radii):
+            whole = [dict(c, params=dict(c["params"], edges=[q for rr, q, _ in mids
+                                                             if _same_radius(rr, r)]))
+                     for c, r in zip(plain, radii)]
+            whole = _by_radius(whole, radii, chains)
+            if whole != plain and whole not in ways:
+                ways.append(whole)
+                detail["edges_from_faces"] = True
     # Crosslink 16 Dec. SolidCraft rounds the edges of one command together and refuses where the
     # round of one edge would break through a wall that the round of another edge fills (an
     # inside and an outside corner of a thin wall, both at the wall's own radius: "the blend would
@@ -1249,6 +1373,12 @@ def emit_fillet(step, out, ctx):
     if 1 < len(picks) <= 12:
         one = [dict(c, params=dict(c["params"], edges=[p])) for c, p in picks]
         ways += [one[::-1], one]
+    # Crosslink 17 Dec: each set on the body its round faces lie on (see _set_bodies), first
+    # among the other ways, which are built as before when it does not help.
+    own = None if any("body" in c["params"] for c in plain) else _set_bodies(step, ctx)
+    if own:
+        ways.insert(0, [dict(c, params=dict(c["params"], body=b)) for c, b in zip(plain, own)])
+        detail["set_bodies"] = True
     if ways:
         detail["fallbacks"] = ways
     return detail
