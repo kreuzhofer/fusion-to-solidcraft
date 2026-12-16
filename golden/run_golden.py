@@ -791,6 +791,44 @@ def case_spline_jaw():
     return doc, left * T, 2
 
 
+def case_pocket_start_offset():
+    """A block with a pocket cut To Object (its top face) from 3 mm above the sketch on its
+    floor (Offset Start), and a slot cut Through All from a sketch on its top whose normal points
+    away from the block. Without the start offset the pocket goes through the floor; the Through
+    All extrude was not translated, and its sketch's normal side cuts nothing."""
+    blk = {"name": "Body1", "solid": True, "visible": True,
+           "bbox_mm": [[0.0, 0.0, 0.0], [40.0, 40.0, 10.0]], "volume_mm3": 16000.0}
+    pocket = dict(blk, volume_mm3=16000.0 - 20.0 * 20.0 * 7.0)
+    slot = dict(pocket, volume_mm3=pocket["volume_mm3"] - 4.0 * 36.0 * 10.0)
+    top = sketch_rect(4.0, 36.0, name="Sketch3", x0=33.0, y0=2.0)
+    top["plane"] = None
+    top["transform"] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0,
+                        0.0, 0.0, 0.0, 1.0]
+    doc = design("PocketStartOffset", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 40.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 20.0], "area_mm2": 1600.0}],
+         "bodies_after": [blk]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(20.0, 20.0, name="Sketch2", x0=10.0, y0=10.0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "operation": "1", "extent_type": "0", "extent_definition": "ToEntityExtentDefinition",
+         "to_point": [20.0, 20.0, 10.0], "to_offset": {"expression": "0.00 mm", "value_mm": 0.0},
+         "start_definition": "OffsetStartDefinition",
+         "start_offset": {"expression": "3 mm", "value_mm": 3.0},
+         "profiles": [{"sketch": "Sketch2", "point": [20.0, 20.0], "area_mm2": 400.0}],
+         "bodies_after": [pocket]},
+        {"index": 4, "name": "Sketch3", "entity": "Sketch", "suppressed": False, "sketch": top},
+        {"index": 5, "name": "Extrude3", "entity": "ExtrudeFeature", "suppressed": False,
+         "operation": "1", "extent_type": "0", "extent_definition": "ThroughAllExtentDefinition",
+         "start_definition": "ProfilePlaneStartDefinition",
+         "profiles": [{"sketch": "Sketch3", "point": [35.0, 20.0], "area_mm2": 144.0}],
+         "bodies_after": [slot]}])
+    return doc, slot["volume_mm3"], 6
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -799,7 +837,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_step_takes_body_away,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
-         case_moved_occurrence, case_captured_position, case_spline_jaw]
+         case_moved_occurrence, case_captured_position, case_spline_jaw, case_pocket_start_offset]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

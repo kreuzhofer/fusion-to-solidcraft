@@ -890,6 +890,8 @@ def emit_extrude(step, out, ctx):
     detail = {}
     if rest:
         detail = _emit_extrude_one(dict(step, profiles=rest), out, ctx) or {}
+        # its other ways stand for that one command, not for the texts after it
+        detail = {k: v for k, v in detail.items() if k not in ("fallbacks", "extent_ways")}
     for t in texts:
         one = dict(step, profiles=[t])
         if rest and str(step.get("operation")) in ("3", "4"):
@@ -901,12 +903,16 @@ def emit_extrude(step, out, ctx):
 def _emit_extrude_one(step, out, ctx):
     d = expr(step.get("distance"))
     to = step.get("to_point")
-    if not d and not to:
+    through = step.get("extent_definition") == "ThroughAllExtentDefinition"
+    if not d and not to and not through:
         raise Skip("no distance expression and no target ({})".format(
             step.get("extent_definition") or "unknown extent"))
 
     if d:
         params = {"distance": d}
+    elif through:
+        # Through All: Fusion does not say which way, so both are tried (see _extrude_ways).
+        params = {"through_all": True}
     else:
         # "To object": the extrude runs until it meets something. Saying where that something is
         # keeps the intent -- it still lands on the face rather than near where the face was.
@@ -945,8 +951,66 @@ def _emit_extrude_one(step, out, ctx):
     d2 = expr(step.get("distance_two"))
     if d2:
         params["distance2"] = d2
-    out.append({"command": "solid.extrude", "params": params})
-    return {}
+    ways = _extrude_ways(step, params)
+    out.append({"command": "solid.extrude", "params": ways[0]})
+    if len(ways) == 1:
+        return {}
+    # The first way gets the bodies Fusion changed as its targets in the step loop, and its
+    # fallback is then the same way without them; give each other way the same pair.
+    chain = []
+    for w in ways:
+        c = [{"command": "solid.extrude", "params": w}]
+        aimed = _with_targets(step, c, ctx) if ctx.get("cli") else None
+        if w is ways[0]:
+            if aimed:
+                chain.append(c)
+            continue
+        if aimed:
+            chain.append(aimed)
+        chain.append(c)
+    return {"fallbacks": chain, "extent_ways": len(ways)}
+
+
+def _negated(e):
+    """The expression with the opposite sign."""
+    e = str(e).strip()
+    return e[1:].strip() if e.startswith("-") else "-({})".format(e) if re.search(r"[-+*/ ]", e) else "-" + e
+
+
+def _extrude_ways(step, params):
+    """The ways to write one extrude, the first to be tried first; the extrude as it was written
+    before is always among them.
+
+    - Offset start (Fusion's OffsetStartDefinition): the extrude starts `start_offset` from the
+      sketch plane along its normal, as SolidCraft's `start_offset` does. It was left out: a
+      cut from 1 mm under a floor cut through the floor, a pocket started on the floor
+      cut the floor away (-22 % volume).
+    - Through All: Fusion records no direction; the normal's side first, then the other.
+    - To Object with a second side: Fusion counts the second distance positive against the
+      sketch's normal, SolidCraft away from the side the object is on; where the object lies
+      against the normal the sign is turned (a rib that ran 10 mm the wrong way).
+    - To Object with an offset: Fusion moves the end along the face's normal, SolidCraft past the
+      object; against a face that looks back at the extrude the sign is turned.
+    Which one is right is told by the step check, not guessed here.
+    """
+    first = dict(params)
+    so = expr(step.get("start_offset"))
+    alts = []
+    if step.get("start_definition") == "OffsetStartDefinition" and so and \
+            not re.match(r"^-?0+(\.0*)?( *mm)?$", str(so).strip()):
+        first["start_offset"] = so
+        alts.append(dict(params))                                   # as before
+    if first.get("through_all") and first.get("direction") != "symmetric":
+        alts.insert(0, dict(first, direction="negative"))
+    if first.get("to") is not None and first.get("distance2"):
+        alts.insert(0, dict(first, distance2=_negated(first["distance2"])))
+    if first.get("to") is not None and first.get("to_offset"):
+        alts.insert(0, dict(first, to_offset=_negated(first["to_offset"])))
+    ways = [first]
+    for w in alts:
+        if w not in ways:
+            ways.append(w)
+    return ways
 
 
 def _sets_of(step, size_keys):

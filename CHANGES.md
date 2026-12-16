@@ -277,3 +277,13 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   it, and the region that closes there is lost: a jaw cut into an outline stayed part of it (one
   region of 2,378 mm2 for Fusion's 1,971 and 408), so the extrude came out 21 % too large. The
   sketch's report says how many (`splines_exact`). Golden case SplineJaw.
+- Extrude extents that were left out or not translated:
+  - Offset Start: the extrude starts `start_offset` from the sketch plane (a pocket started
+    above a floor cut the floor away instead, -22 % volume).
+  - Through All is translated (`through_all`); Fusion records no direction, so the sketch
+    normal's side is tried first, then the other.
+  - To Object with a second side, and To Object with an offset: Fusion counts the second side's
+    distance and the offset by its own sides, SolidCraft by the object's; the other sign is tried
+    when the first does not match (a rib that ran 10 mm the wrong way).
+  The extrude as written before is always among the ways tried (`extent_ways`). Golden case
+  PocketStartOffset.
