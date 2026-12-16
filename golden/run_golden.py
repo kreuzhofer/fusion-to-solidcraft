@@ -539,6 +539,96 @@ def case_torus_ring():
                "face_count": 1, "faces": [face]}}])
     return doc, vol, 1
 
+def case_offset_faces_two_bodies():
+    """One Press Pull moves a face of each of two plates. SolidCraft's offset takes the faces of
+    one body per command: the faces are offset per body, each naming its body."""
+    def plate(name, x0, y0=0.0):
+        return {"name": name, "solid": True, "visible": True, "faces": 6,
+                "bbox_mm": [[x0, y0, 0.0], [x0 + 40.0, 20.0, 10.0]],
+                "volume_mm3": 40.0 * (20.0 - y0) * 10.0}
+
+    def front(body, x0, y):
+        return {"surface": {"type": "Plane", "origin": [x0, y, 0.0], "normal": [0.0, 1.0, 0.0]},
+                "point": [x0 + 20.0, y, 5.0], "area_mm2": 400.0, "body": body,
+                "bbox_mm": [[x0, y, 0.0], [x0 + 40.0, y, 10.0]]}
+    one, two = plate("Body1", 0.0), plate("Body2", 60.0)
+    doc = design("OffsetFacesTwoBodies", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0, name="Sketch2", x0=60.0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [80.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one, two]},
+        {"index": 4, "name": "OffsetFaces1", "entity": "OffsetFacesFeature", "suppressed": False,
+         "distance": {"expression": "-2 mm", "value_mm": -2.0},
+         "bodies_after": [plate("Body1", 0.0, 2.0), plate("Body2", 60.0, 2.0)],
+         "x": {"props": {"type": "OffsetFacesFeature", "name": "OffsetFaces1"},
+               "face_count": 2, "faces": [front("Body1", 0.0, 2.0), front("Body2", 60.0, 2.0)],
+               "inputs": {"inputFaces": {"_": "list", "type": "BRepFaceVector", "count": 2, "items": [
+                   {"_": "face", "face": front("Body1", 0.0, 0.0)},
+                   {"_": "face", "face": front("Body2", 60.0, 0.0)}]}}}}])
+    return doc, 2 * 40.0 * 18.0 * 10.0, 5
+
+
+def press_pull_through_hole_volume():
+    """A 20 mm cube with a 4 mm hole 10 mm deep along x, its axis 16 mm up, the top pushed down
+    to 14.5 mm: the top runs through the hole and leaves a groove (a circular segment)."""
+    r, h = 2.0, 16.0 - 14.5
+    segment = r * r * math.acos(h / r) - h * math.sqrt(r * r - h * h)
+    return 20.0 * 20.0 * 14.5 - segment * 10.0
+
+
+def case_press_pull_through_hole():
+    """The top of a cube is pushed down through a cross hole. SolidCraft refuses the offset of
+    the face and its move ("its offset's loops cross"); the same push as a cut extrude of the
+    face builds, and changes the volume by what Fusion's offset did."""
+    cube = {"name": "Body1", "solid": True, "visible": True,
+            "bbox_mm": [[0.0, 0.0, 0.0], [20.0, 20.0, 20.0]]}
+    drilled = dict(cube, volume_mm3=8000.0 - math.pi * 4.0 * 10.0)
+    pushed = dict(cube, volume_mm3=press_pull_through_hole_volume(),
+                  bbox_mm=[[0.0, 0.0, 0.0], [20.0, 20.0, 14.5]])
+
+    def top(z):
+        return {"surface": {"type": "Plane", "origin": [10.0, 10.0, z], "normal": [0.0, 0.0, 1.0]},
+                "point": [2.0, 2.0, z], "area_mm2": 400.0, "body": "Body1",
+                "bbox_mm": [[0.0, 0.0, z], [20.0, 20.0, z]]}
+    doc = design("PressPullThroughHole", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(20.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "20 mm", "value_mm": 20.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [10.0, 10.0], "area_mm2": 400.0}],
+         "bodies_after": [dict(cube, volume_mm3=8000.0)]},
+        {"index": 2, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "bodies_after": [drilled],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 0,
+             "position": {"_": "point", "mm": [0.0, 10.0, 16.0]},
+             "direction": {"_": "vector", "v": [1.0, 0.0, 0.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "4 mm",
+                              "value": 0.4, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "10 mm", "value": 1.0,
+                                               "unit": "mm"}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "180 deg",
+                          "value": 3.14159265, "unit": "deg"}}}},
+        {"index": 3, "name": "OffsetFaces1", "entity": "OffsetFacesFeature", "suppressed": False,
+         "distance": {"expression": "-5.5 mm", "value_mm": -5.5},
+         "bodies_after": [pushed],
+         "x": {"props": {"type": "OffsetFacesFeature", "name": "OffsetFaces1"},
+               "face_count": 1, "faces": [top(14.5)],
+               "inputs": {"inputFaces": {"_": "list", "type": "BRepFaceVector", "count": 1,
+                                         "items": [{"_": "face", "face": top(20.0)}]}}}}])
+    return doc, press_pull_through_hole_volume(), 4
+
+
 
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
@@ -547,7 +637,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_sketch_after_face_extrude, case_join_apart_piece, case_marker_after_suppressed,
          case_step_takes_body_away,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
-         case_torus_ring]
+         case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
