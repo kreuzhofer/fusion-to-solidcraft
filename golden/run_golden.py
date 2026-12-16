@@ -1493,6 +1493,27 @@ def case_tapped_hole_class():
     return doc, tapped["volume_mm3"], 2
 
 
+def case_scale_at_sketch_point():
+    """A 20 x 20 x 10 block scaled by 0.5 across X and Y about a sketch point at its corner."""
+    block = solid("Body1", (0.0, 0.0, 0.0), (20.0, 20.0, 10.0), 4000.0)
+    small = solid("Body1", (0.0, 0.0, 0.0), (10.0, 10.0, 10.0), 1000.0)
+
+    def factor(name, v):
+        return {"_": "parameter", "name": name, "expression": str(v), "value": v, "unit": ""}
+    doc = design("ScaleAtSketchPoint", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (20.0, 20.0, 10.0), [block]),
+        {"index": 1, "name": "Scale1", "entity": "ScaleFeature", "suppressed": False,
+         "bodies_after": [small],
+         "x": {"props": {"type": "ScaleFeature", "name": "Scale1", "isUniform": False,
+                         "xScale": factor("d1", 0.5), "yScale": factor("d2", 0.5),
+                         "zScale": factor("d3", 1)},
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [body_rec(block)]},
+                          "point": {"_": "sketch_point", "at": [0.0, 0.0],
+                                    "world": [0.0, 0.0, 0.0], "sketch": "Sketch1"}}}}])
+    return doc, 1000.0, 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1509,7 +1530,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
          case_divide_by_length, case_turned_box, case_cylinder_merges_tubes,
-         case_cut_two_overlapping, case_same_name_join, case_tapped_hole_class]
+         case_cut_two_overlapping, case_same_name_join, case_tapped_hole_class,
+         case_scale_at_sketch_point]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

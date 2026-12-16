@@ -3196,8 +3196,11 @@ def emit_scale(step, out, ctx):
     names = _body_names(ins.get("inputEntities"))
     if not names:
         raise Skip("scale has no recorded bodies")
-    origin = _unwrap(ins.get("point"))
-    if not origin:
+    pt = ins.get("point")
+    # a sketch point is recorded in its sketch and in the world: the scale takes the world one
+    origin = pt.get("world") if isinstance(pt, dict) and pt.get("_") == "sketch_point" \
+        else _unwrap(pt)
+    if not (isinstance(origin, list) and len(origin) == 3):
         raise Skip("scale has no recorded base point")
     params = {"bodies": [b for n in names for b in sc_bodies(n, ctx)], "origin": origin}
     if p.get("scaleFactor"):

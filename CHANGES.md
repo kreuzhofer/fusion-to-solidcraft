@@ -452,3 +452,8 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   rebuilds; a modelled M12 one is still taken from Fusion (without targets the hole drills a
   body standing in the same place, with them SMLib refuses the boolean). Golden case
   TappedHoleClass.
+
+- A scale about a sketch point takes the point's world position (it was given the sketch point's
+  record: "origin must be a point"). In the one test design that has it, the scale now
+  rebuilds, but the combine after it takes the scaled body, which SMLib's check fails, and is
+  taken from Fusion instead (same count of rebuilt steps). Golden case ScaleAtSketchPoint.
