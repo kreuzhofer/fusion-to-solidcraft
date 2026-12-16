@@ -3559,6 +3559,136 @@ def _thread_face_ways(step, cyl, lo, hi, ctx, internal=None):
     return ways
 
 
+def _thread_exact_way(step, ctx, cyl, ti, pr, way, k, lo, hi, body, sketches):
+    """Fusion's modelled thread as Fusion makes it, as commands, or None.
+
+    Crosslink 16 Dec (c-diff). Fusion cuts a trapezoid: the crest at the major diameter (a
+    hole's at the minor), the root flat at the minor (a hole's at the major), the flanks at the
+    thread angle through the pitch diameter, where the groove is half a pitch wide; all three
+    diameters are in the timeline (threadInfo, at the middle of the class). Over the threaded
+    stretch the groove is cut between two planes square to the axis, also where the stretch
+    ends inside the face. SolidCraft's thread cuts the basic profile, its root P/4 wide, which
+    is 0.05 to 0.3 mm shallower than Fusion's: 2 to 4 % less groove, so the step did not match.
+    Here the face is moved to the crest as both do, the trapezoid is swept round the axis
+    (solid.coil of a sketched section, a pitch beyond each end), kept to the stretch by a
+    cylinder and cut from the body. The groove's phase is read from Fusion's flank faces where
+    they tell it, so a bolt and its nut still fit."""
+    if not body:
+        return None
+    try:
+        P = float(ti["threadPitch"]) * 10.0
+        dmaj, dmin = float(ti["majorDiameter"]) * 10.0, float(ti["minorDiameter"]) * 10.0
+        dp = float(ti["pitchDiameter"]) * 10.0
+        ang = float(ti.get("threadAngle") or 60.0)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (P > 0 and dmaj > dp > dmin > 0 and 0 < ang < 180) or hi - lo < 1e-6:
+        return None
+    internal = bool(ti.get("isInternal"))
+    t = math.tan(math.radians(ang / 2.0))
+    rmaj, rmin, rp = dmaj / 2.0, dmin / 2.0, dp / 2.0
+    if internal:
+        r_root, r_crest = rmaj, rmin
+
+        def w(r):
+            return P / 2.0 + 2.0 * (rp - r) * t
+    else:
+        r_root, r_crest = rmin, rmaj
+
+        def w(r):
+            return P / 2.0 + 2.0 * (r - rp) * t
+    if w(r_root) < 1e-4 or P - w(r_crest) < 1e-4:
+        return None       # no flat root or crest: not the trapezoid read here
+    # the section runs a little past the crest into the air, still narrower than a pitch
+    ext = 0.4 * (P - w(r_crest)) / (2.0 * t)
+    r_e = r_crest - ext if internal else r_crest + ext
+    if r_e <= 0:
+        return None
+    sf = cyl["surface"]
+    ek = [0.0, 0.0, 0.0]
+    ek[k] = 1.0
+    er = [0.0, 0.0, 0.0]
+    er[(k + 1) % 3] = 1.0
+    et = [ek[1] * er[2] - ek[2] * er[1], ek[2] * er[0] - ek[0] * er[2], ek[0] * er[1] - ek[1] * er[0]]
+    c = list(sf["origin"])
+    c[k] = 0.0
+    hand = -1.0 if pr.get("isRightHanded") is False else 1.0
+    # where the face stands now: an earlier modelled thread on it moved it to that one's crest
+    pt, (a, b) = way
+    r_now = math.sqrt(sum((pt[i] - c[i]) ** 2 for i in range(3) if i != k))
+    for prev in reversed([p for p in ctx.get("timeline") or []
+                          if (p.get("index") or 0) < (step.get("index") or 0)]):
+        px = prev.get("x") or {}
+        pfaces = px.get("faces") or []
+        if any((f.get("surface") or {}).get("type") == "Cylinder"
+               and abs(((f.get("surface") or {}).get("radius_mm") or 0) - r_now) < 1e-6
+               and f.get("body") == cyl.get("body") for f in pfaces):
+            break         # the step that made the face as found
+        pti = (px.get("props") or {}).get("threadInfo") or {}
+        if prev.get("entity") != "ThreadFeature" or not (px.get("props") or {}).get("isModeled"):
+            continue
+        pc = [f for f in pfaces if (f.get("surface") or {}).get("type") == "Cylinder"
+              and f.get("body") == cyl.get("body") and f.get("bbox_mm")]
+        if len(pc) != 1 or bool(pti.get("isInternal")) != internal:
+            continue
+        g = pc[0]["surface"]
+        off = [g["origin"][i] - sf["origin"][i] for i in range(3) if i != k]
+        if abs(abs(_unit(g["axis"])[k]) - 1.0) > 1e-6 or sum(v * v for v in off) > 1e-6:
+            continue
+        if pc[0]["bbox_mm"][1][k] < a + 1e-3 or pc[0]["bbox_mm"][0][k] > b - 1e-3:
+            continue
+        try:
+            r_now = float(pti["minorDiameter" if internal else "majorDiameter"]) * 5.0
+        except (KeyError, TypeError, ValueError):
+            return None
+        break
+    # the phase: the groove's middle at angle 0 (along er), from a point on each flank
+    v0, cands = None, []
+    for f in _x(step).get("faces") or []:
+        if (f.get("surface") or {}).get("type") != "NurbsSurface" or not f.get("point"):
+            continue
+        p = [f["point"][i] - c[i] for i in range(3)]
+        r = math.hypot(_dot(p, er), _dot(p, et))
+        if not (min(r_root, r_crest) - 1e-3 <= r <= max(r_root, r_crest) + 1e-3):
+            continue
+        th = math.atan2(_dot(p, et), _dot(p, er))
+        cands.append([(p[k] + s * w(r) / 2.0 - hand * P * th / (2 * math.pi)) % P for s in (1, -1)])
+    if len(cands) >= 2:
+        for u in cands[0]:
+            if all(any(min(abs(u - v) % P, P - abs(u - v) % P) < 1e-3 for v in cs) for cs in cands[1:]):
+                v0 = u
+                break
+    if v0 is None:
+        v0 = lo % P
+    start = v0 + math.floor((lo - P - v0) / P) * P
+    turns = math.ceil((hi + P - start) / P)
+    sec = [[r_root, start - w(r_root) / 2.0], [r_e, start - w(r_e) / 2.0],
+           [r_e, start + w(r_e) / 2.0], [r_root, start + w(r_root) / 2.0]]
+    sec.append(sec[0])
+    name = "thread groove {}".format(step.get("index"))
+    cmds = []
+    d = (r_now - r_crest) if internal else (r_crest - r_now)
+    if abs(d) > 1e-6:
+        cmds.append({"command": "solid.offset_face", "params": {
+            "faces": [[round(v, 9) for v in pt]], "distance": round(d, 9), "body": body}})
+    cmds += [
+        {"command": "sketch.create", "params": {"plane": {
+            "origin": [round(v, 9) for v in c], "x_dir": er, "y_dir": ek}}},
+        {"command": "sketch.line", "params": {"points": [[round(u, 9), round(v, 9)] for u, v in sec]}},
+        {"command": "solid.coil", "params": {
+            "sketch": "Sketch{}".format(sketches + 1),
+            "axis": ek, "base": [round(v, 9) for v in c], "pitch": round(P, 9),
+            "height": round(turns * P, 9), "clockwise": hand < 0,
+            "operation": "new", "body_name": name}},
+        {"command": "solid.cylinder", "params": {
+            "radius": round(max(r_root, r_e, r_crest, r_now) + 1.0, 6), "height": round(hi - lo, 9),
+            "base": [round(c[i] + (lo if i == k else 0.0), 9) for i in range(3)], "axis": ek,
+            "operation": "intersect", "targets": [name]}},
+        {"command": "solid.combine", "params": {"target": body, "tools": [name], "operation": "cut"}},
+    ]
+    return cmds
+
+
 def emit_thread(step, out, ctx):
     """A modelled (or cosmetic) ISO metric thread: solid.thread with Fusion's designation and
     class, on the cylinder it was put on. SolidCraft cuts the thread service's profile at the
@@ -3619,8 +3749,17 @@ def emit_thread(step, out, ctx):
         cmds.append({"command": "solid.thread", "params": params})
     out.append(cmds[0])
     detail = {"designation": ti["threadDesignation"], "modeled": base["modeled"]}
-    if len(cmds) > 1:
-        detail["fallbacks"] = [[c] for c in cmds[1:]]
+    ways_cmds = [[c] for c in cmds]
+    if base["modeled"]:
+        # Fusion's own groove, built from its diameters, after SolidCraft's thread (whose
+        # groove is shallower: it matches only where that hides in a large change)
+        exact = _thread_exact_way(step, ctx, cyls[0], ti, pr, ways[0], k, lo, hi, body,
+                                  sum(1 for c in out[:-1] if c.get("command") == "sketch.create"))
+        if exact:
+            ways_cmds.append(exact)
+            cmds.append(exact)
+    if len(ways_cmds) > 1:
+        detail["fallbacks"] = ways_cmds[1:]
     if base["modeled"]:
         # SolidCraft's groove (flat root P/4 wide) takes 2 to 3 % less than Fusion's rounded
         # one: on a large body that hides in the body's volume, and a design with several

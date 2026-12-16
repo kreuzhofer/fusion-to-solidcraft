@@ -413,3 +413,20 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
 
 - Pipes along curves of one sketch, round, over the whole path, are translated as `solid.pipe`
   (diameter, and the wall of a hollow one). Golden case HollowPipe.
+
+- A modelled thread is also built as Fusion makes it (16 Dec), where SolidCraft's thread does
+  not match: Fusion's groove is a trapezoid from the three diameters threadInfo records (major,
+  minor and pitch, at the middle of the class), its root flat at the minor diameter (a hole's at
+  the major), its flanks at the thread angle through the pitch diameter. SolidCraft's thread
+  service cuts the basic profile, whose root is P/4 wide and 0.05 to 0.3 mm shallower: 2 to 4 %
+  less groove, so every modelled thread on a small body stayed frozen. The face is moved to the
+  crest (`solid.offset_face`, where it is not there yet; an earlier thread on the same face
+  already moved it), the trapezoid is drawn on a plane through the axis and swept round it a
+  pitch beyond each end (`solid.coil` of the sketch, right- or left-handed), kept to the threaded
+  stretch by a cylinder (Fusion ends a thread square to the axis, also inside its face) and cut
+  from the body. The groove's phase is read from Fusion's flank faces, so a bolt and its nut still
+  fit. On a test the groove is within 0.08 % of Fusion's. SolidCraft's thread stays the first
+  way tried, this one after it. All 10 such steps of the test designs (4 designs) rebuild, and a
+  fillet and a combine after them that failed on Fusion's imported state. Golden case
+  PartialThreadAndNut (an M12 shaft threaded over half its length and an M12 nut, against the
+  trapezoid worked out by hand).

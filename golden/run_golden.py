@@ -1238,6 +1238,122 @@ def case_modelled_thread():
     return doc, vol, 3
 
 
+def fusion_thread_groove(L, P, rmaj, rmin, rp, internal):
+    """The volume a groove of Fusion's modelled thread takes over L mm of a face: a trapezoid,
+    root flat at the minor radius (a hole's at the major), flanks at 60 degrees through the
+    pitch radius, where the groove is P/2 wide. At radius r it takes w(r) / P of the length."""
+    t = math.tan(math.radians(30.0))
+    n, groove = 4000, 0.0
+    for i in range(n):
+        r = rmin + (rmaj - rmin) * (i + 0.5) / n
+        w = 0.5 * P + 2.0 * ((rp - r) if internal else (r - rp)) * t
+        groove += 2.0 * math.pi * r * (w / P) * (rmaj - rmin) / n
+    return groove * L
+
+
+def case_partial_thread_and_nut():
+    """A 12 mm shaft 30 mm long with a modelled M12x1.75 6g thread over its top 15 mm, and a
+    30 x 30 x 10 block beside it with an 11 mm hole through, threaded M12x1.75 6H. Fusion's
+    groove is a trapezoid from the diameters in threadInfo (its root deeper than SolidCraft's
+    thread service cuts, 2 to 4 % more groove), and a thread that ends inside its face ends
+    there square to the axis. The shaft is turned to the major diameter, the hole opened to the
+    minor one, as both do."""
+    L, R, HL = 30.0, 6.0, 15.0
+    P = 1.75
+    ext = (11.8335 / 2, 9.8365 / 2, 10.754 / 2)       # major, minor, pitch radius
+    hole = (12.2265 / 2, 10.2735 / 2, 10.963 / 2)
+    HR, B = 5.5, 30.0
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "curves": [{"type": "circle", "construction": False, "center": [0.0, 0.0],
+                      "radius_mm": R}],
+          "constraints": [], "dimensions": [], "profile_count": 1}
+    sk2 = {"name": "Sketch2", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+           "curves": [{"type": "line", "construction": False, "start": a, "end": b}
+                      for a, b in (([20.0, -15.0], [50.0, -15.0]), ([50.0, -15.0], [50.0, 15.0]),
+                                   ([50.0, 15.0], [20.0, 15.0]), ([20.0, 15.0], [20.0, -15.0]))]
+           + [{"type": "circle", "construction": False, "center": [35.0, 0.0], "radius_mm": HR}],
+           "constraints": [], "dimensions": [], "profile_count": 2}
+    shaft0 = math.pi * R * R * L
+    shaft1 = math.pi * ext[0] ** 2 * L - fusion_thread_groove(HL, P, *ext, internal=False)
+    block0 = B * B * 10.0 - math.pi * HR * HR * 10.0
+    block1 = (B * B * 10.0 - math.pi * hole[1] ** 2 * 10.0
+              - fusion_thread_groove(10.0, P, *hole, internal=True))
+
+    def body(name, v, box, faces):
+        return {"name": name, "solid": True, "visible": True, "volume_mm3": v, "faces": faces,
+                "bbox_mm": box}
+
+    def cyl(name, o, r, z0, z1):
+        return {"surface": {"type": "Cylinder", "origin": o, "axis": [0.0, 0.0, 1.0],
+                            "radius_mm": r},
+                "point": [o[0] + r, o[1], (z0 + z1) / 2], "body": name,
+                "bbox_mm": [[o[0] - r, o[1] - r, z0], [o[0] + r, o[1] + r, z1]]}
+
+    def flank(name, o, r, z0, z1):
+        return {"surface": {"type": "NurbsSurface"}, "point": [o[0] - r, o[1], (z0 + z1) / 2],
+                "body": name, "bbox_mm": [[o[0] - r, o[1] - r, z0], [o[0] + r, o[1] + r, z1]]}
+
+    def thread(name, info, full, length=None):
+        pr = {"type": "ThreadFeature", "name": name, "isFullLength": full, "isModeled": True,
+              "isRightHanded": True,
+              "threadInfo": dict({"_": "object", "type": "ThreadInfo", "isTapered": False,
+                                  "threadDesignation": "M12x1.75", "threadPitch": P / 10,
+                                  "threadAngle": 60.0, "threadType": "ISO Metric profile"},
+                                 **info)}
+        if length:
+            pr["threadLength"] = {"_": "parameter", "expression": "{} mm".format(length),
+                                  "value": length / 10}
+            pr["threadOffset"] = {"_": "parameter", "expression": "0 mm", "value": 0.0}
+        return pr
+
+    def diameters(r):
+        return {"majorDiameter": r[0] / 5, "minorDiameter": r[1] / 5, "pitchDiameter": r[2] / 5}
+    s1 = body("Body1", shaft0, [[-R, -R, 0.0], [R, R, L]], 3)
+    s2 = body("Body1", shaft1, [[-ext[0], -ext[0], 0.0], [ext[0], ext[0], L]], 7)
+    b1 = body("Body2", block0, [[20.0, -15.0, 0.0], [50.0, 15.0, 10.0]], 7)
+    b2 = body("Body2", block1, [[20.0, -15.0, 0.0], [50.0, 15.0, 10.0]], 9)
+    tz = L - HL
+    doc = design("PartialThreadAndNut", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk,
+         "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "30 mm", "value_mm": L}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [0.0, 0.0], "area_mm2": math.pi * R * R}],
+         "bodies_after": [s1],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude1"}, "body_count": 1,
+               "bodies": [s1], "face_count": 1,
+               "faces": [cyl("Body1", [0.0, 0.0, 0.0], R, 0.0, L)]}},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False, "sketch": sk2,
+         "bodies_after": [s1]},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [21.0, 0.0], "area_mm2": block0 / 10.0}],
+         "bodies_after": [s1, b1],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude2"}, "body_count": 1,
+               "bodies": [b1], "face_count": 1,
+               "faces": [cyl("Body2", [35.0, 0.0, 0.0], HR, 0.0, 10.0)]}},
+        {"index": 4, "name": "Thread1", "entity": "ThreadFeature", "suppressed": False,
+         "bodies_after": [s2, b1],
+         "x": {"props": thread("Thread1", dict(diameters(ext), isInternal=False,
+                                                 threadClass="6g"), False, HL),
+               "body_count": 1, "bodies": [s2], "face_count": 4, "faces": [
+                   flank("Body1", [0.0, 0.0], ext[0], tz, L),
+                   cyl("Body1", [0.0, 0.0, -1.0], ext[1], tz, L),
+                   flank("Body1", [0.0, 0.0], ext[0], tz, L),
+                   {"surface": {"type": "Plane", "origin": [0.0, 0.0, tz], "normal": [0, 0, 1]},
+                    "point": [0.0, -5.5, tz], "body": "Body1",
+                    "bbox_mm": [[-ext[0], -ext[0], tz], [ext[0], ext[0], tz]]}]}},
+        {"index": 5, "name": "Thread2", "entity": "ThreadFeature", "suppressed": False,
+         "bodies_after": [s2, b2],
+         "x": {"props": thread("Thread2", dict(diameters(hole), isInternal=True,
+                                                 threadClass="6H"), True),
+               "body_count": 1, "bodies": [b2], "face_count": 3, "faces": [
+                   flank("Body2", [35.0, 0.0], hole[1], 0.0, 10.0),
+                   cyl("Body2", [35.0, 0.0, -2.0], hole[0], 0.0, 10.0),
+                   flank("Body2", [35.0, 0.0], hole[1], 0.0, 10.0)]}}])
+    return doc, shaft1 + block1, 6
+
+
 def case_pattern_left_out():
     """A 100 x 20 x 10 plate with a 4 x 10 slot cut 3 mm into its underside at its middle, and a
     pattern of that cut: symmetric, 5 over 40 mm, so slots at 10, 30, 50, 70 and 90 mm. The
@@ -1339,7 +1455,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_spline_jaw, case_pocket_start_offset, case_face_joins_neighbour,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
-         case_closed_shell, case_pattern_left_out, case_hollow_pipe]
+         case_closed_shell, case_pattern_left_out, case_hollow_pipe,
+         case_partial_thread_and_nut]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
