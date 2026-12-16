@@ -474,7 +474,18 @@ def emit_sketch_relations(sk, ids, out, pts=None, at=None, rel=None, reserved=()
 
 
 RELATIONS_REFUSED_MAX = 8
-RELATIONS_RETRY_SINGLE = 3   # nearest earlier sketches tried one by one when leaving all out helps
+RELATIONS_RETRY_SINGLE = 3   # nearest earlier sketches tried, together and then one by one
+RELATIONS_RETRY_REACH = 80   # only sketches this few commands back: an earlier one means a replay
+RELATIONS_RETRY_BUDGET = 8   # tries per design (each is one more build of the step, often a replay)
+
+
+def _picks_faces(cmds):
+    """True when a command picks a face or an edge by a point (what a sketch dimension can move)."""
+    for c in cmds:
+        p = c.get("params") or {}
+        if p.get("faces") or p.get("edges") or isinstance(p.get("plane"), dict) and "face" in p["plane"]:
+            return True
+    return False
 
 
 def _strip_relations(cmds, spans, upto):
@@ -1908,7 +1919,109 @@ LOCKSTEP_FAST_BODIES = 150   # from this many bodies on, a check measures only w
 LOCKSTEP_SNAPS = 4
 
 
+
+class BuildCache(object):
+    """Results of builds, kept across runs: a check whose script (and every file it imports, and
+    the engine) is the same as one already built gets that build's result back instead of
+    building it again. A run after a translator change then builds only from the first command
+    the change touched, in the designs it touched. Errors that are not the engine's verdict on
+    the script (a timeout, a session that ended) are not kept. Bodies are stored once each, so the
+    many checks of a design of thousands of bodies share them."""
+
+    def __init__(self, path):
+        import sqlite3
+        import zlib
+        self.zlib = zlib
+        self.lock = threading.Lock()
+        os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+        self.db = sqlite3.connect(path, check_same_thread=False, timeout=120)
+        self.db.execute("pragma journal_mode=wal")
+        self.db.execute("create table if not exists r (k text primary key, v blob)")
+        self.db.execute("create table if not exists b (h text primary key, v blob)")
+        self.db.commit()
+        self.stamps = {}
+        self.hits = self.misses = 0
+
+    def _stamp(self, path):
+        try:
+            st = os.stat(path)
+            return "{}|{}|{}".format(path, st.st_size, st.st_mtime_ns)
+        except OSError:
+            return path + "|missing"
+
+    def key(self, kind, cli, cmds):
+        h = hashlib.sha256()
+        h.update(json.dumps([kind, self.stamps.setdefault(cli, self._stamp(cli))]).encode())
+        h.update(json.dumps(cmds, sort_keys=True, separators=(",", ":")).encode())
+        for c in cmds:
+            if (c.get("command") or "").startswith("file."):
+                fp = (c.get("params") or {}).get("path")
+                if isinstance(fp, str):
+                    h.update(self._stamp(fp).encode())
+        return h.hexdigest()
+
+    def get(self, k):
+        with self.lock:
+            row = self.db.execute("select v from r where k = ?", (k,)).fetchone()
+            if row is None:
+                self.misses += 1
+                return None
+            v = json.loads(self.zlib.decompress(row[0]))
+            refs = v.pop("_body_refs", None)
+            if refs is not None:
+                bodies = []
+                for h in refs:
+                    b = self.db.execute("select v from b where h = ?", (h,)).fetchone()
+                    if b is None:
+                        self.misses += 1
+                        return None
+                    bodies.append(json.loads(self.zlib.decompress(b[0])))
+                v[v.pop("_body_key")] = bodies
+            self.hits += 1
+            return v
+
+    def put(self, k, v):
+        v = dict(v)
+        for bk in ("bodies",):
+            if isinstance(v.get(bk), list) and all(isinstance(b, dict) for b in v[bk]):
+                refs = []
+                with self.lock:
+                    for b in v[bk]:
+                        raw = json.dumps(b, sort_keys=True, separators=(",", ":")).encode()
+                        h = hashlib.sha256(raw).hexdigest()
+                        self.db.execute("insert or ignore into b values (?, ?)", (h, self.zlib.compress(raw)))
+                        refs.append(h)
+                v["_body_refs"], v["_body_key"] = refs, bk
+                del v[bk]
+        raw = self.zlib.compress(json.dumps(v, separators=(",", ":")).encode())
+        with self.lock:
+            self.db.execute("insert or replace into r values (?, ?)", (k, raw))
+            self.db.commit()
+
+
+BUILD_CACHE = None    # set in main(): --build-cache, or $CROSSLINK_BUILD_CACHE
+
+
+def _engine_verdict(err):
+    """True when an error is the engine's answer to the script itself (worth keeping)."""
+    return err is None or (isinstance(err, str) and err.startswith("error: step"))
+
+
 def _cli_json(cli, args, cmds):
+    """Run the CLI on a script. -> (parsed JSON, None) or (None, error)"""
+    if BUILD_CACHE is None:
+        return _cli_json_run(cli, args, cmds)
+    k = BUILD_CACHE.key(["cli"] + list(args), cli, cmds)
+    got = BUILD_CACHE.get(k)
+    if got is not None:
+        return got.get("res"), got.get("err")
+    res, err = _cli_json_run(cli, args, cmds)
+    if _engine_verdict(err) and (err is not None or res is not None):
+        BUILD_CACHE.put(k, {"res": res, "err": err})
+    return res, err
+
+
+def _cli_json_run(cli, args, cmds):
     """Run the CLI on a script. -> (parsed JSON, None) or (None, error)"""
     import tempfile
     fd, tmp = tempfile.mkstemp(suffix=".json")
@@ -2260,6 +2373,23 @@ def _lockstep_session(cli, cmds):
 
 def lockstep(cli, cmds):
     """Build the script so far. -> (bodies, None) or (None, error)"""
+    if BUILD_CACHE is None:
+        return _lockstep_build(cli, cmds)
+    tid = threading.get_ident()
+    k = BUILD_CACHE.key("lockstep", cli, cmds)
+    got = BUILD_CACHE.get(k)
+    if got is not None:
+        lockstep_timeline[tid] = got.get("timeline") or []
+        st = lockstep_stats.setdefault(tid, {})
+        st["cached"] = st.get("cached", 0) + 1
+        return got.get("bodies"), got.get("err")
+    bodies, err = _lockstep_build(cli, cmds)
+    if _engine_verdict(err):
+        BUILD_CACHE.put(k, {"bodies": bodies, "err": err, "timeline": lockstep_timeline.get(tid) or []})
+    return bodies, err
+
+
+def _lockstep_build(cli, cmds):
     if USE_SESSION:
         got = _lockstep_session(cli, cmds)
         if got is not None:
@@ -2971,10 +3101,15 @@ def translate(doc, with_constraints=True, cli=None):
                 # ---- the relations retry (see above) ----
                 if rel_queue is None:
                     spans = []
-                    if failed and pre is not None and tried:
-                        head = {id(c) for c in cmds[:mark]}
+                    if failed and pre is not None and tried and _picks_faces(tried) and \
+                            ctx.get("rel_retries", 0) < RELATIONS_RETRY_BUDGET:
+                        # Only the nearest sketches: taking out relations far back makes the
+                        # engine replay everything after them (on a design of 2,400 bodies that
+                        # made the whole translation more than twice as slow).
+                        lo = max(0, mark - RELATIONS_RETRY_REACH)
+                        near = {id(c) for c in cmds[lo:mark]}
                         spans = [s for s in ctx.get("rel_spans") or []
-                                 if s["cmds"] and id(s["cmds"][0]) in head]
+                                 if s["cmds"] and id(s["cmds"][0]) in near][-RELATIONS_RETRY_SINGLE:]
                     if not spans:
                         break
                     rel_failed, step_cmds = snap(), tried
@@ -2999,6 +3134,7 @@ def translate(doc, with_constraints=True, cli=None):
                         rec["relations_retry"] = "did not help"
                     break
                 rel_current = rel_queue.pop(0)
+                ctx["rel_retries"] = ctx.get("rel_retries", 0) + 1
                 mark, checked_now = restore(pre)
                 del cmds[mark:]
                 new, pos = _strip_relations(cmds, rel_current, mark)
@@ -3733,12 +3869,18 @@ def main():
                          "(default %(default)s). Raise it for big assemblies or a slow machine.")
     ap.add_argument("--no-retry", action="store_true",
                     help="with --all: do not try designs that timed out again one at a time")
+    ap.add_argument("--build-cache", default=os.environ.get("CROSSLINK_BUILD_CACHE"), metavar="FILE",
+                    help="keep every build's result in this file and reuse it when the same script, "
+                         "files and engine come again (default: $CROSSLINK_BUILD_CACHE, else off)")
     ap.add_argument("--full", action="store_true",
                     help="with --all: build every design, also those whose input did not change "
                          "since the last run in --outdir")
     args = ap.parse_args()
 
     LOCKSTEP_TIMEOUT_S = VERIFY_TIMEOUT_S = max(1, args.verify_timeout)
+    global BUILD_CACHE
+    if args.build_cache:
+        BUILD_CACHE = BuildCache(os.path.expanduser(args.build_cache))
 
     if args.verify and not os.path.exists(args.cli):
         sys.exit("solidcraft-cli not found at {}".format(args.cli))

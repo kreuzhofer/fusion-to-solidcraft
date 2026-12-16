@@ -154,3 +154,12 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   in one plane SolidCraft (0.59 to 0.66) resolves a later Press Pull pick to. On the design where
   this showed, three steps that had to be taken from Fusion are rebuilt again. No golden case yet:
   the face naming has not been reproduced with an invented shape.
+
+- The retry above runs only for a step that picks a face or an edge, looks at most 80 commands
+  back and tries at most 8 times per design: taking relations out further back made SolidCraft
+  replay the script, and a design of 2,400 bodies got through half as many steps in the same time.
+  Limited this way it is as fast as before, and the design it was made for still recovers.
+- `--build-cache FILE` (or `$CROSSLINK_BUILD_CACHE`) keeps every step check's result and reuses it
+  when the same script, imported files and engine come again. A run after a translator change
+  builds only from the first command the change touched. The final build of each design is never
+  taken from the cache.
