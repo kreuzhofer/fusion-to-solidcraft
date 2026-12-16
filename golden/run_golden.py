@@ -1514,6 +1514,44 @@ def case_scale_at_sketch_point():
     return doc, 1000.0, 2
 
 
+def case_face_pattern():
+    """A 60 x 20 x 10 plate with a 6 mm hole drilled through at (10, 10), and a pattern of the
+    hole's wall (a pattern of faces), 3 along X 20 mm apart: SolidCraft patterns the hole."""
+    plate = solid("Body1", (0, 0, 0), (60, 20, 10), 12000.0)
+    hole = math.pi * 9.0 * 10.0
+    wall = {"surface": {"type": "Cylinder", "origin": [10.0, 10.0, 0.0], "axis": [0.0, 0.0, 1.0],
+                        "radius_mm": 3.0},
+            "point": [13.0, 10.0, 5.0], "area_mm2": 60 * math.pi, "body": "Body1",
+            "bbox_mm": [[7.0, 7.0, 0.0], [13.0, 13.0, 10.0]]}
+    doc = design("FacePattern", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (60.0, 20.0, 10.0), [plate]),
+        {"index": 1, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "bodies_after": [dict(plate, faces=7, volume_mm3=12000.0 - hole)],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 0,
+             "position": {"_": "point", "mm": [10.0, 10.0, 10.0]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, -1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "6 mm",
+                              "value": 0.6, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "ThroughAllExtentDefinition"}},
+               "face_count": 1, "faces": [wall]}},
+        {"index": 2, "name": "R-Pattern1", "entity": "RectangularPatternFeature",
+         "suppressed": False,
+         "bodies_after": [dict(plate, faces=9, volume_mm3=12000.0 - 3 * hole)],
+         "x": {"props": {"type": "RectangularPatternFeature", "name": "R-Pattern1",
+                         "directionOne": {"_": "vector", "v": [1.0, 0.0, 0.0]},
+                         "directionTwo": {"_": "vector", "v": [0.0, 1.0, 0.0]},
+                         "distanceOne": {"_": "parameter", "expression": "20 mm", "value": 2.0},
+                         "distanceTwo": {"_": "parameter", "expression": "0 mm", "value": 0.0},
+                         "quantityOne": {"_": "parameter", "expression": "3", "value": 3.0},
+                         "quantityTwo": {"_": "parameter", "expression": "1", "value": 1.0},
+                         "isSymmetricInDirectionOne": False, "isSymmetricInDirectionTwo": False,
+                         "patternDistanceType": 1, "patternEntityType": 0},
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [{"_": "face", "face": wall}]}}}}])
+    return doc, 12000.0 - 3 * hole, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1531,7 +1569,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
          case_divide_by_length, case_turned_box, case_cylinder_merges_tubes,
          case_cut_two_overlapping, case_same_name_join, case_tapped_hole_class,
-         case_scale_at_sketch_point]
+         case_scale_at_sketch_point, case_face_pattern]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

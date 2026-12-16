@@ -457,3 +457,7 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   record: "origin must be a point"). In the one test design that has it, the scale now
   rebuilds, but the combine after it takes the scaled body, which SMLib's check fails, and is
   taken from Fusion instead (same count of rebuilt steps). Golden case ScaleAtSketchPoint.
+
+- A pattern of faces that are exactly the faces one earlier feature made (a hole's wall) is
+  translated as a pattern of that feature: SolidCraft patterns features, bodies or components,
+  not faces. Other face patterns stay frozen. Golden case FacePattern.

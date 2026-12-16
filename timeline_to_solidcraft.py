@@ -3547,8 +3547,36 @@ def _pattern_subject(x, ctx):
                 raise Skip("pattern repeats {}, which is not in the rebuild".format(nm))
             feats.extend(got)
         return {"features": feats}
+    if kinds == {"face"}:
+        # SolidCraft patterns features, bodies or components, not faces. Faces that are all the
+        # faces one earlier feature made, and only those, are that feature's: it is patterned.
+        got = _faces_feature(ie["items"], x, ctx)
+        if got:
+            return {"features": got}
     raise Skip("pattern of {} is not translated yet".format(
         "/".join(sorted(str(k) for k in kinds))))
+
+
+def _faces_feature(items, x, ctx):
+    """The rebuild's features of the one earlier step whose recorded faces are exactly these
+    (by point), or None. -> [feature names]"""
+    pts = [((it.get("face") or {}).get("point")) for it in items]
+    if not pts or any(not p or len(p) != 3 for p in pts):
+        return None
+
+    def near(p, q):
+        return q and len(q) == 3 and max(abs(a - b) for a, b in zip(p, q)) < 1e-6
+    hits = []
+    for st in ctx.get("timeline") or []:
+        if st.get("x") is x:
+            break               # the pattern itself: only steps before it
+        made = [f.get("point") for f in ((st.get("x") or {}).get("faces") or [])]
+        if made and len(made) == len(pts) and all(any(near(p, q) for q in made) for p in pts) \
+                and all(any(near(q, p) for p in pts) for q in made):
+            hits.append(st)
+    if len(hits) != 1:
+        return None
+    return (ctx.get("sc_features") or {}).get(hits[0].get("name")) or None
 
 
 def _count_of(v):
