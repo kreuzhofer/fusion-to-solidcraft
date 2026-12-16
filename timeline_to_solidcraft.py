@@ -1859,7 +1859,62 @@ def _box_from_faces(step, ctx, op):
 
 
 def emit_box(step, out, ctx):
-    return _read_primitive(step, out, ctx, _emit_box_old, _box_command)
+    try:
+        return _read_primitive(step, out, ctx, _emit_box_old, _box_command)
+    except Skip as e:
+        if "turned" not in str(e):
+            raise
+        turned = _turned_box(step, ctx)
+        if not turned:
+            raise
+        out.extend(turned[0])
+        return turned[1]
+
+
+def _turned_box(step, ctx):
+    """A new box turned against the world axes, whole (its six faces): SolidCraft's box stands
+    along the world axes, so it is made at the origin and moved into place (turned about its
+    centre). -> (commands, detail) or None"""
+    x = _x(step)
+    recs = x.get("faces") or []
+    if len(recs) != 6 or x.get("face_count") != 6 or _new_or_join(step, ctx) != "new" or \
+            any(f["surface"].get("type") != "Plane" or not f["surface"].get("normal") for f in recs):
+        return None
+    axes, spans = [], []
+    for f in recs:
+        n, o = _unit(f["surface"]["normal"]), f["surface"]["origin"]
+        if not n:
+            return None
+        for i, a in enumerate(axes):
+            if abs(abs(_dot(a, n)) - 1.0) <= 1e-9:
+                spans[i].append(_dot(o, a))
+                break
+        else:
+            axes.append(n)
+            spans.append([_dot(o, n)])
+    if len(axes) != 3 or any(len(s) != 2 for s in spans) or \
+            any(abs(_dot(axes[i], axes[j])) > 1e-9 for i in range(3) for j in range(i + 1, 3)):
+        return None
+    u, v = axes[0], axes[1]
+    w = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    if _dot(w, axes[2]) < 0:
+        spans[2] = [-s for s in spans[2]]
+    size = [round(abs(s[1] - s[0]), 9) for s in spans]
+    if min(size) < 1e-9:
+        return None
+    mid = [(s[0] + s[1]) / 2 for s in spans]
+    c = [mid[0] * u[k] + mid[1] * v[k] + mid[2] * w[k] for k in range(3)]
+    _too_small(step, ctx, size[0] * size[1] * size[2], "box")
+    body = "{} box".format(step.get("name") or "turned")
+    m = []
+    for k in range(3):
+        m += [round(u[k], 12), round(v[k], 12), round(w[k], 12), round(c[k], 9)]
+    cmds = [{"command": "solid.box", "params": {
+                "length": "{} mm".format(size[0]), "width": "{} mm".format(size[1]),
+                "height": "{} mm".format(size[2]), "center": [0.0, 0.0, 0.0],
+                "operation": "new", "body_name": body}},
+            {"command": "solid.move", "params": {"bodies": [body], "matrix": m + [0.0, 0.0, 0.0, 1.0]}}]
+    return cmds, {"size_mm": size, "operation": "new", "turned": True}
 
 
 def _box_command(step, ctx):

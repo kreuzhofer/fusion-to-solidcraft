@@ -1344,6 +1344,35 @@ def case_divide_by_length():
 
 
 
+def case_turned_box():
+    """A 3 x 7 x 8 box primitive turned 30 degrees about X, centred at (10, 20, 30)."""
+    c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+    axes = [[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]]
+    size, ctr = [3.0, 7.0, 8.0], [10.0, 20.0, 30.0]
+    corners = [[ctr[k] + sum(sx * size[i] / 2 * axes[i][k] for i, sx in enumerate(sg))
+                for k in range(3)]
+               for sg in [(a, b, d) for a in (-1, 1) for b in (-1, 1) for d in (-1, 1)]]
+    faces = []
+    for i in range(3):
+        for sign in (-1.0, 1.0):
+            n = [sign * v for v in axes[i]]
+            o = [ctr[k] + n[k] * size[i] / 2 for k in range(3)]
+            pts = [q for q in corners
+                   if abs(sum((q[k] - o[k]) * n[k] for k in range(3))) < 1e-9]
+            j, m = [t for t in range(3) if t != i]
+            faces.append({"surface": {"type": "Plane", "origin": o, "normal": n}, "point": o,
+                          "area_mm2": size[j] * size[m], "body": "Body1",
+                          "bbox_mm": [[min(q[k] for q in pts) for k in range(3)],
+                                      [max(q[k] for q in pts) for k in range(3)]]})
+    box = solid("Body1", [min(q[k] for q in corners) for k in range(3)],
+                [max(q[k] for q in corners) for k in range(3)], 168.0)
+    doc = design("TurnedBox", [], [
+        {"index": 0, "name": "Box1", "entity": "BoxFeature", "suppressed": False,
+         "bodies_after": [box],
+         "x": {"props": {"type": "BoxFeature", "name": "Box1"}, "face_count": 6, "faces": faces}}])
+    return doc, 168.0, 1
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1359,7 +1388,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
-         case_divide_by_length]
+         case_divide_by_length, case_turned_box]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

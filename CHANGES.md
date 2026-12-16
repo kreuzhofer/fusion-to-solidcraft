@@ -419,3 +419,7 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   came out a volume ("spacing1: expression: cannot subtract a length and a volume") or, in
   inches, another number. A unit divisor is now put in brackets in every expression taken from
   Fusion (parameters and feature fields). Golden case DivideByLength.
+
+- A box primitive turned against the world axes, new and whole (six faces), is made at the origin
+  from the distances between its three pairs of faces and moved into place (`solid.box` stands
+  along the world axes). Golden case TurnedBox.
