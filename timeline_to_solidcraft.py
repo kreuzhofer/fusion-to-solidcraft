@@ -1835,9 +1835,13 @@ def emit_state_step(step, out, ctx):
             raise Skip("imported body arrives after other bodies; the exported state holds those too")
         detail["drop_doubles"] = True
     # Schema 22: bodies Fusion left out of that file are in a second one, written from copies.
+    mark = len(out)
     for k, one in enumerate(state_files(st, ctx.get("src_dir"))):
         out.append({"command": "file.insert_step", "params": {
             "path": one, "name": _import_name(step, k)}})
+    if STEP_READER:
+        detail["fallback"] = list(out[mark:])
+        out[mark:] = _with_reader(out[mark:], STEP_READER)
     if st.get("extra_file"):
         detail["extra_file"] = st["extra_file"]
     return detail
@@ -2040,6 +2044,24 @@ class BuildCache(object):
 
 
 BUILD_CACHE = None    # set in main(): --build-cache, or $CROSSLINK_BUILD_CACHE
+STEP_READER = None    # set in main(): --step-reader, or $CROSSLINK_STEP_READER
+
+
+def _with_reader(cmds, reader):
+    """These commands with every STEP import read by `reader` (None: the engine's default).
+    SolidCraft 0.62 to 0.66 read a large STEP file many times slower with their default reader
+    than 0.59 did (6 MB: 88 s on 0.59, over 5 minutes on 0.66, 6 s with cadmpeg), but cadmpeg
+    reads a few files as open shells: every import it makes is checked, and read again by the
+    default reader when it does not give what Fusion had."""
+    out = []
+    for c in cmds:
+        if c.get("command") == "file.insert_step":
+            p = {k: v for k, v in (c.get("params") or {}).items() if k != "reader"}
+            if reader:
+                p["reader"] = reader
+            c = dict(c, params=p)
+        out.append(c)
+    return out
 
 
 def _engine_verdict(err):
@@ -2562,51 +2584,61 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
             cmds.append({"command": "body.rename", "params": {"body": o, "name": tomb}})
             gone.append(tomb)
         cmds.append({"command": "solid.remove", "params": {"bodies": gone}})
-    inserts = [{"command": "file.insert_step", "params": {"path": one, "name": _import_name(step, k)}}
-               for k, one in enumerate(state_files(st, ctx.get("src_dir")))]
-    cmds.extend(inserts)
-    built, err = lockstep(cli, cmds)
-    ok, lost_now = False, []
-    if not err:
-        had = {b.get("name") for b in (ctx.get("built_before") or [])} | \
-              {b.get("name") for b in (ctx.get("built") or [])}
-        fresh = {b.get("name") for b in built} - had
-        names2, ok, groups2 = match_bodies(after, built, fresh)
-        if not ok and names2.matched == len(after):
-            # every Fusion body has its partner; what is left over are remains of steps that
-            # went wrong earlier. Fusion's state is now in the model, so they can go.
-            # 19 Nov: by pair, not by Fusion name. A file with a new copy of a component also
-            # holds the copies already there, and in an assembly many bodies are called "Body1":
-            # by name only one of them counted as used and paired bodies were removed.
-            used = {b for pair in (names2.pairs or []) if pair for b in pair}
-            left = [b.get("name") for b in built if b.get("name") not in used]
-            cmds.append({"command": "solid.remove", "params": {"bodies": left}})
-            built2, err2 = lockstep(cli, cmds)
-            if err2:
-                cmds.pop()
-            else:
-                built = built2
-                names2, ok, groups2 = match_bodies(after, built, fresh)
-                rec["leftovers_removed"] = len(left)
-        if not ok:
-            # 3 Dec: every rebuilt body has its partner and only Fusion bodies are left without
-            # one. If SolidCraft says it left exactly such bodies out of the file, the state is
-            # Fusion's less those bodies (see import_lost).
-            alone = [b for b, pair in zip(after, names2.pairs or []) if not pair]
-            used = {b for pair in (names2.pairs or []) if pair for b in pair}
-            spare = [b.get("name") for b in built if b.get("name") not in used]
-            if alone and not spare:
-                refused = _import_losses(cli, inserts)
-                # bodies of an expanded linked design are named "Body1 [<component>]"; the STEP
-                # file, and so SolidCraft's warning, names them "Body1"
-                bare = [re.sub(r" \[[^\]]*\]$", "", b.get("name") or "") for b in alone]
-                if refused and len(alone) <= len(refused) and all(n in refused for n in bare):
-                    lost_now = alone
-                    ok = True
-                else:
-                    rec["import_losses"] = {
-                        "refused": sorted(refused) if refused is not None else "not read",
-                        "unpaired": [b.get("name") for b in alone][:10], "count": len(alone)}
+    plain = [{"command": "file.insert_step", "params": {"path": one, "name": _import_name(step, k)}}
+             for k, one in enumerate(state_files(st, ctx.get("src_dir")))]
+    base_len = len(cmds)
+    for reader in ([STEP_READER, None] if STEP_READER else [None]):
+      del cmds[base_len:]
+      inserts = _with_reader(plain, reader)
+      cmds.extend(inserts)
+      built, err = lockstep(cli, cmds)
+      ok, lost_now = False, []
+      if not err:
+          had = {b.get("name") for b in (ctx.get("built_before") or [])} | \
+                {b.get("name") for b in (ctx.get("built") or [])}
+          fresh = {b.get("name") for b in built} - had
+          names2, ok, groups2 = match_bodies(after, built, fresh)
+          if not ok and names2.matched == len(after):
+              # every Fusion body has its partner; what is left over are remains of steps that
+              # went wrong earlier. Fusion's state is now in the model, so they can go.
+              # 19 Nov: by pair, not by Fusion name. A file with a new copy of a component also
+              # holds the copies already there, and in an assembly many bodies are called "Body1":
+              # by name only one of them counted as used and paired bodies were removed.
+              used = {b for pair in (names2.pairs or []) if pair for b in pair}
+              left = [b.get("name") for b in built if b.get("name") not in used]
+              cmds.append({"command": "solid.remove", "params": {"bodies": left}})
+              built2, err2 = lockstep(cli, cmds)
+              if err2:
+                  cmds.pop()
+              else:
+                  built = built2
+                  names2, ok, groups2 = match_bodies(after, built, fresh)
+                  rec["leftovers_removed"] = len(left)
+          if not ok:
+              # 3 Dec: every rebuilt body has its partner and only Fusion bodies are left without
+              # one. If SolidCraft says it left exactly such bodies out of the file, the state is
+              # Fusion's less those bodies (see import_lost).
+              alone = [b for b, pair in zip(after, names2.pairs or []) if not pair]
+              used = {b for pair in (names2.pairs or []) if pair for b in pair}
+              spare = [b.get("name") for b in built if b.get("name") not in used]
+              if alone and not spare:
+                  refused = _import_losses(cli, inserts)
+                  # bodies of an expanded linked design are named "Body1 [<component>]"; the STEP
+                  # file, and so SolidCraft's warning, names them "Body1"
+                  bare = [re.sub(r" \[[^\]]*\]$", "", b.get("name") or "") for b in alone]
+                  if refused and len(alone) <= len(refused) and all(n in refused for n in bare):
+                      lost_now = alone
+                      ok = True
+                  else:
+                      rec["import_losses"] = {
+                          "refused": sorted(refused) if refused is not None else "not read",
+                          "unpaired": [b.get("name") for b in alone][:10], "count": len(alone)}
+      if ok:
+          if reader:
+              rec["step_reader"] = reader
+          break
+      if reader:
+          rec["step_reader_failed"] = err or "bodies do not pair up"
     if not ok:
         del cmds[mark:]
         cmds.extend(saved)
@@ -3660,9 +3692,19 @@ def geometry_fallback(timeline_path, out_path, report, cli, export_step=None):
                 cmds.append({"command": "file.insert_mesh", "params": {"path": mp}})
     if not cmds:
         return
-    with open(geo_json, "w", encoding="utf-8") as fh:
-        json.dump({"commands": cmds}, fh, indent=2)
-    v = verify(cli, geo_json)
+    want = report.get("fusion_final_volume_mm3") or report.get("fusion_volume_mm3")
+    v = None
+    if STEP_READER:
+        with open(geo_json, "w", encoding="utf-8") as fh:
+            json.dump({"commands": _with_reader(cmds, STEP_READER)}, fh, indent=2)
+        v = verify(cli, geo_json)
+        if not (v.get("ok") and want and v.get("volume_mm3")
+                and abs(v["volume_mm3"] - want) / want <= GEOMETRY_TOL):
+            v = None          # read again with the default reader
+    if v is None:
+        with open(geo_json, "w", encoding="utf-8") as fh:
+            json.dump({"commands": cmds}, fh, indent=2)
+        v = verify(cli, geo_json)
     rec = {"source": source}
     if not v.get("ok"):
         rec["error"] = v.get("error")
@@ -3736,6 +3778,13 @@ def one(path, out_path, cli, do_verify, with_constraints=True, export_step=None)
         if not doc.get("timeline"):
             report["coverage"] = 1.0
         if whole == final and isinstance(fb, list) and cli and os.path.exists(cli) and cmds:
+            if STEP_READER:
+                # the reader's import counts only when it pairs with Fusion's bodies
+                fast = _with_reader(cmds, STEP_READER)
+                b1, e1 = lockstep(cli, fast)
+                if not e1 and match_bodies(fb, b1)[1]:
+                    cmds[:] = fast
+                    report["step_reader"] = STEP_READER
             built, err = lockstep(cli, cmds)
             if not err:
                 # surface bodies (a sheet of an imported assembly) come through STEP as well,
@@ -3919,13 +3968,18 @@ def main():
     ap.add_argument("--build-cache", default=os.environ.get("CROSSLINK_BUILD_CACHE"), metavar="FILE",
                     help="keep every build's result in this file and reuse it when the same script, "
                          "files and engine come again (default: $CROSSLINK_BUILD_CACHE, else off)")
+    ap.add_argument("--step-reader", default=os.environ.get("CROSSLINK_STEP_READER"), metavar="READER",
+                    help="read STEP files with this reader of SolidCraft's (cadmpeg) where the result "
+                         "pairs with Fusion's bodies, else with the default reader (default: "
+                         "$CROSSLINK_STEP_READER, else the default reader only)")
     ap.add_argument("--full", action="store_true",
                     help="with --all: build every design, also those whose input did not change "
                          "since the last run in --outdir")
     args = ap.parse_args()
 
     LOCKSTEP_TIMEOUT_S = VERIFY_TIMEOUT_S = max(1, args.verify_timeout)
-    global BUILD_CACHE
+    global BUILD_CACHE, STEP_READER
+    STEP_READER = args.step_reader or None
     if args.build_cache:
         BUILD_CACHE = BuildCache(os.path.expanduser(args.build_cache))
 

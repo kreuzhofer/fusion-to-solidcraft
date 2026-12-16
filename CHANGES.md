@@ -170,3 +170,10 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   body as a separate lump), and cut or joined only bodies of the active component, so a body
   inserted from a Fusion state was out of reach. Golden case JoinApartPiece; the golden run now
   also fails a case when a step's bodies do not match Fusion's, not only its total volume.
+
+- `--step-reader cadmpeg` (or `$CROSSLINK_STEP_READER`) reads STEP files with SolidCraft's cadmpeg
+  reader wherever the result pairs with Fusion's bodies (frozen states, import steps, designs
+  imported as they are, the geometry copy) and with the default reader where it does not.
+  SolidCraft 0.62 to 0.66 read a 6 MB state file in over 5 minutes with the default reader (0.59:
+  88 s); cadmpeg reads it in 6 s, the same bodies. On 30 sampled state files cadmpeg gave the
+  same bodies for 28 and open shells for 2, which the check sends back to the default reader.
