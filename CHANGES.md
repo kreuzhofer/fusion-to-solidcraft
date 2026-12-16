@@ -582,3 +582,49 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   cosmetic thread, and a bolt modelled in place inside the hole was drilled too. The tapped hole
   as before stays the fallback; the groove must change the body's volume as Fusion's did
   (`strict_ways`). One step in one test design. Golden case ModelledTappedHole.
+- A sketch whose regions in SolidCraft are not the ones Fusion's features name (by area and
+  centroid, and the sketch's region count) is redrawn where that gives them back (17 Dec);
+  the drawing as it was stays otherwise (`regions_redrawn` in the sketch's report says how):
+  - with its positions rounded to 1e-6 mm: Fusion keeps curves that meet only to its own
+    tolerance (a circle 2.4e-7 mm past the corner it touches, a line 3.5e-7 mm short of an
+    edge), the engine then lost a region and two profile points picked one region. Golden
+    case NoisyCorners.
+  - with every spline the engine can draw exactly drawn from its control points and knots,
+    not only those another curve ends on: a fit spline through 33 samples strays from a
+    spline loop 0.05 mm inside a rectangle, and the thin ring between them came out 3 % off
+    in area or in pieces (its centroid then picked the loop's inside). Golden case SplineRing.
+  - with a line that lies on another one drawn as construction: Fusion keeps a side drawn whole
+    and again in pieces and finds its regions as if it were drawn once; the engine lost the
+    regions beside it. Golden case SideDrawnTwice.
+  Each of these and their combinations is tried; the first that finds more of Fusion's regions
+  (or as many, and Fusion's count) is taken. With the points below, on the test designs 8
+  extrudes and revolves in 8 designs that failed on their profiles match Fusion now (5 of the
+  designs are exact now); two of them are revolves whose later steps had no body.
+- A profile far too small to count (under 1e-4 of the feature's area, such as a sliver 0.0005
+  mm wide between two lines Fusion kept apart) that SolidCraft does not find is left out of
+  the feature's regions; the step is still checked against Fusion's bodies. Golden case
+  SliverLeftOut.
+- Profiles that are no region SolidCraft finds one by one, but together every region of the
+  sketch (the same area to 0.1 % and the same centroid), are extruded as all regions: Fusion
+  took them before curves were drawn across them that split them further in the rebuild.
+  Golden case SketchDrawnOn.
+- A spline whose points all lie at one height within 0.1 mm of its sketch's plane is drawn in
+  the plane (`splines_flattened`); it was left out as leaving the plane. One sketch of 233
+  splines 0.023 mm above its plane, its profiles at the same height, had one region left of
+  Fusion's 45. Golden case SplinesAbovePlane.
+
+- An extrude (join or cut) that takes sketch profiles and faces of bodies in one feature is
+  translated (17 Dec): the extractor reads the faces apart (`profiles_unmapped`, a BRepFace has
+  no sketch), and the step stayed frozen as "a profile of this feature could not be read in
+  Fusion". The data is there (a point on the face, its body): the faces are extruded first,
+  then the profiles, with the same extent and operation; the faces' extrude is tried the other
+  way too, as SolidCraft takes a face's own side, and the profiles alone last (a face that is
+  the same region as the feature's profiles adds nothing). Golden case FaceAndProfile.
+
+- An extrude whose profile plane (Fusion's `startExtent.profilePlane`) lies off its sketch's
+  plane along the normal starts that far from the sketch (17 Dec): the timeline has a sketch as
+  it ended up, and one moved onto another plane after the extrude is drawn there (a disc came
+  out 120 mm below Fusion's). It is the last way tried, after the extrude as written: on a
+  sketch attached to a face the planes can differ while the extrude as written is right (a
+  0.4 mm emboss matched its step either way, and only the end showed the offset one wrong).
+  Golden case SketchMovedLater.

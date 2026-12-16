@@ -18,6 +18,7 @@ import argparse
 import collections
 import glob
 import hashlib
+import itertools
 import math
 import json
 import re
@@ -193,7 +194,24 @@ def plane_frame(sk):
             "y_dir": [round(c, 9) for c in y_dir]}
 
 
-def _spline_exact(c, curves, tol=1e-3):
+FLAT_Z_MM = 0.1     # a spline this close above its sketch's plane, all at one height, is drawn in it
+
+
+def _flat(pts):
+    """True when these sketch points lie in the sketch plane, or all at one height within
+    FLAT_Z_MM of it. Fusion can keep a sketch's splines a few hundredths of a millimetre off
+    the plane (0.023 mm on one sketch of 233 splines, its profiles at the same height) and
+    finds its regions there; a spline with a third coordinate was left out, and the 45 regions
+    of the sketch became one."""
+    zs = [q[2] for q in pts if len(q) > 2]
+    if not zs:
+        return True
+    if len(zs) != len(pts) and any(abs(z) > 1e-6 for z in zs):
+        return False
+    return abs(zs[0]) <= FLAT_Z_MM and all(abs(z - zs[0]) <= 1e-6 for z in zs)
+
+
+def _spline_exact(c, curves, tol=1e-3, anywhere=False):
     """The control_knots parameters that draw this spline exactly as Fusion has it, or None.
 
     A spline is drawn as a fit spline through some of Fusion's samples, which strays from the
@@ -202,7 +220,8 @@ def _spline_exact(c, curves, tol=1e-3):
     lost, so the extrude takes a bigger one (a jaw cut into an outline: one region of 2,378 mm2
     for Fusion's 1,971 and 408). Such a spline is drawn from its own control points and knots.
     Only a clamped spline whose control points lie in the sketch plane and that the engine can
-    draw exactly (weights all 1, or degree 2) is taken, and only where a curve ends on it.
+    draw exactly (weights all 1, or degree 2) is taken, and only where a curve ends on it
+    (`anywhere`: also where none does; see _sketch_region_ways).
     """
     nb = c.get("nurbs") or {}
     cps, knots, deg = nb.get("control_points") or [], nb.get("knots") or [], nb.get("degree")
@@ -214,7 +233,7 @@ def _spline_exact(c, curves, tol=1e-3):
             any(abs(k - knots[-1]) > 1e-12 for k in knots[-deg - 1:]) or \
             any(b < a for a, b in zip(knots, knots[1:])):
         return None
-    if any(len(q) < 2 or (len(q) > 2 and abs(q[2]) > 1e-6) for q in cps):
+    if any(len(q) < 2 for q in cps) or not _flat(cps):
         return None
     w = nb.get("weights") or []
     rational = nb.get("rational") and w and any(abs(x - 1.0) > 1e-12 for x in w)
@@ -235,8 +254,8 @@ def _spline_exact(c, curves, tol=1e-3):
             best = d if best is None or d < best else best
         return best
 
-    ends_on = False
-    for o in curves:
+    ends_on = bool(anywhere)
+    for o in ([] if anywhere else curves):
         if o is c or o.get("construction"):
             continue
         os_ = [q for q in (o.get("start"), o.get("end")) if q]
@@ -258,6 +277,196 @@ def _spline_exact(c, curves, tol=1e-3):
     return prm
 
 
+def _fusion_regions(step, ctx):
+    """Fusion's regions of this sketch that later features name (area, pick point), until a
+    later sketch of the same name: those are what the rebuilt sketch must have too."""
+    tl = ctx.get("timeline") or []
+    name = (step.get("sketch") or {}).get("name")
+    at = next((k for k, s in enumerate(tl) if s is step), None)
+    if at is None or not name:
+        return []
+    out, seen = [], set()
+    for s in tl[at + 1:]:
+        if s.get("entity") == "Sketch" and (s.get("sketch") or {}).get("name") == name:
+            break
+        for p in s.get("profiles") or []:
+            if not isinstance(p, dict) or p.get("sketch") != name or p.get("kind") == "text":
+                continue
+            a, c = p.get("area_mm2"), profile_point(p, ctx)
+            if not a or not c:
+                continue
+            k = (round(a, 4), round(c[0], 4), round(c[1], 4))
+            if k not in seen:
+                seen.add(k)
+                out.append((a, c))
+    return out
+
+
+def _regions_found(cli, cmds):
+    """SolidCraft's regions (sketch.inspect `profiles`) of these sketch commands, or None."""
+    res, err = _cli_json(cli, ["run", "--results"], list(cmds) + [{"command": "sketch.inspect", "params": {}}])
+    if err or not isinstance(res, (dict, list)):
+        return None
+    if isinstance(res, dict):
+        if isinstance(res.get("error"), dict):
+            return None
+        res = res.get("results")
+    if not isinstance(res, list) or not res:
+        return None
+    last = res[-1]
+    last = last.get("result", last) if isinstance(last, dict) and "result" in last else last
+    profs = last.get("profiles") if isinstance(last, dict) else None
+    return profs if isinstance(profs, list) else None
+
+
+def _regions_score(found, wanted, count):
+    """(Fusion regions found again, region count as Fusion's) for SolidCraft's regions `found`:
+    the same test match_profiles makes (area within 1 %, centroid within 2 % of the size)."""
+    if found is None:
+        return (-1, False)
+    used, hit = set(), 0
+    for a, c in wanted:
+        best, best_d = None, None
+        for f in found:
+            fa, fc = f.get("area_mm2"), f.get("centroid_sketch")
+            if fa is None or not fc or f.get("index") in used:
+                continue
+            if abs(fa - a) > 0.01 * max(a, fa) + 1e-6:
+                continue
+            d = math.hypot(fc[0] - c[0], fc[1] - c[1])
+            if d <= 0.02 * math.sqrt(max(a, fa)) + 1e-4 and (best_d is None or d < best_d):
+                best, best_d = f.get("index"), d
+        if best is not None:
+            used.add(best)
+            hit += 1
+    return (hit, bool(count) and len(found) == count)
+
+
+SKETCH_ROUND_ND = 6     # decimals (mm) a sketch is redrawn at when Fusion's noise splits its regions
+
+
+def _round_sketch_cmd(cmd, nd=SKETCH_ROUND_ND):
+    """A sketch curve command with its positions rounded to `nd` decimals (knots stay)."""
+    def r(v):
+        if isinstance(v, float):
+            return round(v, nd)
+        if isinstance(v, list):
+            return [r(x) for x in v]
+        return v
+    prm = dict(cmd.get("params") or {})
+    for k in ("points", "center", "start", "end", "major", "radius", "minor_radius"):
+        if k in prm:
+            prm[k] = r(prm[k])
+    return dict(cmd, params=prm)
+
+
+def _overlapping_lines(cmds, tol=1e-6):
+    """Indices of the drawn lines that lie wholly on another drawn line (collinear, within it).
+
+    Fusion keeps such lines (a side drawn once whole and again in pieces) and finds its regions
+    as if the side were drawn once; the engine's regions break up there (a region lost, two
+    merged). Drawn as construction lines they still carry their ids and points."""
+    lines = [(i, c["params"]["points"]) for i, c in enumerate(cmds)
+             if c.get("command") == "sketch.line" and not (c.get("params") or {}).get("construction")
+             and len((c.get("params") or {}).get("points") or []) == 2]
+
+    def within(p, q):
+        (a, b) = q
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        ln = math.hypot(dx, dy)
+        if ln < 1e-9:
+            return False
+        ux, uy = dx / ln, dy / ln
+        for pt in p:
+            if abs((pt[0] - a[0]) * uy - (pt[1] - a[1]) * ux) > tol:
+                return False
+            t = (pt[0] - a[0]) * ux + (pt[1] - a[1]) * uy
+            if t < -tol or t > ln + tol:
+                return False
+        return True
+
+    drop = set()
+    for i, p in lines:
+        for j, q in lines:
+            # of two lines that are the same, the first one drawn stays
+            if i != j and j not in drop and within(p, q) and not (within(q, p) and j > i):
+                drop.add(i)
+                break
+    return drop
+
+
+def _sketch_region_ways(step, out, first_cmd, fitted, curves, ctx):
+    """Redraw a sketch whose regions are not Fusion's, where a way to draw it that is closer to
+    Fusion's gives them back. -> a word for the way taken, or None.
+
+    Two causes, both measured on the regions SolidCraft finds against those Fusion's features
+    name (area and centroid) and the sketch's region count:
+    - Fusion keeps curves that meet only to its own tolerance (a line that stops 3.5e-7 mm
+      short of an edge, a circle 2.4e-7 mm past the corner it should touch). Fusion closes the
+      region there, the engine does not: the region is lost or merged with its neighbour, and
+      the profile point picks the neighbour ("two profile points pick the same profile").
+      Drawn with its positions rounded to 1e-6 mm such curves meet.
+    - A spline drawn as a fit spline through 33 of Fusion's samples strays from the curve by a
+      few tenths of a millimetre: a thin region along it (a ring 0.1 mm wide between a spline
+      loop and a rectangle) comes out several % off in area or crossed. Splines that the engine
+      can draw exactly are then drawn from their control points (`_spline_exact`).
+    A way is taken only if it finds more of Fusion's regions again (or as many, and the count
+    Fusion has where the drawing as it is does not); the drawing as it is stays otherwise.
+    """
+    cli, name = ctx.get("cli"), (step.get("sketch") or {}).get("name")
+    if not cli or not name:
+        return None
+    wanted = _fusion_regions(step, ctx)
+    if not wanted:
+        return None
+    count = (step.get("sketch") or {}).get("profile_count")
+    head, body = out[first_cmd:first_cmd + 1], out[first_cmd + 1:]
+    found = _regions_found(cli, head + body)
+    if found is None:           # it does not build alone: nothing to compare
+        return None
+    score = _regions_score(found, wanted, count)
+    ctx.setdefault("target_profiles", {})[name] = found
+    if score[0] == len(wanted) and (score[1] or not count):
+        return None
+    exact = {}
+    for k, c in fitted:
+        prm = _spline_exact(c, curves, anywhere=True)
+        if prm:
+            exact[k - first_cmd - 1] = {"command": "sketch.spline.control_knots",
+                                        "params": dict(prm, construction=bool(c.get("construction")))}
+    overlaps = _overlapping_lines(body)
+
+    def drawn(fixes):
+        cmds = []
+        for k, c in enumerate(body):
+            if "exact splines" in fixes and k in exact:
+                c = exact[k]
+            if "overlaps" in fixes and k in overlaps:
+                c = dict(c, params=dict(c["params"], construction=True))
+            if "rounded" in fixes and str(c.get("command", "")).startswith("sketch."):
+                c = _round_sketch_cmd(c)
+            cmds.append(c)
+        return cmds
+    fixes = ["rounded"] + (["exact splines"] if exact else []) + (["overlaps"] if overlaps else [])
+    ways = [(", ".join(w), drawn(w)) for n in range(1, len(fixes) + 1)
+            for w in itertools.combinations(fixes, n)]
+    best = None
+    for word, cmds in ways:
+        if cmds == body:
+            continue
+        got = _regions_found(cli, head + cmds)
+        sc = _regions_score(got, wanted, count)
+        if sc[0] >= score[0] and sc[1] >= score[1] and sc != score and \
+                (best is None or sc > best[0]):
+            best = (sc, word, cmds, got)
+    if best is None:
+        return None
+    out[first_cmd + 1:] = best[2]
+    ctx["sketch_cmds"][name] = list(out[first_cmd:])
+    ctx["target_profiles"][name] = best[3]
+    return best[1]
+
+
 def _sketch_maybe_unread(step, ctx):
     """Is a sketch that reads empty perhaps not empty? A mesh section sketch (made by the
     MeshPlanarSection step before it) holds curves the extractor does not read: one such sketch
@@ -276,6 +485,7 @@ def _sketch_maybe_unread(step, ctx):
 
 def emit_sketch(step, out, ctx):
     sk = step.get("sketch") or {}
+    this_step = step      # `step` is reused below for the spacing of a spline's samples
     plane = (sk.get("plane") or {}).get("name")
     # An empty sketch: no curve, no text, no region, no point but its origin. It changes
     # nothing in the model; it is drawn as the empty sketch it is, or carried where its plane
@@ -322,6 +532,8 @@ def emit_sketch(step, out, ctx):
 
     made = 0
     exact_splines = 0
+    fitted = []       # (index in out, curve) of the splines drawn through samples
+    flattened = 0
     unsupported = {}
     # SolidCraft names sketch curves predictably and per type -- l1, l2 for lines, c1 for
     # circles, a1 for arcs -- and addresses their points as "l1.start", "c1.center". Counting
@@ -371,6 +583,9 @@ def emit_sketch(step, out, ctx):
                 if len(pts) > SPLINE_POINTS:
                     step = (len(pts) - 1) / float(SPLINE_POINTS - 1)
                     pts = [pts[int(round(k * step))] for k in range(SPLINE_POINTS)]
+                if any(len(q) != 2 for q in pts) and _flat(pts):
+                    pts = [[q[0], q[1]] for q in pts]
+                    flattened += 1
                 if any(len(q) != 2 for q in pts):
                     raise ValueError("spline leaves the sketch plane")
                 prm = {"points": pts, "construction": cons}
@@ -378,6 +593,7 @@ def emit_sketch(step, out, ctx):
                                                pts[0][1] - pts[-1][1]) < 1e-7:
                     prm = {"points": pts[:-1], "periodic": True, "construction": cons}
                 out.append({"command": "sketch.spline.fit_point", "params": prm})
+                fitted.append((len(out) - 1, c))
             elif kind == "fitted_spline" and c.get("points"):
                 pts = [p for p in c["points"] if p]
                 if len(pts) < 2:
@@ -428,6 +644,7 @@ def emit_sketch(step, out, ctx):
     ctx.setdefault("target_profiles", {}).pop(sk.get("name"), None)
     ctx.setdefault("frames", {})[sk.get("name")] = (
         spec if isinstance(spec, dict) else PLANE_FRAMES.get(spec))
+    regions_way = _sketch_region_ways(this_step, out, first_cmd, fitted, curves, ctx)
 
     extra = {}
     if ctx.get("constraints"):
@@ -465,6 +682,10 @@ def emit_sketch(step, out, ctx):
         extra = made_rel
     if exact_splines:
         extra = dict(extra, splines_exact=exact_splines)
+    if regions_way:
+        extra = dict(extra, regions_redrawn=regions_way)
+    if flattened:
+        extra = dict(extra, splines_flattened=flattened)
     if zero_lines:
         extra = dict(extra, zero_length_lines_left_out=zero_lines)
     return dict({"curves_made": made}, **extra) if not unsupported else \
@@ -832,6 +1053,10 @@ def profile_point(prof, ctx):
         return b_pt
     if a_ok and b_ok:
         return a_pt
+    # reading A on a sketch whose curves Fusion keeps a little off its plane, all at one height
+    # (see _flat): the profile lies at that height too, and the converted `point` is elsewhere
+    if c[2] and _flat([c] + list(bb)) and all(inside(q, tol) for q in [c] + list(bb)):
+        return a_pt
     return pt or a_pt
 
 
@@ -879,6 +1104,10 @@ def match_profiles(profs, ctx):
     every profile finds its own region: the engine does not take indices and points mixed.
     """
     used, out = set(), []
+    # A region far too small to count (a sliver 0.0005 mm wide between two lines Fusion kept
+    # apart) that the engine does not find is left out: its share of the feature is below what
+    # the check after the step can see, and the step is still measured against Fusion.
+    total = sum(p.get("area_mm2") or 0.0 for p in profs)
     for prof in profs:
         found = target_profiles(prof.get("sketch"), ctx)
         area, c = prof.get("area_mm2"), profile_point(prof, ctx)
@@ -894,11 +1123,43 @@ def match_profiles(profs, ctx):
             d = math.hypot(fc[0] - c[0], fc[1] - c[1])
             if d <= 0.02 * math.sqrt(max(area, fa)) + 1e-4 and (best_d is None or d < best_d):
                 best, best_d = f.get("index"), d
+        if best is None and area < SLIVER_SHARE * total and len(profs) > 1:
+            continue
         if best is None:
             return None
         used.add((prof.get("sketch"), best))
         out.append(best)
-    return out
+    return out or None
+
+
+SLIVER_SHARE = 1e-4     # a profile below this share of its feature's area may be left out
+
+
+def _all_regions(profs, ctx):
+    """True when these Fusion profiles together are every region SolidCraft finds in their
+    sketch, though not region by region: the same total area (to 0.1 %) and the same centroid.
+
+    Fusion splits a sketch as it was when the feature took its profiles; curves the sketch has
+    besides (a circle and slot lines drawn across a disc that Fusion extruded in 4 sectors)
+    split it further in the rebuild, and no single region is Fusion's. The feature then takes
+    every region, which is the same shape."""
+    found = target_profiles(profs[0].get("sketch"), ctx) if profs else None
+    if not found:
+        return False
+    pts = [(p.get("area_mm2"), profile_point(p, ctx)) for p in profs]
+    if any(not a or not c for a, c in pts):
+        return False
+    fa = [(f.get("area_mm2"), f.get("centroid_sketch")) for f in found]
+    if any(a is None or not c for a, c in fa):
+        return False
+
+    def whole(items):
+        tot = sum(a for a, _ in items)
+        return tot, [sum(a * c[k] for a, c in items) / tot for k in (0, 1)]
+    a1, c1 = whole(pts)
+    a2, c2 = whole(fa)
+    return abs(a1 - a2) <= 1e-3 * max(a1, a2) and \
+        math.hypot(c1[0] - c2[0], c1[1] - c2[1]) <= 0.02 * math.sqrt(max(a1, a2)) + 1e-4
 
 
 def profiles_param(step, ctx):
@@ -934,6 +1195,8 @@ def profiles_param(step, ctx):
         idx = match_profiles(profs, ctx)
         if idx:
             return idx
+        if _all_regions(profs, ctx):
+            return "all"
     pts = [{"point": q} for q in (profile_point(p, ctx) for p in profs) if q]
     return pts or "all"
 
@@ -944,6 +1207,9 @@ def emit_extrude(step, out, ctx):
     profs = step.get("profiles") or []
     texts = [p for p in profs if p.get("kind") == "text"]
     rest = [p for p in profs if p.get("kind") != "text"]
+    faces = _unmapped_faces(step)
+    if faces and rest and not texts and str(step.get("operation")) in ("0", "1"):
+        return _emit_extrude_with_faces(step, faces, out, ctx)
     if not texts or (len(texts) == 1 and not rest):
         return _emit_extrude_one(step, out, ctx)
     detail = {}
@@ -957,6 +1223,42 @@ def emit_extrude(step, out, ctx):
             one["operation"] = "3"
         _emit_extrude_one(one, out, ctx)
     return dict(detail, texts=len(texts))
+
+
+def _unmapped_faces(step):
+    """The faces of bodies among a feature's profiles that the extractor could not read as
+    sketch profiles (`profiles_unmapped`: a BRepFace has no parent sketch), as profile_faces
+    records; None unless every unread profile is such a face with a point on it."""
+    un = step.get("profiles_unmapped") or []
+    if not un or any(not isinstance(u, dict) or u.get("type") != "BRepFace"
+                     or not u.get("point_on_face") or not u.get("body") for u in un):
+        return None
+    return [{"point": u["point_on_face"], "body": u["body"], "area_mm2": u.get("area_mm2")}
+            for u in un]
+
+
+def _emit_extrude_with_faces(step, faces, out, ctx):
+    """An extrude (join or cut) of sketch profiles and faces of bodies together. Fusion takes
+    both in one feature; the extractor reads the faces apart (they have no sketch), and the step
+    stayed frozen as "a profile of this feature could not be read". Built here as the extrude of
+    the profiles, then the extrude of the faces with the same extent and operation. Fusion runs
+    the feature one way for all its profiles; SolidCraft takes a face's own side, so the faces'
+    extrude is tried the other way too, and the profiles alone last. The step check tells
+    which matches."""
+    start = len(out)
+    _emit_extrude_one(dict(step, profiles=None, profiles_unmapped=None, profile_faces=faces,
+                           profile_count=len(faces)), out, ctx)
+    face_cmds = out[start:]
+    at = len(out)
+    _emit_extrude_one(dict(step, profiles_unmapped=None, profile_faces=None), out, ctx)
+    rest = out[at:]
+    other = [dict(c, params=dict(c["params"], direction="negative"))
+             if c.get("command") == "solid.extrude" and "direction" not in c.get("params", {})
+             else c for c in face_cmds]
+    # last, the profiles alone: a face that is the same region as profiles of the feature (a
+    # sketch extruded again over the face it made) adds nothing, and its point may not find it
+    chain = ([other + rest] if other != face_cmds else []) + [rest]
+    return {"faces_with_profiles": len(faces), "fallbacks": chain}
 
 
 def _emit_extrude_one(step, out, ctx):
@@ -1011,6 +1313,9 @@ def _emit_extrude_one(step, out, ctx):
     if d2:
         params["distance2"] = d2
     ways = _extrude_ways(step, params)
+    moved = _profile_plane_moved(step, ctx) if step.get("profiles") else None
+    if moved is not None and "start_offset" not in ways[0]:
+        ways.append(dict(ways[0], start_offset="{} mm".format(moved)))
     out.append({"command": "solid.extrude", "params": ways[0]})
     if len(ways) == 1:
         return {}
@@ -1028,6 +1333,39 @@ def _emit_extrude_one(step, out, ctx):
             chain.append(aimed)
         chain.append(c)
     return {"fallbacks": chain, "extent_ways": len(ways)}
+
+
+def _profile_plane_moved(step, ctx):
+    """How far (mm, along the sketch's normal) the plane Fusion's extrude started on lies from
+    its sketch's plane as drawn, or None when they are the same plane.
+
+    The extractor reads a sketch as it is at the end of the timeline. A sketch moved onto
+    another plane after the extrude (and drawn on further) is drawn there, while the extrude
+    started from where its profiles were then (`startExtent.profilePlane`: 120 mm above the
+    sketch on one design). The extrude starting that far from the sketch is the last way tried
+    (see _extrude_ways): on a sketch attached to a face the two planes can differ though the
+    extrude as written matches (a 0.4 mm emboss that matched either way at its step, and the
+    offset one was wrong at the end), so the step check only takes it where nothing else fits."""
+    if step.get("start_definition") != "ProfilePlaneStartDefinition":
+        return None
+    pp = (((step.get("x") or {}).get("props") or {}).get("startExtent") or {}).get("profilePlane")
+    names = {p.get("sketch") for p in step.get("profiles") or [] if isinstance(p, dict)}
+    if not isinstance(pp, dict) or len(names) != 1:
+        return None
+    fr = (ctx.get("frames") or {}).get(next(iter(names)))
+    o, n = pp.get("origin"), pp.get("normal")
+    if not isinstance(fr, dict) or not o or not n or len(o) < 3 or len(n) < 3:
+        return None
+    x, y, so = fr.get("x_dir"), fr.get("y_dir"), fr.get("origin")
+    if not x or not y or not so:
+        return None
+    sn = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
+    ln = math.sqrt(sum(c * c for c in sn)) or 1.0
+    sn = [c / ln for c in sn]
+    if abs(abs(sum(a * b for a, b in zip(sn, n))) - 1.0) > 1e-9:
+        return None
+    d = sum((o[k] - so[k]) * sn[k] for k in range(3))
+    return round(d, 6) if abs(d) > 1e-4 else None
 
 
 def _negated(e):

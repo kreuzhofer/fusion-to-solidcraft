@@ -2249,6 +2249,195 @@ def case_face_pattern():
                "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
                                             "items": [{"_": "face", "face": wall}]}}}}])
     return doc, 12000.0 - 3 * hole, 3
+def _region_sketch(curves, count, name="Sketch1"):
+    return {"name": name, "plane": {"name": "XY", "kind": "ConstructionPlane"},
+            "constraints": [], "dimensions": [], "profile_count": count, "curves": curves}
+
+
+def _line(a, b, cons=False):
+    return {"type": "line", "construction": cons, "start": a, "end": b}
+
+
+def _prof(area, c, name="Sketch1"):
+    return {"sketch": name, "point": list(c), "centroid_model": [c[0], c[1], 0.0], "area_mm2": area}
+
+
+def _extrude_regions(name, curves, count, profs, T):
+    return design(name, [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": _region_sketch(curves, count)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "{} mm".format(T), "value_mm": T}, "operation": "3",
+         "profiles": profs}])
+
+
+def case_noisy_corners():
+    """A 16 x 20 plate split down the middle by a line through the centres of two circles that
+    touch its sides at the corners, with Fusion's noise in the positions (a few 1e-7 mm). Fusion
+    finds its 8 regions; the engine loses one of the quarters there, and the plate's 6 regions
+    were picked by points two of which fell in one region. Redrawn at 1e-6 mm they meet."""
+    X0, X1, Y0, Y1, cx = 2.4e-7, 16.00000024, 3.5e-7, 20.00000035, 8.0 - 4.5e-8
+    curves = [_line([X0, Y0], [X1, Y0]), _line([X1, Y0], [X1, Y1]), _line([X1, Y1], [X0, Y1]),
+              _line([X0, Y1], [X0, Y0]), _line([cx, 0.0], [cx, 20.0])] + \
+             [{"type": "circle", "construction": False, "center": [cx, y], "radius_mm": 8.0}
+              for y in (0.0, 20.0)]
+    q, g = 16.0 * math.pi, 32.0 / (3.0 * math.pi)        # a quarter disc r 8, its centroid offset
+    mid = 160.0 - 2.0 * q                               # a half of the plate between the quarters
+    mx = (160.0 * 4.0 - 2.0 * q * (8.0 - g)) / mid     # the left half's centroid
+    profs = []
+    for sx in (-1.0, 1.0):
+        profs += [_prof(q, (8.0 + sx * g, g)), _prof(q, (8.0 + sx * g, 20.0 - g)),
+                  _prof(mid, (mx if sx < 0 else 16.0 - mx, 10.0))]
+    return _extrude_regions("NoisyCorners", curves, 8, profs, 5.0), 320.0 * 5.0, 2
+
+
+def case_side_drawn_twice():
+    """A pocket outline against the right side of a plate, its side drawn once whole and again
+    in two pieces (with Fusion's 0.0005 mm between them), and a line across the pocket from the
+    end of a piece. The engine loses both halves of the pocket; with the pieces drawn as
+    construction (the side is there whole) it finds them as Fusion does."""
+    curves = [_line([0.0, 0.0], [20.0, 0.0]), _line([20.0, 0.0], [20.0, 30.0]),
+              _line([20.0, 30.0], [0.0, 30.0]), _line([0.0, 30.0], [0.0, 0.0]),
+              _line([20.0, 10.0], [14.0, 10.0]), _line([14.0, 10.0], [14.0, 16.0]),
+              _line([14.0, 16.0], [20.0, 16.0]),
+              _line([20.0, 10.0], [20.0, 13.0]), _line([20.0, 13.0005], [20.0, 16.0]),
+              _line([20.0, 13.0005], [14.0, 13.0005])]
+    low = 6.0 * 3.0005
+    profs = [_prof(low, (17.0, 10.0 + 3.0005 / 2.0))]
+    return _extrude_regions("SideDrawnTwice", curves, 3, profs, 4.0), low * 4.0, 2
+
+
+def case_spline_ring():
+    """A square loop of two splines (a superellipse, 40 control points each) 0.02 mm inside a
+    square, and the thin ring between them extruded. Drawn as fit splines through 33 of Fusion's
+    samples the loop crosses the square and the ring breaks up into 8 regions; the ring's centroid
+    is the loop's centre, so its point picked the inside. Drawn from the control points (the
+    engine can draw them exactly) the ring is one region again."""
+    N, R, P, H = 40, 15.0, 30.0, 15.02
+    curves, fine = [], []
+    for t0 in (-math.pi / 2.0, math.pi / 2.0):
+        cps = []
+        for k in range(N):
+            th = t0 + math.pi * k / (N - 1)
+            c, s = math.cos(th), math.sin(th)
+            r = R / ((abs(c) ** P + abs(s) ** P) ** (1.0 / P))
+            cps.append([20.0 + r * c, 20.0 + r * s])
+        knots = [0.0] * 4 + [k / float(N - 3) for k in range(1, N - 3)] + [1.0] * 4
+        pts = [_bspline(cps, knots, 3, u / 3999.0) for u in range(4000)]
+        fine += pts[:-1]
+        samples = [[round(c, 9) for c in _bspline(cps, knots, 3, u / 239.0)] for u in range(240)]
+        curves.append({"type": "fixed_spline", "construction": False, "samples": samples,
+                       "nurbs": {"control_points": [q + [0.0] for q in cps], "knots": knots,
+                                 "degree": 3, "rational": False, "weights": None,
+                                 "periodic": False}})
+    lo, hi = 20.0 - H, 20.0 + H
+    curves = [_line([lo, lo], [hi, lo]), _line([hi, lo], [hi, hi]), _line([hi, hi], [lo, hi]),
+              _line([lo, hi], [lo, lo])] + curves
+    ring = (2.0 * H) ** 2 - _shoelace(fine)
+    profs = [_prof(ring, (20.0, 20.0))]
+    return _extrude_regions("SplineRing", curves, 2, profs, 3.0), ring * 3.0, 2
+
+
+def case_sketch_drawn_on():
+    """A square plate extruded as Fusion's two halves (left and right of a middle line), its
+    sketch holding one more line across both: Fusion's profiles were taken before it. No region
+    the engine finds is a half, and the halves' points picked the upper quarters only (65 % of
+    the plate). Together the halves are every region of the sketch: the extrude takes them all."""
+    curves = [_line([0.0, 0.0], [20.0, 0.0]), _line([20.0, 0.0], [20.0, 20.0]),
+              _line([20.0, 20.0], [0.0, 20.0]), _line([0.0, 20.0], [0.0, 0.0]),
+              _line([10.0, 0.0], [10.0, 20.0]), _line([0.0, 7.0], [20.0, 7.0])]
+    profs = [_prof(200.0, (5.0, 10.0)), _prof(200.0, (15.0, 10.0))]
+    return _extrude_regions("SketchDrawnOn", curves, 2, profs, 2.0), 800.0, 2
+
+
+def case_splines_above_plane():
+    """A D-shaped plate: a line and a spline whose points Fusion gives 0.02 mm above the sketch
+    plane (all at that height, as are its profiles). The spline was left out as leaving the
+    plane, the D lost its region and the extrude could not be built; it is drawn in the plane."""
+    cps = [[0.0, 20.0], [9.0, 22.0], [14.0, 10.0], [9.0, -2.0], [0.0, 0.0]]
+    knots = [0.0] * 4 + [0.5] + [1.0] * 4
+    fine = [_bspline(cps, knots, 3, u / 3999.0) for u in range(4000)]
+    samples = [[round(c, 9) for c in _bspline(cps, knots, 3, u / 239.0)] + [-0.02]
+               for u in range(240)]
+    curves = [_line([0.0, 0.0], [0.0, 20.0]),
+              {"type": "fitted_spline", "construction": False, "samples": samples,
+               "nurbs": {"control_points": [q + [-0.02] for q in cps], "knots": knots,
+                         "degree": 3, "rational": False, "weights": None, "periodic": False}}]
+    area = _shoelace(fine)
+    cx = sum(q[0] for q in fine) / len(fine)
+    prof = {"sketch": "Sketch1", "point": [cx, 10.0], "centroid_model": [cx, 10.0, -0.02],
+            "area_mm2": area}
+    return _extrude_regions("SplinesAbovePlane", curves, 1, [prof], 4.0), area * 4.0, 2
+
+
+def case_sliver_left_out():
+    """Two lines across a plate 0.0005 mm apart, the lower one ending in a small circle. Fusion
+    finds the sliver between them as a region (0.006 mm2) and the extrude names it with the
+    plate's lower part and the circle's lower half; the engine finds no sliver, so no point or
+    region stood for it and the extrude failed. A region that small is left out."""
+    a, b = 10.0, 10.0005
+    curves = [_line([0.0, 0.0], [20.0, 0.0]), _line([20.0, 0.0], [20.0, 30.0]),
+              _line([20.0, 30.0], [0.0, 30.0]), _line([0.0, 30.0], [0.0, 0.0]),
+              _line([0.0, a], [12.0, a]), _line([0.0, b], [20.0, b]),
+              {"type": "circle", "construction": False, "center": [12.0, a], "radius_mm": 0.75}]
+    half = math.pi * 0.75 ** 2 / 2.0
+    g = 4.0 * 0.75 / (3.0 * math.pi)
+    low = 200.0 - half
+    lowc = ((10.0 * 200.0 - 12.0 * half) / low, (5.0 * 200.0 - (a - g) * half) / low)
+    sliver = 11.25 * 0.0005
+    profs = [_prof(low, lowc), _prof(half, (12.0, a - g)), _prof(sliver, (5.625, a + 0.00025))]
+    return _extrude_regions("SliverLeftOut", curves, 5, profs, 3.0), (low + half) * 3.0, 2
+
+
+def case_face_and_profile():
+    """A plate, then one extrude (Join, 3 mm) of a sketch region beside it and of the plate's own
+    top face together. The extractor reads the face apart (it has no sketch) and the step stayed
+    frozen; it is built as the extrude of the region, then the extrude of the face."""
+    plate = {"name": "Body1", "solid": True, "visible": True,
+             "bbox_mm": [[0.0, 0.0, 0.0], [20.0, 20.0, 5.0]], "volume_mm3": 2000.0}
+    grown = dict(plate, bbox_mm=[[0.0, 0.0, 0.0], [30.0, 20.0, 8.0]], volume_mm3=3800.0)
+    side = sketch_rect(10.0, 20.0, name="Sketch2", x0=20.0)
+    side["plane"] = None
+    side["transform"] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5,
+                         0.0, 0.0, 0.0, 1.0]
+    doc = design("FaceAndProfile", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(20.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [10.0, 10.0], "area_mm2": 400.0}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False, "sketch": side},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "3 mm", "value_mm": 3.0}, "operation": "0",
+         "profile_count": 2,
+         "profiles": [{"sketch": "Sketch2", "point": [25.0, 10.0], "area_mm2": 200.0}],
+         "profiles_unmapped": [{"type": "BRepFace", "why": "no parentSketch",
+                                "area_mm2": 400.0, "point_on_face": [10.0, 10.0, 5.0],
+                                "body": "Body1"}],
+         "bodies_after": [grown]}])
+    return doc, 3800.0, 4
+
+
+def case_sketch_moved_later():
+    """A plate extruded 5 mm from a sketch that was moved onto another plane afterwards: the
+    timeline has the sketch where it ended up (XY), the extrude started 12 mm above it, where its
+    profile lay then (its profile plane). The plate came out 12 mm too low."""
+    plate = {"name": "Body1", "solid": True, "visible": True,
+             "bbox_mm": [[0.0, 0.0, 12.0], [30.0, 20.0, 17.0]], "volume_mm3": 3000.0}
+    doc = design("SketchMovedLater", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(30.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "3",
+         "start_definition": "ProfilePlaneStartDefinition",
+         "profiles": [{"sketch": "Sketch1", "point": [15.0, 10.0], "area_mm2": 600.0,
+                       "centroid_model": [15.0, 10.0, 12.0]}],
+         "x": {"props": {"startExtent": {"type": "ProfilePlaneStartDefinition", "profilePlane": {
+             "origin": [15.0, 10.0, 12.0], "normal": [0.0, 0.0, 1.0],
+             "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]}}}},
+         "bodies_after": [plate]}])
+    return doc, 3000.0, 2
 
 
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
@@ -2276,7 +2465,10 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_cut_two_overlapping, case_same_name_join, case_tapped_hole_class_misc,
          case_scale_at_sketch_point, case_face_pattern,
          case_partial_thread_and_nut, case_holes_on_sketch_points, case_combine_keeps_apart,
-         case_tapped_hole_class, case_modelled_tapped_hole]
+         case_tapped_hole_class, case_modelled_tapped_hole,
+         case_noisy_corners, case_side_drawn_twice, case_spline_ring, case_sketch_drawn_on,
+         case_splines_above_plane, case_sliver_left_out, case_face_and_profile,
+         case_sketch_moved_later]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
