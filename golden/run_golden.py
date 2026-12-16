@@ -730,6 +730,111 @@ def case_captured_position():
 
 
 
+def case_pasted_occurrence():
+    """An L-shaped bracket made in a component, then the component placed twice more (copied and
+    pasted): once turned 30 degrees about Z and moved to (100, 50, 0) mm, where its recorded
+    transform still has it, and once turned half a turn about Z to (-60, 0, 0), but recorded where
+    it was dragged later (the transform is the last placement). The new occurrences arrive with
+    bodies and have no features of their own: each is a copy of the bracket."""
+    pts = [[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [10.0, 10.0], [10.0, 30.0], [0.0, 30.0]]
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "curves": [{"type": "line", "construction": False, "start": pts[i], "end": pts[(i + 1) % 6]}
+                     for i in range(6)],
+          "constraints": [], "dimensions": [], "profile_count": 1,
+          "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]}
+    vol = 600.0 * 8.0
+    com, pick = [15.0, 10.0, 4.0], [40.0, 5.0, 4.0]
+    box = [[0.0, 0.0, 0.0], [40.0, 30.0, 8.0]]
+
+    def placed(m):
+        def pt(p):
+            return [sum(m[i * 4 + k] * p[k] for k in range(3)) + m[i * 4 + 3] for i in range(3)]
+        corners = [pt([box[a][0], box[b][1], box[c][2]]) for a in (0, 1) for b in (0, 1) for c in (0, 1)]
+        return {"name": "Body1", "component": "Bracket", "solid": True, "visible": True, "faces": 8,
+                "volume_mm3": vol, "center_of_mass": pt(com), "pick": pt(pick),
+                "bbox_mm": [[min(p[k] for p in corners) for k in range(3)],
+                            [max(p[k] for p in corners) for k in range(3)]]}
+    c, s = math.cos(math.radians(30.0)), math.sin(math.radians(30.0))
+    one = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    two = [c, -s, 0.0, 100.0, s, c, 0.0, 50.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    three = [-1.0, 0.0, 0.0, -60.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+    def cm(m):
+        return [v / 10.0 if k in (3, 7, 11) else v for k, v in enumerate(m)]
+    b1, b2, b3 = placed(one), placed(two), placed(three)
+    doc = design("PastedOccurrence", [], [
+        {"index": 0, "name": "Bracket:1", "entity": "Occurrence", "component": "Bracket",
+         "full_path": "Bracket:1", "bodies": 0, "bodies_after": [], "transform": cm(one)},
+        {"index": 1, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "parent_component": "Bracket", "sketch": sk, "bodies_after": []},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "parent_component": "Bracket",
+         "distance": {"expression": "8 mm", "value_mm": 8.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 5.0], "area_mm2": 600.0,
+                       "centroid_model": [15.0, 10.0, 0.0]}],
+         "bodies_after": [b1],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude1"}, "body_count": 1, "bodies": [b1]}},
+        {"index": 3, "name": "Bracket:2", "entity": "Occurrence", "component": "Bracket",
+         "full_path": "Bracket:2", "bodies": 1, "bodies_after": [b1, b2], "transform": cm(two)},
+        {"index": 4, "name": "Bracket:3", "entity": "Occurrence", "component": "Bracket",
+         "full_path": "Bracket:3", "bodies": 1, "bodies_after": [b1, b2, b3],
+         "transform": cm([1.0, 0.0, 0.0, -60.0, 0.0, 1.0, 0.0, 80.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0])}])
+    doc["components"] = [{"name": "PastedOccurrence"}, {"name": "Bracket"}]
+    return doc, 3 * vol, 5
+
+
+def case_pasted_two_bodies():
+    """A component of two blocks, placed again turned 25 degrees about the axis (1, 1, 1) and moved
+    to (80, -40, 30) mm; its recorded transform is where it was dragged later. No turn along the
+    world axes or between recorded placements fits: the blocks' centres and points fix it."""
+    blocks = [("Body1", [0.0, 0.0, 0.0], [20.0, 10.0, 5.0], [20.0, 5.0, 2.5]),
+              ("Body2", [30.0, 0.0, 0.0], [40.0, 10.0, 15.0], [35.0, 10.0, 7.5])]
+    ax = [1.0 / math.sqrt(3.0)] * 3
+    a = math.radians(25.0)
+    c, s, t = math.cos(a), math.sin(a), 1.0 - math.cos(a)
+    x, y, z = ax
+    r = [t * x * x + c, t * x * y - s * z, t * x * z + s * y,
+         t * x * y + s * z, t * y * y + c, t * y * z - s * x,
+         t * x * z - s * y, t * y * z + s * x, t * z * z + c]
+    move = r[0:3] + [80.0] + r[3:6] + [-40.0] + r[6:9] + [30.0] + [0.0, 0.0, 0.0, 1.0]
+    one = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+    def body(name, lo, hi, pick, m):
+        def pt(p):
+            return [sum(m[i * 4 + k] * p[k] for k in range(3)) + m[i * 4 + 3] for i in range(3)]
+        box = [lo, hi]
+        corners = [pt([box[i][0], box[j][1], box[k][2]]) for i in (0, 1) for j in (0, 1) for k in (0, 1)]
+        return {"name": name, "component": "Pair", "solid": True, "visible": True, "faces": 6,
+                "volume_mm3": (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]),
+                "center_of_mass": pt([(lo[k] + hi[k]) / 2 for k in range(3)]), "pick": pt(pick),
+                "bbox_mm": [[min(p[k] for p in corners) for k in range(3)],
+                            [max(p[k] for p in corners) for k in range(3)]]}
+    first = [body(n, lo, hi, p, one) for n, lo, hi, p in blocks]
+    copies = [body(n, lo, hi, p, move) for n, lo, hi, p in blocks]
+    vol = sum(b["volume_mm3"] for b in first)
+    doc = design("PastedTwoBodies", [], [
+        {"index": 0, "name": "Pair:1", "entity": "Occurrence", "component": "Pair",
+         "full_path": "Pair:1", "bodies": 0, "bodies_after": [], "transform": one},
+        {"index": 1, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "parent_component": "Pair", "sketch": sketch_rect(20.0, 10.0), "bodies_after": []},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "parent_component": "Pair", "distance": {"expression": "5 mm", "value_mm": 5.0},
+         "operation": "3", "profiles": [{"sketch": "Sketch1", "point": [10.0, 5.0], "area_mm2": 200.0}],
+         "bodies_after": first[:1]},
+        {"index": 3, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "parent_component": "Pair", "sketch": sketch_rect(10.0, 10.0, "Sketch2", x0=30.0),
+         "bodies_after": first[:1]},
+        {"index": 4, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "parent_component": "Pair", "distance": {"expression": "15 mm", "value_mm": 15.0},
+         "operation": "3", "profiles": [{"sketch": "Sketch2", "point": [35.0, 5.0], "area_mm2": 100.0}],
+         "bodies_after": first},
+        {"index": 5, "name": "Pair:2", "entity": "Occurrence", "component": "Pair",
+         "full_path": "Pair:2", "bodies": 2, "bodies_after": first + copies,
+         "transform": [1.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]}])
+    doc["components"] = [{"name": "PastedTwoBodies"}, {"name": "Pair"}]
+    return doc, 2 * vol, 6
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -738,7 +843,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_step_takes_body_away,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
-         case_moved_occurrence, case_captured_position]
+         case_moved_occurrence, case_captured_position, case_pasted_occurrence,
+         case_pasted_two_bodies]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

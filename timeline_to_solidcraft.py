@@ -1738,7 +1738,8 @@ def emit_occurrence(step, out, ctx):
     component a feature belongs to, and all recorded geometry is in world coordinates); at the
     end of the script the bodies are moved into the components Fusion had them in.
     A component that arrives with bodies (pasted, inserted or linked from another design) has
-    no recipe in this timeline and no exported state yet.
+    no recipe in this timeline and no exported state yet; one placed again is a copy of bodies
+    the rebuild has (16 Dec, see _occurrence_copy).
     """
     comp = step.get("component")
     if not comp:
@@ -1747,8 +1748,16 @@ def emit_occurrence(step, out, ctx):
     if isinstance(after, list):
         solid = [b for b in after if b.get("solid") is not False]
         if len(solid) != len(before):
-            raise Skip("component arrives with {} bodies and no recipe for them{}".format(
-                len(solid) - len(before), " (linked design)" if step.get("referenced") else ""))
+            why = ""
+            if len(solid) > len(before) and not step.get("referenced"):
+                # 16 Dec: another occurrence of a component the design already has (copied and
+                # pasted, or placed again): its bodies are copies of bodies it has.
+                try:
+                    return _occurrence_copy(step, before, _without_lost(solid), out, ctx)
+                except Skip as e:
+                    why = ": " + str(e)
+            raise Skip("component arrives with {} bodies and no recipe for them{}{}".format(
+                len(solid) - len(before), " (linked design)" if step.get("referenced") else "", why))
     elif step.get("bodies") or step.get("referenced"):
         raise Skip("component arrives with bodies and no recipe for them")
     made = ctx.setdefault("components", set())
@@ -1757,6 +1766,215 @@ def emit_occurrence(step, out, ctx):
     out.append({"command": "component.create", "params": {"name": comp, "activate": False}})
     made.add(comp)
     return {"component": comp}
+
+
+def _same_vol(a, b, rel=1e-6):
+    va, vb = a.get("volume_mm3"), b.get("volume_mm3")
+    return va is not None and vb is not None and abs(va - vb) <= rel * max(abs(va), abs(vb), 1.0)
+
+
+def _placed(b):
+    return all(isinstance(b.get(k), list) and len(b[k]) == 3 for k in ("center_of_mass", "pick"))
+
+
+def _bodies_kept(before, after):
+    """-> (Fusion's bodies after that did not stand before, indices of those before that are gone)
+    A body stands as before with its component, name, volume, centre of mass and pick point."""
+    pts = ("center_of_mass", "pick")
+    left = list(range(len(before)))
+    new = []
+    for b in after:
+        hit = next((i for i in left if before[i].get("name") == b.get("name")
+                    and before[i].get("component") == b.get("component") and _same_vol(before[i], b)
+                    and _placed(before[i]) and _placed(b)
+                    and max(abs(before[i][k][j] - b[k][j]) for k in pts for j in range(3)) <= 1e-4), None)
+        if hit is None:
+            new.append(b)
+        else:
+            left.remove(hit)
+    return new, left
+
+
+def _occurrence_copy(step, before, after, out, ctx):
+    """A new occurrence of a component whose bodies the design already has: each new body is a
+    body Fusion had before (same component, name, faces and volume) carried by one rigid motion,
+    the new placement against the one it was copied from. That motion is fitted to Fusion's
+    bodies (centre of mass, a point on the body, the box); the turns tried are those between the
+    component's recorded placements, those seen for it elsewhere, then the world axes'. The
+    bodies are copied with `solid.move` and `copy`, so the copies follow what the rebuild does
+    to their source before this step."""
+    new, left = _bodies_kept(before, after)
+    if left or not new:
+        raise Skip("bodies that stood before changed at the same step")
+    if not all(_placed(b) for b in new):
+        raise Skip("a new body without its centre of mass")
+    cands = []
+    for b in new:
+        c = [i for i, s in enumerate(before) if s.get("name") == b.get("name")
+             and s.get("component") == b.get("component") and s.get("faces") == b.get("faces")
+             and _same_vol(s, b) and _placed(s)]
+        if not c:
+            raise Skip("not copies of bodies the design has")
+        cands.append(c)
+
+    # turns: between this placement and the component's other placements, then those seen
+    # elsewhere for it, then the world axes'
+    comp = step.get("component")
+    worlds = (ctx.get("occ_worlds") or {}).get(comp) or {}
+    mine = worlds.get(step.get("full_path"))
+    likely = []
+    if mine is not None:
+        for p, w in sorted(worlds.items()):
+            if p != step.get("full_path"):
+                likely.append(_turn_of(_m_mul(mine, _m_inv(w))))
+    seen = (ctx.get("occ_turns") or {}).get(comp) or []
+    for rb in seen:
+        for ra in seen:
+            likely.append(_m_mul(rb, _m_inv(ra)))
+    turns = []
+    for t in likely + AXIS_TURNS:
+        if _m_rigid(t) and not any(_same_place(t, u) for u in turns):
+            turns.append(t)
+    n_likely = sum(1 for t in turns if any(_same_place(t, u) for u in likely))
+
+    # the motion: for the first new body each of its possible sources, then every other new
+    # body must be carried onto by a source of its own
+    order = sorted(range(len(new)), key=lambda k: len(cands[k]))
+    found = []      # (turn index, matrix, sources)
+    for ti, r in enumerate(turns):
+        for s0 in cands[order[0]]:
+            fits = _rigid_fits([(before[s0], new[order[0]])], [r])
+            if not fits:
+                continue
+            m = fits[0]
+            used, srcs = {s0}, {order[0]: s0}
+            for k in order[1:]:
+                s = next((i for i in cands[k] if i not in used and
+                          any(_same_place(m, f) for f in _rigid_fits([(before[s0], new[order[0]]),
+                                                                      (before[i], new[k])], [r]))), None)
+                if s is None:
+                    break
+                used.add(s)
+                srcs[k] = s
+            if len(srcs) == len(new) and not any(_same_place(m, f[1]) for f in found):
+                found.append((ti, m, srcs))
+                break
+    if len(found) != 1 and len(new) > 1:
+        # turned by some other angle, or several turns fit one body: with several bodies their
+        # centres and points fix the motion
+        for s0 in cands[order[0]]:
+            hit = _copy_by_points(before, new, cands, order, s0)
+            if hit:
+                found = [(-1, hit[0], hit[1])]
+                break
+    if not found:
+        raise Skip("no one motion carries bodies the design has onto the new ones")
+    if len(found) > 1:
+        # a body that looks the same turned: a turn between the recorded placements decides
+        found = [f for f in found if f[0] < n_likely]
+        if len(found) != 1:
+            raise Skip("several motions carry the bodies onto the new ones")
+    _ti, m, srcs = found[0]
+    pairs = getattr(ctx.get("names"), "pairs", None)
+    if not isinstance(pairs, list) or len(pairs) != len(before):
+        raise Skip("the bodies before this step are not paired with the rebuild")
+    bodies = []
+    for k in range(len(new)):
+        got = pairs[srcs[k]]
+        if not got:
+            raise Skip("body {} has no counterpart in the rebuild".format(before[srcs[k]].get("name")))
+        bodies.extend(x for x in got if x not in bodies)
+    out.append({"command": "solid.move", "params": {
+        "bodies": bodies, "copy": True, "matrix": [round(v, 12) for v in _m_orthonormal(m)]}})
+    return {"copied_bodies": len(new), "copy_of_occurrence": True}
+
+
+def _copy_by_points(before, new, cands, order, s0):
+    """The motion that carries the source bodies onto the new ones by their centres of mass and
+    points, the first new body coming from before[s0]; each other new body's source keeps its
+    distances to that one. Three points not on one line fix it; every point must then land
+    within 1e-3 mm. -> (matrix, {new index: source index}) or None"""
+    def dist(p, q):
+        return sum((p[k] - q[k]) ** 2 for k in range(3)) ** 0.5
+    k0 = order[0]
+    c0, n0 = before[s0]["center_of_mass"], new[k0]["center_of_mass"]
+    srcs, used = {k0: s0}, {s0}
+    for k in order[1:]:
+        nb = new[k]
+        hits = [i for i in cands[k] if i not in used
+                and abs(dist(before[i]["center_of_mass"], c0) - dist(nb["center_of_mass"], n0)) <= 1e-3
+                and abs(dist(before[i]["pick"], c0) - dist(nb["pick"], n0)) <= 1e-3]
+        if len(hits) != 1:
+            return None
+        srcs[k] = hits[0]
+        used.add(hits[0])
+    a = [before[srcs[k]][key] for k in order for key in ("center_of_mass", "pick")]
+    b = [new[k][key] for k in order for key in ("center_of_mass", "pick")]
+
+    def frame(pts):
+        p0 = pts[0]
+        p1 = max(pts, key=lambda q: dist(q, p0))
+        e1 = _unit([p1[k] - p0[k] for k in range(3)])
+        if not e1 or dist(p1, p0) < 1.0:
+            return None
+        off = lambda q: [q[k] - p0[k] - _dot([q[j] - p0[j] for j in range(3)], e1) * e1[k] for k in range(3)]
+        p2 = max(pts, key=lambda q: sum(v * v for v in off(q)))
+        e2 = _unit(off(p2))
+        if not e2 or sum(v * v for v in off(p2)) ** 0.5 < 1.0:
+            return None
+        e3 = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]
+        return pts.index(p1), pts.index(p2), (e1, e2, e3)
+    fa = frame(a)
+    if not fa:
+        return None
+    i1, i2, (a1, a2, a3) = fa
+    # the new points' frame from the same points
+    p0 = b[0]
+    d1 = _unit([b[i1][k] - p0[k] for k in range(3)])
+    if not d1:
+        return None
+    w = [b[i2][k] - p0[k] for k in range(3)]
+    d2 = _unit([w[k] - _dot(w, d1) * d1[k] for k in range(3)])
+    if not d2:
+        return None
+    d3 = [d1[1] * d2[2] - d1[2] * d2[1], d1[2] * d2[0] - d1[0] * d2[2], d1[0] * d2[1] - d1[1] * d2[0]]
+    # R = D * A^T: carries a1, a2, a3 onto d1, d2, d3
+    r = [sum(dv[i] * av[j] for dv, av in ((d1, a1), (d2, a2), (d3, a3))) for i in range(3) for j in range(3)]
+    q = [sum(r[i * 3 + j] * a[0][j] for j in range(3)) for i in range(3)]
+    m = r[0:3] + [p0[0] - q[0]] + r[3:6] + [p0[1] - q[1]] + r[6:9] + [p0[2] - q[2]] + [0.0, 0.0, 0.0, 1.0]
+    if not _m_rigid(m) or any(dist(_m_pt(m, a[n]), b[n]) > 1e-3 for n in range(len(a))):
+        return None
+    return m, srcs
+
+
+def _m_orthonormal(m):
+    """The placement with its turn made exactly a rotation: a turn taken from Fusion's matrices,
+    written with 9 digits, is off by about 1e-9, which `solid.move` refuses ("not rigid")."""
+    r0, r1 = _unit(m[0:3]), m[4:7]
+    d = _dot(r1, r0)
+    r1 = _unit([r1[k] - d * r0[k] for k in range(3)])
+    r2 = [r0[1] * r1[2] - r0[2] * r1[1], r0[2] * r1[0] - r0[0] * r1[2], r0[0] * r1[1] - r0[1] * r1[0]]
+    return r0 + [m[3]] + r1 + [m[7]] + r2 + [m[11], 0.0, 0.0, 0.0, 1.0]
+
+
+def occurrence_worlds(doc):
+    """-> {component: {full path: its last recorded placement in the design (4x4, mm)}}"""
+    tl = doc.get("timeline") or []
+    by_path = {s["full_path"]: s for s in tl if s.get("entity") == "Occurrence" and s.get("full_path")}
+    out = {}
+    for path, s in by_path.items():
+        parts = path.split("+")
+        m = [1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0, 0, 0, 0, 0, 1.0]
+        for k in range(len(parts)):
+            r = by_path.get("+".join(parts[:k + 1])) or (by_path.get(parts[k]) if k else None)
+            t = (r or {}).get("transform")
+            if not t or len(t) < 12:
+                m = None
+                break
+            m = _m_mul(m, _m_cm(t, 10.0))
+        if m is not None and _m_rigid(m) and s.get("component"):
+            out.setdefault(s["component"], {})[path] = m
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -4021,6 +4239,7 @@ def translate(doc, with_constraints=True, cli=None):
 
     ctx["occ_turns"] = {}
     places = occurrence_places(doc, ctx["occ_turns"])
+    ctx["occ_worlds"] = occurrence_worlds(doc)
     for pos, step in enumerate(doc.get("timeline", [])):
         kind = step.get("entity") or "unknown"
         rec = {"index": step.get("index"), "name": step.get("name"), "entity": kind}

@@ -269,3 +269,19 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   the component seen elsewhere in the timeline; where several fit (a body that looks the same
   turned), no turn is preferred. A Snapshot that moves no body is carried. Before, every
   Snapshot was taken from Fusion as a frozen state. Golden case CapturedPosition.
+
+- An occurrence placed again (a component copied and pasted, or placed once more) is translated:
+  its bodies are copies of bodies the design already has (same component, name, faces and
+  volume), carried by the one rigid motion that takes them onto Fusion's new bodies (centre of
+  mass, a point on the body, the box). The turns tried are those between the component's
+  recorded placements, those seen for it elsewhere in the timeline, then the world axes'; where
+  none fits or several do and the occurrence has several bodies, their centres and points fix the
+  motion (every one must land within 1e-3 mm). A single body that several turns fit is copied only
+  where one turn between the recorded placements decides, else the step stays frozen. The bodies
+  are copied with `solid.move` and `copy`, so the copies follow what the rebuild does to their
+  source before the step. Before, every such step was taken from Fusion as a frozen state.
+  Offline over the three big assemblies that have them, 256 of 532 such steps are found (51, 51
+  and 154), and copies checked alone on Fusion's state files pair with Fusion's bodies. Most of
+  the rest are single screws and nuts turned about their own axis (a joint placed them), whose
+  turn at that step Fusion did not record: the recorded transform is the last placement. Golden
+  cases PastedOccurrence, PastedTwoBodies.
