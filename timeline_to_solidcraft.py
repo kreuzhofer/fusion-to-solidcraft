@@ -4224,6 +4224,7 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
 
 
 REREAD_MAX_BYTES = 3 * 2 ** 20   # state files read again with the default reader (see below)
+REREAD_MISSES = 3      # reads again for a refused boolean that did not help, per design
 
 
 def _reread_failed_body(err, cmds, ctx):
@@ -4232,12 +4233,35 @@ def _reread_failed_body(err, cmds, ctx):
     the default reader instead, or None. The two readers give the same bodies by Fusion's
     measure, but a body cadmpeg read can still fail SMLib's check, and then every later hole or
     extrude on it is refused (seen on mesh bases converted in Fusion). Tried once per import."""
-    m = re.search(r"body `([^`]+)` \(SMLib's check fails it as it was before this feature\)",
-                  err or "")
     fast = ctx.get("fast_imports") or {}
-    if not m or m.group(1) not in fast:
+    # 16 Dec: SolidCraft names the failing body in several ways: the body a feature works on,
+    # a combine's tool ("fails body `Y` as it was"), or the body whose operation's result its
+    # check refuses (a split or an extrude, "the first operand already fails it", or a result
+    # that fails although the operands passed). A body brought in by an import step (a base
+    # feature) counts as well as one from a frozen state.
+    names = re.findall(r"body `([^`]+)` \(SMLib's check fails it as it was before this feature\)"
+                       r"|SMLib's check fails body `([^`]+)` as it was before this feature"
+                       r"|body `([^`]+)`: the operation failed: SMLib[^:]*: SMLib's check refuses the result",
+                       err or "")
+    hit = next((n for grp in names for n in grp if n and n in fast), None)
+    if hit is None and "SMLib" in (err or "") and ctx.get("reread_misses", 0) < REREAD_MISSES:
+        # 16 Dec: a boolean SolidCraft's kernel refuses on bodies cadmpeg read can build on the
+        # default reader's reading of them ("a merged vertex needs tolerance ... to cover its
+        # certified gaps" on a join and a split of one body). The bodies the refused command
+        # names (target, tools, targets, face_body, body). On a converted mesh the default
+        # reader's reading fails just the same, step after step (each a new frozen state):
+        # after a few reads that did not help, a design is not read again this way.
+        m = re.match(r"error: step (\d+) \(", err)
+        k = int(m.group(1)) - 1 if m else -1
+        p = (cmds[k].get("params") or {}) if 0 <= k < len(cmds) else {}
+        named = []
+        for key in ("target", "tools", "targets", "face_body", "body", "bodies"):
+            v = p.get(key)
+            named.extend(v if isinstance(v, list) else [v])
+        hit = next((n for n in named if isinstance(n, str) and n in fast), None)
+    if hit is None:
         return None
-    old = fast[m.group(1)]
+    old = fast[hit]
     for nm in [k for k, v in fast.items() if v is old]:
         del fast[nm]
     # 16 Dec: SolidCraft 0.66's default reader takes minutes for a large file, and every later
@@ -4248,9 +4272,60 @@ def _reread_failed_body(err, cmds, ctx):
     if any(sz > REREAD_MAX_BYTES for sz in sizes):
         return None
     ids = {id(c) for c in old}
-    if not any(id(c) in ids for c in cmds):
+    at = [i for i, c in enumerate(cmds) if id(c) in ids]
+    if not at:
         return None
-    return [_with_reader([c], None)[0] if id(c) in ids else c for c in cmds]
+    new = [_with_reader([c], None)[0] if id(c) in ids else c for c in cmds]
+    # 16 Dec: the two readers name the bodies differently (cadmpeg after the file, the default
+    # reader after the file's product), and the commands after the import name them (a
+    # combine's target, an extrude's targets), so every such step failed to build again and the
+    # body stayed as cadmpeg read it. The bodies the default reader brings in take the names
+    # cadmpeg gave them, pair by pair in the order both readers list them, where each pair is
+    # the same body by volume and box.
+    cli = ctx.get("cli")
+    if not cli:
+        return new
+    fast_in, slow_in = _import_bodies(cli, cmds, at), _import_bodies(cli, new, at)
+    if fast_in is None or slow_in is None or len(fast_in) != len(slow_in):
+        return None
+    renames = []
+    for (fn, fm), (sn, sm) in zip(fast_in, slow_in):
+        if not fm or not sm or not _same_measure(fm, sm):
+            return None
+        if fn != sn:
+            renames.append((sn, fn))
+    if renames:
+        k = at[-1] + 1
+        tmp = ["reread #{}".format(j) for j in range(len(renames))]
+        new[k:k] = ([{"command": "body.rename", "params": {"body": s, "name": t}}
+                     for (s, _), t in zip(renames, tmp)] +
+                    [{"command": "body.rename", "params": {"body": t, "name": f}}
+                     for (_, f), t in zip(renames, tmp)])
+    return new
+
+
+def _import_bodies(cli, cmds, at):
+    """The bodies the imports at positions `at` bring in, in the order SolidCraft lists them, each
+    with its measure: [(name, measure or None)], or None where the script up to them fails."""
+    probe = cmds[:at[-1] + 1] + [{"command": "inspect.measure", "params": {}}]
+    # --allow-errors: a frozen step's leftover feature may fail in the replay (as in lockstep)
+    res, err = _cli_json(cli, ["run", "--results", "--allow-errors"], probe)
+    if err or not isinstance(res, list) or len(res) != len(probe):
+        return None
+    meas = {b.get("name"): b for b in (res[-1] or {}).get("bodies") or [] if isinstance(b, dict)}
+    return [(n, meas.get(n)) for i in at for n in ((res[i] or {}).get("created_bodies") or [])]
+
+
+def _same_measure(a, b):
+    """Two readings of one body: the same volume and box, within what two readers differ by."""
+    va, vb = a.get("volume_mm3"), b.get("volume_mm3")
+    if va is None or vb is None or abs(va - vb) > max(1e-2, 1e-3 * abs(va)):
+        return False
+    ba, bb = a.get("bbox") or {}, b.get("bbox") or {}
+    try:
+        return all(abs(ba[k][i] - bb[k][i]) <= 0.05 for k in ("min", "max") for i in range(3))
+    except (KeyError, IndexError, TypeError):
+        return False
 
 
 def _created_component_ids(cli, cmds):
@@ -4724,6 +4799,8 @@ def translate(doc, with_constraints=True, cli=None):
                         cmds[:] = again
                         built, err = built2, None
                         rec["state_reread"] = "default STEP reader"
+                    else:
+                        ctx["reread_misses"] = ctx.get("reread_misses", 0) + 1
                 if err:
                     del cmds[mark:]
                     rec.update(status="build-failed", reason=err)
@@ -4764,6 +4841,15 @@ def translate(doc, with_constraints=True, cli=None):
                             else:
                                 built = built2
                                 rec["doubles_removed"] = len(doubles)
+                    fast_in = [c for c in cmds[mark:] if c.get("command") == "file.insert_step"
+                               and (c.get("params") or {}).get("reader")]
+                    if fast_in:
+                        # an import step read by the fast reader: its bodies may be read again
+                        # by the default one if SolidCraft's check fails them (_reread_failed_body)
+                        had = {b.get("name") for b in saved[1] or []}
+                        for b in built:
+                            if b.get("name") not in had:
+                                ctx.setdefault("fast_imports", {})[b.get("name")] = fast_in
                     ctx["built"] = built
                     fb = step.get("bodies_after")
                     if isinstance(fb, list):

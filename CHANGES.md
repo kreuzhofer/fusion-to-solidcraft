@@ -346,3 +346,29 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
 - A state is read again with the default reader only when its file is under 3 MB (16 Dec).
   SolidCraft 0.66's default reader takes minutes for a large file and every later check replays
   the import: a design with 7.5 MB states ran for over an hour. Larger states stay frozen.
+
+- A state read again by the default STEP reader (`state_reread`, see above) keeps the names the
+  cadmpeg reader gave its bodies (16 Dec). cadmpeg names a body after the file, the default
+  reader after the file's product, and the commands after the import name the bodies (a
+  combine's target and tools, an extrude's or a primitive's `targets`, `face_body`): such a step
+  failed to build again and stayed frozen. The bodies the default reader brings in are renamed
+  pair by pair, in the order both readers list them, where each pair is the same body by volume
+  and box; otherwise the state is not read again. The check `reader names` in the golden run.
+- The read again also applies where SolidCraft names the failing body otherwise: a combine's
+  tool ("SMLib's check fails body `Y` as it was before this feature"), a split's or extrude's
+  body whose result its check refuses ("the first operand already fails it", or a result that
+  fails although the operands passed), and to bodies brought in by an import step (a base
+  feature read by cadmpeg), not only by a frozen state. On SolidCraft 0.66 a hole into a base
+  feature's body that the cadmpeg reader read with 1,423 failed tests builds again (the design
+  is exact again, as on 0.59). No golden case for the cadmpeg side: every invented STEP file
+  (exported by SolidCraft, with exact or converted-mesh bodies) reads into bodies that pass the
+  check; the failing files are Fusion exports of converted meshes.
+- A boolean SolidCraft's kernel refuses ("SMLib boolean: ...", such as "a merged vertex needs
+  tolerance ... to cover its certified gaps") on a body that the cadmpeg reader brought in is
+  tried once more with that import read by the default reader (16 Dec): the body the refused
+  command names (a combine's target or tools, an extrude's `targets` or `face_body`, a split's
+  body). On one design a Press Pull join and a split of one body built on the default reader's
+  reading and were taken from Fusion before. On a converted mesh the default reader's reading
+  is refused just the same, at every step (each one a new frozen state), and the reads doubled
+  the time of such a design: after 3 reads that did not help, a design is not read again for a
+  refused boolean. No golden case: an invented STEP file reads the same with both readers.

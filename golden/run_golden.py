@@ -1124,6 +1124,54 @@ def measure(path):
     return d, None
 
 
+def reader_names_check():
+    """A state read again by the default reader (_reread_failed_body) keeps the names the fast
+    reader gave its bodies. cadmpeg names a body after the file, the default reader after the
+    file's product, and a later command names it: a cylinder's STEP file whose product is called
+    otherwise than the file, then a box joined to it by name."""
+    import timeline_to_solidcraft as t
+    step = os.path.join(HERE, "_reader_names.step")
+    raw = os.path.join(HERE, "_reader_names_raw.step")
+    made = os.path.join(HERE, "_reader_names_make.json")
+    with open(made, "w", encoding="utf-8") as fh:
+        json.dump({"commands": [
+            {"command": "solid.cylinder", "params": {"radius": 8, "height": 10, "operation": "new"}},
+            {"command": "file.export", "params": {"path": raw.replace("\\", "/"), "format": "step"}}]}, fh)
+    run([CLI, "run", made, "--quiet"])
+    try:
+        with open(raw, encoding="utf-8", errors="replace") as fh:
+            txt = fh.read()
+    except OSError:
+        print("  could not write the STEP file: FAIL")
+        return [("ReaderNames", "STEP export failed")]
+    stem = os.path.splitext(os.path.basename(raw))[0]
+    with open(step, "w", encoding="utf-8") as fh:
+        fh.write(txt.replace("PRODUCT('{0}','{0}'".format(stem), "PRODUCT('Bracket','Bracket'"))
+    fast = {"command": "file.insert_step", "params": {"path": step, "name": "State", "reader": "cadmpeg"}}
+    name = "_reader_names"                # cadmpeg: after the file; the default reader: "Bracket"
+    cmds = [fast, {"command": "solid.box", "params": {
+        "corner": [6, -2, 0], "length": 6, "width": 4, "height": 10, "operation": "join",
+        "targets": [name]}}]
+    ctx = {"cli": CLI, "fast_imports": {name: [fast]}}
+    err = "error: step 2 (solid.box): body `{}` (SMLib's check fails it as it was before this feature)".format(name)
+    again = t._reread_failed_body(err, cmds, ctx)
+    if not again or any((c.get("params") or {}).get("reader") for c in again):
+        print("  no commands with the default reader: FAIL")
+        return [("ReaderNames", "the state was not read again")]
+    sj = os.path.join(HERE, "_reader_names.json")
+    with open(sj, "w", encoding="utf-8") as fh:
+        json.dump({"commands": again}, fh)
+    d, err = measure(sj)
+    # the box's part inside the cylinder: x from 6 to the circle, y from -2 to 2
+    inside = 2 * math.sqrt(60) + 64 * math.asin(2 / 8) - 6 * 4
+    want = (math.pi * 64 + 6 * 4 - inside) * 10
+    got = d and [b for b in d.get("bodies") or [] if b.get("name") == name]
+    ok = bool(got) and len(d.get("bodies") or []) == 1 and abs(got[0]["volume_mm3"] - want) / want <= TOL
+    print("  read again, box joined to `{}`: expected {:.1f}, got {}  {}".format(
+        name, want, "{:.4f}".format(got[0]["volume_mm3"]) if got else err, "pass" if ok else "FAIL"))
+    return [] if ok else [("ReaderNames", "the body read again lost its name: " + str(err))]
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("solidcraft-cli not found at " + CLI)
@@ -1203,6 +1251,9 @@ def main():
             name, param, expression, want, got, "pass" if ok else "FAIL"))
         if not ok:
             failures.append((name, "rebuild gave {} not {}".format(got, want)))
+
+    print("\nreader names check")
+    failures.extend(reader_names_check())
 
     print("\n" + "=" * 78)
     if failures:
