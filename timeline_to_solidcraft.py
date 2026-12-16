@@ -2952,19 +2952,26 @@ def emit_hole(step, out, ctx):
         if hp.get("type") == "SketchPointsHolePositionDefinition" else []
     if len(more) > 1 and sp.get("count") == len(more) and all(
             isinstance(w, list) and len(w) == 3 for w in more):
+        # The sketch points are in their component's frame where `position` (the first point)
+        # is in the assembly's: the others are moved as the first one is.
         try:
-            ats = [pos] + [w for w in more
-                           if max(abs(float(w[i]) - float(pos[i])) for i in range(3)) > 1e-6]
-        except (TypeError, ValueError):
+            at0 = [float(v) for v in pos]
+            off = [at0[i] - float(more[0][i]) for i in range(3)]
+            ats = [at0] + [[round(float(w[i]) + off[i], 9) for i in range(3)] for w in more[1:]]
+        except (TypeError, ValueError, IndexError):
             ats = []
-        if len(ats) == len(more):
+        if ats:
+            lift = _hole_lift(step, pos, direction, ctx)
             lifts = [_hole_lift(step, a, direction, ctx) for a in ats]
             starts = [lifts, ats] if depth and all(lifts) else [ats]
             ways = [[{"command": "solid.hole", "params": dict(pr, position=a)} for a in at]
                     for pr in _hole_class_ways(params) for at in starts]
+            # the one hole at `position`, as before, last
+            ways += [[{"command": "solid.hole", "params": dict(pr, position=a)}]
+                     for pr in _hole_class_ways(params)
+                     for a in ([lift, pos] if lift and depth else [pos])]
             out.extend(ways[0])
-            if len(ways) > 1:
-                detail["fallbacks"] = ways[1:]
+            detail["fallbacks"] = ways[1:]
             detail["holes"] = len(ats)
             return detail
     lift = _hole_lift(step, pos, direction, ctx)

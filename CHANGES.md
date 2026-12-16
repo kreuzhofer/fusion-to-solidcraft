@@ -431,8 +431,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   PartialThreadAndNut (an M12 shaft threaded over half its length and an M12 nut, against the
   trapezoid worked out by hand).
 - A hole on several sketch points makes a hole at each of them (16 Dec), not only at the first
-  (`position`): one step in one test design had 3 of 4 screw holes missing. Golden case
-  HolesOnSketchPoints.
+  (`position`): one step in one test design had 3 of 4 screw holes missing. The points are
+  moved as the first one is to `position` (a sketch in a placed component), and the one hole
+  as before stays the last fallback. Golden case HolesOnSketchPoints.
 - A tapped hole gives SolidCraft its thread class too (`thread_class`, 16 Dec): Fusion drills it
   at the middle of the class's minor diameter (M12 6H: 10.274 mm), which SolidCraft refuses for a
   bare M12 (its drills run from the basic minor diameter to the standard drill, 10.106 to 10.2
