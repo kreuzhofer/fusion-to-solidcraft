@@ -829,6 +829,37 @@ def case_pocket_start_offset():
     return doc, slot["volume_mm3"], 6
 
 
+def case_two_sketch_ones():
+    """Two components, each with its own Sketch1: a plate, then a ring beside it. The ring's
+    centroid is its hole's centre, so it can only be picked by its area and centroid among the
+    regions SolidCraft finds; those were remembered by name, and the second Sketch1 was matched
+    against the plate's regions, fell back to a point, and extruded the hole."""
+    ring = math.pi * (10.0 ** 2 - 6.0 ** 2)
+    plate = {"name": "Body1", "solid": True, "visible": True,
+             "bbox_mm": [[0.0, 0.0, 0.0], [40.0, 20.0, 5.0]], "volume_mm3": 4000.0}
+    tube = {"name": "Body2", "solid": True, "visible": True,
+            "bbox_mm": [[90.0, 0.0, 0.0], [110.0, 20.0, 8.0]], "volume_mm3": ring * 8.0}
+    sk2 = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+           "constraints": [], "dimensions": [], "profile_count": 2,
+           "curves": [{"type": "circle", "construction": False, "center": [100.0, 10.0],
+                       "radius_mm": r} for r in (10.0, 6.0)]}
+    doc = design("TwoSketchOnes", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0,
+                       "centroid_model": [20.0, 10.0, 0.0]}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk2},
+        {"index": 3, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "8 mm", "value_mm": 8.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [100.0, 10.0], "area_mm2": ring,
+                       "centroid_model": [100.0, 10.0, 0.0]}],
+         "bodies_after": [plate, tube]}])
+    return doc, 4000.0 + ring * 8.0, 4
+
+
 def case_face_joins_neighbour():
     """The end face of one plate is pulled out (an extrude of a body's face, Join) into the plate
     beside it: Fusion joins both plates into one body, the second one is gone. SolidCraft joins an
@@ -869,7 +900,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
          case_moved_occurrence, case_captured_position, case_spline_jaw, case_pocket_start_offset,
-         case_face_joins_neighbour]
+         case_face_joins_neighbour, case_two_sketch_ones]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

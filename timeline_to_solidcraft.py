@@ -373,6 +373,9 @@ def emit_sketch(step, out, ctx):
         dict(sk, transform=sk["transform_local"]) if sk.get("transform_local") else sk)
     ctx.setdefault("curve_bounds", {})[sk.get("name")] = curve_bounds(curves)
     ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
+    # Sketch names repeat across components (every component has its Sketch1): the regions
+    # found for an earlier sketch of the same name are not this one's.
+    ctx.setdefault("target_profiles", {}).pop(sk.get("name"), None)
     ctx.setdefault("frames", {})[sk.get("name")] = (
         spec if isinstance(spec, dict) else PLANE_FRAMES.get(spec))
 

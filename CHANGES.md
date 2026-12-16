@@ -292,3 +292,8 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   extrude of a body's face. Without it SolidCraft joined only the face's own body and the other
   stayed a body of its own ("2 rebuilt bodies have no Fusion partner"). Golden case
   FaceJoinsNeighbour.
+- The regions SolidCraft finds in a sketch were remembered by the sketch's Fusion name, and every
+  component has its own Sketch1: a later sketch of the same name was matched against an earlier
+  one's regions, the match failed and the profile was picked by its centroid, which for a ring or
+  an L is not inside it ("two profile points pick the same profile", or the wrong region). The
+  regions are now found again for each sketch. Golden case TwoSketchOnes.
