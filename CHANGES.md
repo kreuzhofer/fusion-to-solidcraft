@@ -440,3 +440,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   the bare thread takes; the hole without the class stays the fallback. One step rebuilds; the
   other refused one is a modelled tapped thread (Fusion's groove in the wall), still frozen.
   Golden case TappedHoleClass.
+- A tool of a Combine join that touches no other body stays a body of its own in Fusion, under
+  a new name (16 Dec); SolidCraft's join keeps it in the target as a separate lump, and the
+  target came out with the tool's volume in it (+42 %). Such a tool (a body after the step that
+  was not there before, with the tool's volume and box) is left out of the join and takes its
+  new name, where no other body has it. 3 steps in one design rebuild (a fourth is a combine
+  into a new component, still frozen). Golden case CombineKeepsApart.

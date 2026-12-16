@@ -1427,6 +1427,41 @@ def case_tapped_hole_class():
     return doc, vol, 3
 
 
+def case_combine_keeps_apart():
+    """Three 20 x 20 x 10 blocks in a row along x, at 0, 20 and 60 mm, joined by one Combine
+    into the first: the second touches it and joins; the third touches nothing, and Fusion
+    leaves it a body of its own under a new name (Body4)."""
+    def block(name, x0, w=20.0):
+        return {"name": name, "solid": True, "visible": True, "faces": 6,
+                "bbox_mm": [[x0, 0.0, 0.0], [x0 + w, 20.0, 10.0]], "volume_mm3": w * 200.0}
+    a, b, c = block("Body1", 0.0), block("Body2", 20.0), block("Body3", 60.0)
+    ab, c4 = block("Body1", 0.0, 40.0), dict(c, name="Body4")
+    steps = []
+    made = []
+    for i, (blk, x0) in enumerate(((a, 0.0), (b, 20.0), (c, 60.0))):
+        made.append(blk)
+        sk = "Sketch{}".format(i + 1)
+        steps += [
+            {"index": 2 * i, "name": sk, "entity": "Sketch", "suppressed": False,
+             "sketch": sketch_rect(20.0, 20.0, name=sk, x0=x0), "bodies_after": list(made[:-1])},
+            {"index": 2 * i + 1, "name": "Extrude{}".format(i + 1), "entity": "ExtrudeFeature",
+             "suppressed": False, "distance": {"expression": "10 mm", "value_mm": 10.0},
+             "operation": "3",
+             "profiles": [{"sketch": sk, "point": [x0 + 10.0, 10.0], "area_mm2": 400.0}],
+             "bodies_after": list(made)}]
+    steps.append(
+        {"index": 6, "name": "Combine1", "entity": "CombineFeature", "suppressed": False,
+         "operation": "0", "bodies_after": [ab, c4],
+         "x": {"props": {"type": "CombineFeature", "name": "Combine1", "operation": 0,
+                         "isKeepToolBodies": False, "isNewComponent": False},
+               "inputs": {"targetBody": {"_": "body", "body": a},
+                          "toolBodies": {"_": "list", "type": "ObjectCollection", "count": 2,
+                                         "items": [{"_": "body", "body": b},
+                                                   {"_": "body", "body": c}]}}}})
+    doc = design("CombineKeepsApart", [], steps)
+    return doc, 12000.0, 7
+
+
 def case_pattern_left_out():
     """A 100 x 20 x 10 plate with a 4 x 10 slot cut 3 mm into its underside at its middle, and a
     pattern of that cut: symmetric, 5 over 40 mm, so slots at 10, 30, 50, 70 and 90 mm. The
@@ -1529,8 +1564,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
-         case_partial_thread_and_nut,
-         case_holes_on_sketch_points,
+         case_partial_thread_and_nut, case_holes_on_sketch_points, case_combine_keeps_apart,
          case_tapped_hole_class]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).

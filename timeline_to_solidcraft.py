@@ -2829,6 +2829,23 @@ def emit_combine(step, out, ctx):
         raise Skip("combine operation {} unknown".format(step.get("operation")))
     if len(sc_bodies(target[0], ctx)) > 1:
         raise Skip("combine target {} is several separate lumps in the rebuild".format(target[0]))
+    kept = _tools_kept_apart(step, ctx) if op == "join" and not (
+        x.get("props") or {}).get("isNewComponent") else []
+    apart = [t for t, _ in kept]
+    if apart:
+        # Crosslink 16 Dec (c-diff): a tool that does not touch the target stays a body of its
+        # own in Fusion (under a new name); SolidCraft's join keeps it in the target as a
+        # separate lump, so the target came out with the tool's volume in it (+42 %). The tool
+        # takes Fusion's new name, where no other body has it (and the step is checked).
+        tools = [n for n in tools if n not in apart]
+        taken = {b.get("name") for b in ctx.get("built") or []}
+        for t, new in kept:
+            sc = sc_bodies(t, ctx)
+            if len(sc) == 1 and new not in taken:
+                out.append({"command": "body.rename", "params": {"body": sc[0], "name": new}})
+                taken.add(new)
+        if not tools:
+            return {"target": target[0], "tools": [], "operation": op, "tools_kept_apart": apart}
     params = {"target": sc_body(target[0], ctx),
               "tools": [b for n in tools for b in sc_bodies(n, ctx)], "operation": op}
     if step.get("keep_tools"):
@@ -2836,7 +2853,36 @@ def emit_combine(step, out, ctx):
     if (x.get("props") or {}).get("isNewComponent"):
         raise Skip("combine into a new component")
     out.append({"command": "solid.combine", "params": params})
-    return {"target": target[0], "tools": tools, "operation": op}
+    detail = {"target": target[0], "tools": tools, "operation": op}
+    if apart:
+        detail["tools_kept_apart"] = apart
+    return detail
+
+
+def _tools_kept_apart(step, ctx):
+    """The tools of a join that Fusion left a body of their own: after the step there is a body
+    of a name that was not there before, with the tool's volume and box.
+    -> [(tool name, its name after the step)]"""
+    after = step.get("bodies_after")
+    if not isinstance(after, list):
+        return []
+    before = {b.get("name") for b in ctx.get("fusion_bodies") or []}
+    new = [b for b in after if b.get("name") not in before and b.get("volume_mm3")
+           and b.get("bbox_mm")]
+    items = (((_x(step).get("inputs") or {}).get("toolBodies") or {}).get("items")) or []
+    out = []
+    for it in items:
+        tb = (it or {}).get("body") or {}
+        v, bb = tb.get("volume_mm3"), tb.get("bbox_mm")
+        if not v or not bb or not tb.get("name"):
+            continue
+        for b in new:
+            if abs(b["volume_mm3"] - v) <= 1e-6 * abs(v) + 1e-6 and all(
+                    abs(b["bbox_mm"][i][k] - bb[i][k]) <= 1e-4 for i in range(2) for k in range(3)):
+                out.append((tb["name"], b["name"]))
+                new.remove(b)
+                break
+    return out
 
 
 def emit_hole(step, out, ctx):
