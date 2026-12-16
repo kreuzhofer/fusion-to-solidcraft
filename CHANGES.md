@@ -247,3 +247,25 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   took the wrong ones and came out 5 % short, and every later step was frozen. The kind of
   relation that changes the regions is left out (`relations_regions` in the report), else all of
   them. A step that picks profiles by number may also be retried without earlier relations.
+
+- A feature made inside a component whose occurrence stands elsewhere in the design is built where
+  Fusion's bodies are. Fusion records such a feature in the component's own coordinates (its
+  sketch's plane, the faces and body it made, a hole's position and direction, a pattern's
+  directions, a move's matrix), while the bodies after the step are where they stand in the
+  design; the rebuild put the feature at the component's origin ("built, but not what Fusion
+  had", "position is not on a face of a body"). Where the occurrence stood is worked out per step:
+  the placement that carries the bodies a step made onto Fusion's (centre of mass, a point on the
+  body, the box; turns from the occurrence's transform and along the world axes), carried to the
+  steps between two moves of the occurrence (a Snapshot, a joint, or Fusion's bodies of the
+  component moving at a step of another component), else the occurrence's recorded transform
+  for the steps after its last move. The step as recorded stays as the fallback. A box turned off
+  the world axes is built where it was recorded and moved into place. Golden case
+  MovedOccurrence. A handler's fallback can now be a list of ways tried in turn.
+
+- A Snapshot step (a position captured after occurrences were dragged) is translated: each
+  component whose bodies moved is moved by the one rigid motion that carries every body of it
+  from where it stood before the step to where it stands after (centre of mass, a point on the
+  body, its box). The turns tried are those along the world axes and those between placements of
+  the component seen elsewhere in the timeline; where several fit (a body that looks the same
+  turned), no turn is preferred. A Snapshot that moves no body is carried. Before, every
+  Snapshot was taken from Fusion as a frozen state. Golden case CapturedPosition.
