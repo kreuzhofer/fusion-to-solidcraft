@@ -2777,6 +2777,86 @@ def emit_circ_pattern(step, out, ctx):
     return {"pattern": sorted(k for k in params if k in ("features", "bodies"))[0]}
 
 
+def _in_sketch_plane(c, name, ctx):
+    """Does a profile centroid as Fusion gives it lie in its sketch's plane, read either as
+    sketch or as model coordinates (see profile_point)? A sketch can hold curves off its plane
+    (projected from elsewhere), which the rebuild draws flat in the plane."""
+    if not c or len(c) < 3:
+        return False
+    if abs(c[2]) < 1e-6:
+        return True
+    frame = (ctx.get("fusion_frames") or {}).get(name)
+    if not frame:
+        return False
+    o, x, y = frame["origin"], frame["x_dir"], frame["y_dir"]
+    n = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
+    return abs(sum((c[i] - o[i]) * n[i] for i in range(3))) < 1e-4
+
+
+def _loft_section(sec, ctx):
+    """One Fusion loft section -> a section of solid.loft: regions of one sketch, found by area
+    and centroid among the regions the engine finds there, or a planar face of a body."""
+    e = sec.get("entity") or {}
+    kind = e.get("_")
+    if kind == "face":
+        f = e.get("face") or {}
+        if (f.get("surface") or {}).get("type") != "Plane" or not f.get("point"):
+            raise Skip("loft section is a face that is not planar")
+        out = {"face": f["point"]}
+        got = (ctx.get("names") or {}).get(f.get("body"))
+        if got:
+            out["body"] = got
+        return out
+    if kind == "profile":
+        profs = [e]
+    elif kind == "list":
+        profs = e.get("items") or []
+        if e.get("count", 0) > len(profs):
+            raise Skip("loft section of {} entities is larger than what was recorded".format(e["count"]))
+        if not profs or any((p or {}).get("_") != "profile" for p in profs):
+            raise Skip("loft section holds something other than sketch profiles")
+    else:
+        raise Skip("loft section of {} is not translated yet".format(kind or e.get("type")))
+    names = {p.get("sketch") for p in profs}
+    if len(names) != 1 or None in names:
+        raise Skip("loft section takes profiles of several sketches")
+    name = names.pop()
+    if name not in ctx["sketches"]:
+        raise Skip("needs sketch {}, which was not translated".format(name))
+    if not all(_in_sketch_plane(p.get("centroid_raw"), name, ctx) for p in profs):
+        raise Skip("loft section lies off its sketch's plane")
+    idx = match_profiles([{"sketch": name, "area_mm2": p.get("area_mm2"),
+                           "centroid_model": p.get("centroid_raw")} for p in profs], ctx)
+    if not idx:
+        raise Skip("a loft section is not one of the regions of sketch {}".format(name))
+    return {"sketch": (ctx.get("sc_sketch") or {}).get(name), "profiles": idx}
+
+
+def emit_loft(step, out, ctx):
+    """A loft through two or more sections without rails, free at both ends: solid.loft through
+    the same regions. Fusion's tangency and direction end conditions keep their angle and weight
+    out of the timeline, so such a loft stays frozen."""
+    x = _x(step)
+    pr = x.get("props") or {}
+    secs = ((x.get("inputs") or {}).get("loftSections") or pr.get("loftSections") or {})
+    items = secs.get("items") or []
+    if len(items) < 2 or secs.get("count", 0) > len(items):
+        raise Skip("loft sections were not recorded")
+    if pr.get("isSolid") is False:
+        raise Skip("surface loft")
+    if pr.get("isClosed"):
+        raise Skip("closed loft")
+    if ((pr.get("centerLineOrRails") or {}).get("count") or 0) > 0:
+        raise Skip("loft with rails or a centerline")
+    for it in items:
+        ec = (it.get("endCondition") or {}).get("type")
+        if ec not in (None, "LoftFreeEndCondition"):
+            raise Skip("loft end condition {} (its angle and weight were not recorded)".format(ec))
+    sections = [_loft_section(it, ctx) for it in sorted(items, key=lambda i: i.get("index", 0))]
+    out.append({"command": "solid.loft", "params": {"sections": sections, "operation": op_of(step)}})
+    return {"sections": len(sections)}
+
+
 def _import_name(step, k=0):
     """A name of its own for the component an import makes. Left alone it is named after the
     file's product, which is the design or one of its components: several imports then share a
@@ -3886,6 +3966,7 @@ HANDLERS = {
     "CopyPasteBody": emit_copy_body,
     "RectangularPatternFeature": emit_rect_pattern,
     "CircularPatternFeature": emit_circ_pattern,
+    "LoftFeature": emit_loft,
     "SphereFeature": emit_sphere,
     "TorusFeature": emit_torus,
     "Feature": emit_untyped,

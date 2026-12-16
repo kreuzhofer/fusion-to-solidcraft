@@ -730,6 +730,39 @@ def case_captured_position():
 
 
 
+def case_two_rectangle_loft():
+    """A loft from a 40 x 30 rectangle on XY to a 20 x 10 one 25 mm above it, on a plane given by
+    its frame. Two sections loft ruled, so the solid is a prismoid: h/6 (A1 + 4 Am + A2)."""
+    h = 25.0
+    top = sketch_rect(20.0, 10.0, name="Sketch2", x0=10.0, y0=10.0)
+    top["plane"] = {"name": "Plane1", "kind": "ConstructionPlane"}
+    top["transform"] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, h / 10.0,
+                        0.0, 0.0, 0.0, 1.0]
+
+    def section(i, sketch, area, c):
+        return {"_": "object", "type": "LoftSection", "index": i,
+                "endCondition": {"_": "object", "type": "LoftFreeEndCondition"},
+                "entity": {"_": "profile", "sketch": sketch, "area_mm2": area, "centroid_raw": c}}
+    vol = h / 6.0 * (1200.0 + 4.0 * 30.0 * 20.0 + 200.0)
+    after = [{"name": "Body1", "solid": True, "volume_mm3": vol,
+              "bbox_mm": [[0.0, 0.0, 0.0], [40.0, 30.0, h]]}]
+    doc = design("TwoRectangleLoft", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 30.0), "bodies_after": []},
+        {"index": 1, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": top, "bodies_after": []},
+        {"index": 2, "name": "Loft1", "entity": "LoftFeature", "suppressed": False,
+         "operation": 3, "bodies_after": after,
+         "x": {"props": {"type": "LoftFeature", "name": "Loft1", "isSolid": True,
+                         "isClosed": False,
+                         "centerLineOrRails": {"_": "list", "count": 0, "items": []}},
+               "body_count": 1,
+               "inputs": {"loftSections": {"_": "list", "type": "LoftSections", "count": 2, "items": [
+                   section(0, "Sketch1", 1200.0, [20.0, 15.0, 0.0]),
+                   section(1, "Sketch2", 200.0, [20.0, 15.0, 0.0])]}}}}])
+    return doc, vol, 3
+
+
 def case_sketch_leftovers():
     """An empty sketch (its origin point and nothing else) and a sketch that holds, beside its
     rectangle, a line whose two ends lie together, as Fusion keeps them. The empty sketch is
@@ -759,7 +792,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
          case_moved_occurrence, case_captured_position,
-         case_sketch_leftovers]
+         case_sketch_leftovers, case_two_rectangle_loft]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

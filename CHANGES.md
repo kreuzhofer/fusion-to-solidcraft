@@ -276,3 +276,12 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   drawn as the empty sketch it is, or carried where its plane was not recorded, unless the step
   before it is a MeshPlanarSection or a later step names it: a mesh section sketch reads empty
   to the extractor while a later loft takes a 9350 mm2 region of it. Golden case SketchLeftovers.
+
+- Lofts are translated (16 Dec): a loft through two or more sections without rails, free at both
+  ends, becomes `solid.loft` through the same regions. A section that is a sketch profile (or
+  several of one sketch) is found by area and centroid among the regions SolidCraft finds in the
+  sketch; a planar face of a body is given by a point on it. Surface lofts, rails, closed lofts
+  and tangency or direction end conditions (their angle and weight are not in the timeline) stay
+  frozen, as does a section whose profile lies off its sketch's plane (a sketch with curves at
+  several heights, which the rebuild draws flat). On the test designs 6 of 9 lofts rebuild.
+  Golden case TwoRectangleLoft.
