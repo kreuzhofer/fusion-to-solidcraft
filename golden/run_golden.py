@@ -783,6 +783,38 @@ def case_sketch_leftovers():
     return doc, W * H * T, 3
 
 
+def case_closed_shell():
+    """A 30 x 20 x 10 block hollowed closed (no face opened) with 2 mm walls. Fusion records the
+    faces the shell made, all of them walls of the sealed void inside, and names the body it
+    hollowed as its input."""
+    W, H, T, TH = 30.0, 20.0, 10.0, 2.0
+    vol = W * H * T - (W - 2 * TH) * (H - 2 * TH) * (T - 2 * TH)
+    box = [[0.0, 0.0, 0.0], [W, H, T]]
+
+    def body(v, faces):
+        return {"name": "Body1", "solid": True, "visible": True, "volume_mm3": v,
+                "faces": faces, "bbox_mm": box}
+    inner = [[TH, H / 2, T / 2], [W - TH, H / 2, T / 2], [W / 2, TH, T / 2],
+             [W / 2, H - TH, T / 2], [W / 2, H / 2, TH], [W / 2, H / 2, T - TH]]
+    doc = design("ClosedShell", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}],
+         "bodies_after": [body(W * H * T, 6)]},
+        {"index": 2, "name": "Shell1", "entity": "ShellFeature", "suppressed": False,
+         "thickness": {"expression": "2 mm", "value_mm": TH},
+         "face_count": 6, "face_points": inner, "face_pick_source": "faces",
+         "bodies_after": [body(vol, 12)],
+         "x": {"props": {"type": "ShellFeature", "name": "Shell1", "isTangentChain": True},
+               "body_count": 1, "bodies": [body(vol, 12)], "face_count": 6,
+               "faces": [{"surface": {"type": "Plane"}, "point": q, "body": "Body1"} for q in inner],
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [{"_": "body", "body": body(W * H * T, 6)}]}}}}])
+    return doc, vol, 3
+
+
 def iso_thread_volume(L, P=1.75, d=11.8335, d2=10.754, r0=6.0):
     """A 2 r0 shaft L long with a modelled external ISO metric thread over its whole length: the
     shaft is first turned to the class's middle major diameter d, then the groove of the basic
@@ -857,7 +889,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
          case_moved_occurrence, case_captured_position,
-         case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread]
+         case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread, case_closed_shell]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

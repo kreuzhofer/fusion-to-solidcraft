@@ -1020,13 +1020,45 @@ def _opened_faces(step, ctx):
     return pts or None
 
 
+def _shell_inputs(step, ctx):
+    """The shell's own selection as Fusion recorded it before the step: the faces it opened
+    (a point on each), or the body it hollowed closed. -> params or None."""
+    x = step.get("x") or {}
+    ie = (x.get("inputs") or {}).get("inputEntities")
+    if not isinstance(ie, dict):
+        return None
+    items = ie.get("items") or []
+    if not items or ie.get("count", 0) > len(items):
+        return None
+    kinds = {(it or {}).get("_") for it in items}
+    if kinds == {"face"} and all((it.get("face") or {}).get("point") for it in items):
+        return {"faces": [it["face"]["point"] for it in items]}
+    if kinds == {"body"} and len(items) == 1:
+        got = (ctx.get("names") or {}).get((items[0].get("body") or {}).get("name"))
+        if got:
+            return {"faces": [], "body": got}
+    return None
+
+
 def emit_shell(step, out, ctx):
     pts = _opened_faces(step, ctx) or step.get("face_points") or []
     t = expr(step.get("thickness"))
     if not t:
         raise Skip("no thickness expression")
-    out.append({"command": "solid.shell", "params": {"faces": pts, "thickness": t,
-                                                     "direction": "inside"}})
+    old = {"command": "solid.shell", "params": {"faces": pts, "thickness": t,
+                                                "direction": "inside"}}
+    # The faces Fusion's shell names itself (or the body of a closed shell), with its tangent
+    # chain setting, go first; the faces worked out from the cavity stay as the fallback.
+    picked = _shell_inputs(step, ctx)
+    if picked is not None:
+        params = dict(picked, thickness=t, direction="inside")
+        if ((step.get("x") or {}).get("props") or {}).get("isTangentChain") and params["faces"]:
+            params["tangent_chain"] = True
+        if params != old["params"]:
+            out.append({"command": "solid.shell", "params": params})
+            return {"faces": len(params["faces"]), "faces_from": "shell inputs",
+                    "fallback": [old]}
+    out.append(old)
     return {"faces": len(pts)}
 
 

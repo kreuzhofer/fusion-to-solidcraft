@@ -294,3 +294,8 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   (`strict_ways`). Without that one design passed every step and ended 0.11 % off Fusion's volume.
   Threads on small bodies therefore stay frozen. Golden case ModelledThread (an M12x1.75 6g shaft
   against the ISO profile worked out by hand).
+
+- A shell takes the faces Fusion's shell names as its input (read before the step) with its
+  tangent chain setting, or for a closed shell the body it hollowed; the faces worked out from
+  the cavity stay as the fallback. A closed shell used to pick the walls of its own void ("no
+  face at"), and an opening on a slanted face was missed. Golden case ClosedShell.
