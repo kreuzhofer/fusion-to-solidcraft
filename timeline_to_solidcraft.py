@@ -928,12 +928,31 @@ def emit_fillet(step, out, ctx):
     return {"edge_sets": made, "edges": sum(len(p) for p, _ in sets)}
 
 
+def _chamfer_shapes(step):
+    """Per edge set: (second distance, angle, flipped) of a Fusion chamfer that is not an equal
+    distance one, or None. In the order of `_sets_of`."""
+    raw = [s for s in step.get("edge_sets") or [] if s.get("edge_points")]
+    if not raw:
+        return []
+    props = [it for it in ((((step.get("x") or {}).get("props") or {}).get("edgeSets") or {})
+                           .get("items") or [])]
+    out = []
+    for k, s in enumerate(raw):
+        d2, ang = expr(s.get("distance2")), expr(s.get("angle"))
+        flipped = bool(props[k].get("isFlipped")) if k < len(props) and len(props) == len(raw) \
+            else False
+        out.append((d2, ang, flipped) if (d2 or ang) else None)
+    return out
+
+
 def emit_chamfer(step, out, ctx):
     sets = _sets_of(step, ("distance", "radius"))
     if not sets:
         raise Skip("no edge geometry captured ({} edges referenced)".format(
             step.get("edge_count", "?")))
+    shapes = _chamfer_shapes(step)
     made = 0
+    mark = len(out)
     for pts, size in sets:
         size = size or expr(step.get("distance")) or expr(step.get("radius"))
         if not size:
@@ -945,7 +964,34 @@ def emit_chamfer(step, out, ctx):
         made += 1
     if not made:
         raise Skip("no chamfer distance on any edge set")
-    return {"edge_sets": made, "edges": sum(len(p) for p, _ in sets)}
+    detail = {"edge_sets": made, "edges": sum(len(p) for p, _ in sets)}
+    if any(shapes) and len(shapes) == len(sets) == made:
+        # A chamfer of two distances, or of a distance and an angle (16 Dec): written before as
+        # an equal-distance one, which cut a different bevel (+16 % on a disc chamfered at 70°).
+        # Which face Fusion measures from does not map onto SolidCraft's choice (the face facing
+        # up most, `flip` the other): both are tried, first the one that matched where Fusion's
+        # `isFlipped` was false in the library (SolidCraft's `flip`), and the equal-distance
+        # chamfer as before comes last.
+        plain = list(out[mark:])
+        ways = []
+        for flip_first in (True, False):
+            way = []
+            for c, shp in zip(plain, shapes):
+                p = dict(c["params"])
+                if shp:
+                    d2, ang, flipped = shp
+                    if d2:
+                        p["distance2"] = d2
+                    else:
+                        p["angle"] = ang
+                    if flipped != flip_first:
+                        p["flip"] = True
+                way.append({"command": "solid.chamfer", "params": p})
+            ways.append(way)
+        out[mark:] = ways[0]
+        detail["fallbacks"] = [ways[1], plain]
+        detail["chamfer_shape"] = "angle" if any(s and s[1] for s in shapes) else "two distances"
+    return detail
 
 
 def _opened_faces(step, ctx):

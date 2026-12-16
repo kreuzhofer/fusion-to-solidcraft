@@ -269,3 +269,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   the component seen elsewhere in the timeline; where several fit (a body that looks the same
   turned), no turn is preferred. A Snapshot that moves no body is carried. Before, every
   Snapshot was taken from Fusion as a frozen state. Golden case CapturedPosition.
+
+- A chamfer of a distance and an angle, or of two distances, is written as one (`angle`,
+  `distance2`); before, every chamfer was written with equal distances, which cut another bevel
+  (+16 % and +33 % on two designs). Which of the two faces Fusion measures from does not map onto
+  SolidCraft's choice (the face facing up most): both are tried, then the equal-distance chamfer as
+  before. Golden case ChamferAtAngle.

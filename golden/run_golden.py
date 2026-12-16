@@ -729,6 +729,33 @@ def case_captured_position():
     return doc, 10800.0 - hole, 5
 
 
+def case_chamfer_at_angle():
+    """A block's bottom front edge chamfered 3 mm along the bottom face at 60 degrees from it (a
+    distance and angle chamfer). Written as an equal-distance chamfer it cut a smaller bevel."""
+    W, D, H, d, a = 40.0, 30.0, 20.0, 3.0, 60.0
+    cut = 0.5 * d * d * math.tan(math.radians(a)) * W
+    block = solid("Body1", (0, 0, 0), (W, D, H), W * D * H)
+    doc = design("ChamferAtAngle", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, D)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "20 mm", "value_mm": H}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, D / 2], "area_mm2": W * D}],
+         "bodies_after": [block]},
+        {"index": 2, "name": "Chamfer1", "entity": "ChamferFeature", "suppressed": False,
+         "edge_sets": [{"edge_points": [[W / 2, 0.0, 0.0]],
+                        "kind": "DistanceAndAngleChamferEdgeSet",
+                        "distance": {"expression": "3 mm", "value_mm": d},
+                        "angle": {"expression": "60 deg", "value_mm": 10.47}}],
+         "edge_count": 1, "edge_points": [[W / 2, 0.0, 0.0]],
+         "bodies_after": [dict(block, faces=7, volume_mm3=W * D * H - cut)],
+         "x": {"props": {"type": "ChamferFeature", "name": "Chamfer1", "chamferType": 2,
+                         "edgeSets": {"_": "list", "type": "ChamferEdgeSets", "count": 1,
+                                      "items": [{"_": "object",
+                                                 "type": "DistanceAndAngleChamferEdgeSet",
+                                                 "isFlipped": False}]}}}}])
+    return doc, W * D * H - cut, 3
+
 
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
@@ -738,7 +765,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_step_takes_body_away,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
-         case_moved_occurrence, case_captured_position]
+         case_moved_occurrence, case_captured_position,
+         case_chamfer_at_angle]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
