@@ -822,6 +822,143 @@ def case_tube_corner_rounds():
     return doc, vol, 3
 
 
+def case_fillet_two_bodies():
+    """Two blocks side by side, touching, and one fillet that rounds an upright edge of each: the
+    left block's edge where the blocks meet (the right block has an edge there too) and the right
+    block's far edge. Fusion names no body for the fillet; the round faces say which is which."""
+    H, r = 10.0, 2.0
+    left = solid("Body1", (0, 0, 0), (20, 10, H), 2000.0)
+    right = solid("Body2", (20, 0, 0), (40, 10, H), 2000.0)
+    cut = r * r * (1 - math.pi / 4) * H
+    s = math.sqrt(0.5)
+
+    def round_face(x, body):
+        return {"surface": {"type": "Cylinder", "origin": [x - r, r, H / 2], "axis": [0.0, 0.0, 1.0],
+                            "radius_mm": r},
+                "point": [x - r + r * s, r - r * s, H / 2], "area_mm2": math.pi * r * H / 2,
+                "body": body, "bbox_mm": [[x - r, 0.0, 0.0], [x, r, H]]}
+    rounded = [dict(left, faces=7, volume_mm3=2000.0 - cut), dict(right, faces=7, volume_mm3=2000.0 - cut)]
+    sets = [{"edge_points": [[20.0, 0.0, H / 2]], "kind": "ConstantRadiusFilletEdgeSet",
+             "radius": {"expression": "2 mm", "value_mm": r}},
+            {"edge_points": [[40.0, 0.0, H / 2]], "kind": "ConstantRadiusFilletEdgeSet",
+             "radius": {"expression": "2 mm", "value_mm": r}}]
+    doc = design("FilletTwoBodies", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (20.0, 10.0, H), [left]),
+        box_step(1, "Box2", (20.0, 0.0, 0.0), (40.0, 10.0, H), [left, right], body="Body2"),
+        {"index": 2, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "edge_sets": sets, "edge_count": 2, "edge_points": [[20.0, 0.0, H / 2], [40.0, 0.0, H / 2]],
+         "bodies_after": rounded,
+         "x": {"props": {"type": "FilletFeature", "name": "Fillet1"}, "body_count": 2,
+               "bodies": rounded, "face_count": 2,
+               "faces": [round_face(20.0, "Body1"), round_face(40.0, "Body2")]}}])
+    return doc, 4000.0 - 2 * cut, 3
+
+
+def case_rim_in_two_sets():
+    """A plate with its upright corners rounded 8 mm, then one fillet of two sets that both round
+    the top rim at 2 mm, one picked on the front edge and one on the back edge. The rim is one
+    tangent chain: the first set rounds all of it, and the second set's edge is gone by then."""
+    W, D, H, R, r = 60.0, 40.0, 10.0, 8.0, 2.0
+    base = (W * D - (4 - math.pi) * R * R) * H
+    spandrel = r * r * (1 - math.pi / 4)
+    rim = spandrel * (2 * (W - 2 * R) + 2 * (D - 2 * R)) + \
+        spandrel * 2 * math.pi * (R - r + 2 * r / (3 * (4 - math.pi)))
+    plate = solid("Body1", (0, 0, 0), (W, D, H), W * D * H)
+    corners = dict(plate, faces=10, volume_mm3=base)
+    rounded = dict(plate, faces=18, volume_mm3=base - rim)
+    doc = design("RimInTwoSets", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, D)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": H}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, D / 2], "area_mm2": W * D}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "radius": {"expression": "8 mm", "value_mm": R}, "edge_count": 4,
+         "edge_points": [[0, 0, H / 2], [W, 0, H / 2], [W, D, H / 2], [0, D, H / 2]],
+         "bodies_after": [corners]},
+        {"index": 3, "name": "Fillet2", "entity": "FilletFeature", "suppressed": False,
+         "edge_sets": [{"edge_points": [[W / 2, 0.0, H]], "kind": "ConstantRadiusFilletEdgeSet",
+                        "radius": {"expression": "2 mm", "value_mm": r}},
+                       {"edge_points": [[W / 2, D, H]], "kind": "ConstantRadiusFilletEdgeSet",
+                        "radius": {"expression": "2 mm", "value_mm": r}}],
+         "edge_count": 2, "edge_points": [[W / 2, 0.0, H], [W / 2, D, H]],
+         "bodies_after": [rounded]}])
+    return doc, base - rim, 4
+
+
+def case_chamfer_off_the_rim():
+    """A plate with its upright corners rounded 8 mm, then both rims chamfered 1 mm. The extractor
+    recorded one point for the chamfer's edges, at the middle of a rounded corner's sharp corner,
+    on no edge and equally near the top and the bottom rim. The bevel faces say where the rims
+    were."""
+    W, D, H, R, d = 60.0, 40.0, 10.0, 8.0, 1.0
+    base = (W * D - (4 - math.pi) * R * R) * H
+    tri = d * d / 2
+    rims = 2 * (tri * (2 * (W - 2 * R) + 2 * (D - 2 * R)) + tri * 2 * math.pi * (R - d / 3))
+    plate = solid("Body1", (0, 0, 0), (W, D, H), W * D * H)
+    corners = dict(plate, faces=10, volume_mm3=base)
+    bevels = []
+    s = math.sqrt(0.5)
+    for z, up in ((H - d / 2, 1.0), (d / 2, -1.0)):
+        for p, n in (([W / 2, d / 2, z], [0.0, -s, up * s]), ([W / 2, D - d / 2, z], [0.0, s, up * s]),
+                     ([d / 2, D / 2, z], [-s, 0.0, up * s]), ([W - d / 2, D / 2, z], [s, 0.0, up * s])):
+            bevels.append({"surface": {"type": "Plane", "origin": p, "normal": n}, "point": p,
+                           "body": "Body1"})
+        for cx, cy, ux, uy in ((R, R, -s, -s), (W - R, R, s, -s), (W - R, D - R, s, s),
+                               (R, D - R, -s, s)):
+            rr = R - d / 2
+            bevels.append({"surface": {"type": "Cone", "origin": [cx, cy, z], "axis": [0.0, 0.0, -up],
+                                       "radius_mm": rr, "half_angle_rad": math.pi / 4},
+                           "point": [cx + ux * rr, cy + uy * rr, z], "body": "Body1"})
+    doc = design("ChamferOffTheRim", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, D)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": H}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, D / 2], "area_mm2": W * D}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "radius": {"expression": "8 mm", "value_mm": R}, "edge_count": 4,
+         "edge_points": [[0, 0, H / 2], [W, 0, H / 2], [W, D, H / 2], [0, D, H / 2]],
+         "bodies_after": [corners]},
+        {"index": 3, "name": "Chamfer1", "entity": "ChamferFeature", "suppressed": False,
+         "edge_sets": [{"edge_points": [[0.0, 0.0, H / 2]], "kind": "EqualDistanceChamferEdgeSet",
+                        "distance": {"expression": "1 mm", "value_mm": d}}],
+         "edge_count": 2, "edge_points": [[0.0, 0.0, H / 2]],
+         "bodies_after": [dict(plate, faces=26, volume_mm3=base - rims)],
+         "x": {"props": {"type": "ChamferFeature", "name": "Chamfer1"}, "face_count": len(bevels),
+               "faces": bevels}}])
+    return doc, base - rims, 4
+
+
+def case_two_edges_one_pick():
+    """A block with its two front upright edges rounded 5 mm in one set. The extractor recorded the
+    same point for both edges (on the first), so the second edge was not picked at all; the round
+    faces say which edges were rounded."""
+    W, D, H, r = 40.0, 20.0, 10.0, 5.0
+    cut = r * r * (1 - math.pi / 4) * H
+    block = solid("Body1", (0, 0, 0), (W, D, H), W * D * H)
+    s = math.sqrt(0.5)
+
+    def round_face(x, sx):
+        return {"surface": {"type": "Cylinder", "origin": [x + sx * r, r, H / 2],
+                            "axis": [0.0, 0.0, 1.0], "radius_mm": r},
+                "point": [x + sx * (r - r * s), r - r * s, H / 2], "body": "Body1",
+                "bbox_mm": [[min(x, x + sx * r), 0.0, 0.0], [max(x, x + sx * r), r, H]]}
+    picks = [[0.0, 0.0, H / 2], [0.0, 0.0, H / 2]]
+    doc = design("TwoEdgesOnePick", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (W, D, H), [block]),
+        {"index": 1, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "edge_sets": [{"edge_points": picks, "kind": "ConstantRadiusFilletEdgeSet",
+                        "radius": {"expression": "5 mm", "value_mm": r}}],
+         "edge_count": 2, "edge_points": picks,
+         "bodies_after": [dict(block, faces=8, volume_mm3=W * D * H - 2 * cut)],
+         "x": {"props": {"type": "FilletFeature", "name": "Fillet1"}, "face_count": 2,
+               "faces": [round_face(0.0, 1.0), round_face(W, -1.0)]}}])
+    return doc, W * D * H - 2 * cut, 2
+
+
 def case_pasted_occurrence():
     """An L-shaped bracket made in a component, then the component placed twice more (copied and
     pasted): once turned 30 degrees about Z and moved to (100, 50, 0) mm, where its recorded
@@ -1624,6 +1761,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_moved_occurrence, case_captured_position, case_pasted_occurrence,
          case_pasted_two_bodies,
          case_chamfer_at_angle, case_fillet_of_a_face, case_tube_corner_rounds,
+         case_fillet_two_bodies, case_rim_in_two_sets, case_chamfer_off_the_rim,
+         case_two_edges_one_pick,
          case_spline_jaw, case_pocket_start_offset, case_face_joins_neighbour,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
