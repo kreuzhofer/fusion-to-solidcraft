@@ -28,7 +28,7 @@ SKETCH_GEOMETRY = True   # curve-by-curve sketch contents (the bulk of the outpu
 
 # Bumped whenever the captured shape changes, so re-running upgrades older files in place
 # instead of skipping them -- a resumable run should not also mean a stale one.
-SCHEMA = 28   # 28 = 27 plus what the rebuild of 16 Dec found missing: each step's health (healthState, its message), why an input did not read (input_errors), Delete Face's deleted faces, loft end conditions with angle and weight, mirror and pattern elements (transform, suppressed), what a fillet or chamfer edge set was given (faces, features), sketch curves off their sketch's plane (z, normal), split tools that are sketch curves, sketch texts used as profiles found by place (see still_current for which designs are read again) # 27 = 26 with before-step inputs resumed on the next visit (inputs_pending) # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
+SCHEMA = 28   # 28 = 27 plus what the rebuild of 16 Dec found missing: each step's health (healthState, its message), why an input did not read (input_errors), Delete Face's deleted faces, loft end conditions with angle and weight, mirror and pattern elements (transform, suppressed), what a fillet or chamfer edge set was given (faces, features), sketch curves off their sketch's plane (z, normal), split tools that are sketch curves or bodies, sketch texts used as profiles found by place (see still_current for which designs are read again) # 27 = 26 with before-step inputs resumed on the next visit (inputs_pending) # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
 
 # Crosslink 2026-11-15 (schema 22): steps whose result the rebuild could not reproduce. The
 # translator writes this list after a run ({"<path under OUT_DIR without suffix>": [step, ...]});
@@ -1161,6 +1161,16 @@ def feature_inputs(ent):
             out[name] = describe_any(v, 1)
         except Exception as e:
             out[name] = {"_": "unreadable", "why": str(e)[:80]}
+    if (out.get("splittingTool") or {}).get("_") == "body":
+        # Schema 28: a solid body as the splitting tool cuts along its faces; SolidCraft takes
+        # such a tool as its faces (tool_sheet "faces"), so each one is written with a point.
+        try:
+            fs = ent.splittingTool.faces
+            out["splitting_tool_faces"] = [face_ref(fs.item(k)) for k in range(min(fs.count, X_CAP))]
+            if fs.count > X_CAP:
+                out["splitting_tool_face_count"] = fs.count
+        except Exception as e:
+            out["splitting_tool_faces_error"] = str(e)[:120]
     if "loftSections" in out:
         try:
             ends = loft_ends(ent)
@@ -1440,11 +1450,12 @@ def concerns_28(seen):
     Only designs whose timeline can be rolled back (the new data is read with the marker before
     a step); a design that is never rolled back gains nothing but the steps' health, and
     neither is one of more than CONCERNS_28_MAX_STEPS steps. On the reference library of 16 Dec
-    this asks for 16 of 215 designs.
+    this asks for 17 of 215 designs.
       - a fillet or chamfer without any edge read (lost edges: its health says so)
       - a Delete Face (its deleted faces)
       - a mirror without its plane, a pattern without its inputs (elements, why it did not read)
-      - a split without its tool, or with a sketch curve as its tool (the curve in the model)
+      - a split without its tool, or with a sketch curve (the curve in the model) or a solid
+        body (its faces) as its tool
       - a loft with an end condition other than free (angle, weight), or with a section off
         its sketch's plane (the curves' height above the plane)
       - an extrude or revolve whose profile lies off its sketch's plane (the same)
@@ -1471,7 +1482,7 @@ def concerns_28(seen):
             return True
         if e == "SplitBodyFeature":
             tool = ins.get("splittingTool")
-            if not tool or (isinstance(tool, dict) and tool.get("_") == "sketch_entity"):
+            if not tool or (isinstance(tool, dict) and tool.get("_") in ("sketch_entity", "body")):
                 return True
         if e == "LoftFeature":
             secs = (ins.get("loftSections") or pr.get("loftSections") or {}).get("items") or []
