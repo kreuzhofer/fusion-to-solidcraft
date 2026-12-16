@@ -1196,6 +1196,9 @@ def emit_extrude(step, out, ctx):
     profs = step.get("profiles") or []
     texts = [p for p in profs if p.get("kind") == "text"]
     rest = [p for p in profs if p.get("kind") != "text"]
+    faces = _unmapped_faces(step)
+    if faces and rest and not texts and str(step.get("operation")) in ("0", "1"):
+        return _emit_extrude_with_faces(step, faces, out, ctx)
     if not texts or (len(texts) == 1 and not rest):
         return _emit_extrude_one(step, out, ctx)
     detail = {}
@@ -1209,6 +1212,41 @@ def emit_extrude(step, out, ctx):
             one["operation"] = "3"
         _emit_extrude_one(one, out, ctx)
     return dict(detail, texts=len(texts))
+
+
+def _unmapped_faces(step):
+    """The faces of bodies among a feature's profiles that the extractor could not read as
+    sketch profiles (`profiles_unmapped`: a BRepFace has no parent sketch), as profile_faces
+    records; None unless every unread profile is such a face with a point on it."""
+    un = step.get("profiles_unmapped") or []
+    if not un or any(not isinstance(u, dict) or u.get("type") != "BRepFace"
+                     or not u.get("point_on_face") or not u.get("body") for u in un):
+        return None
+    return [{"point": u["point_on_face"], "body": u["body"], "area_mm2": u.get("area_mm2")}
+            for u in un]
+
+
+def _emit_extrude_with_faces(step, faces, out, ctx):
+    """An extrude (join or cut) of sketch profiles and faces of bodies together. Fusion takes
+    both in one feature; the extractor reads the faces apart (they have no sketch), and the step
+    stayed frozen as "a profile of this feature could not be read". Built here as the extrude of
+    the profiles, then the extrude of the faces with the same extent and operation. Fusion runs
+    the feature one way for all its profiles; SolidCraft takes a face's own side, so the faces'
+    extrude is tried the other way too. The step check tells which matches."""
+    start = len(out)
+    _emit_extrude_one(dict(step, profiles=None, profiles_unmapped=None, profile_faces=faces,
+                           profile_count=len(faces)), out, ctx)
+    face_cmds = out[start:]
+    at = len(out)
+    _emit_extrude_one(dict(step, profiles_unmapped=None, profile_faces=None), out, ctx)
+    rest = out[at:]
+    other = [dict(c, params=dict(c["params"], direction="negative"))
+             if c.get("command") == "solid.extrude" and "direction" not in c.get("params", {})
+             else c for c in face_cmds]
+    detail = {"faces_with_profiles": len(faces)}
+    if other != face_cmds:
+        detail["fallback"] = other + rest
+    return detail
 
 
 def _emit_extrude_one(step, out, ctx):

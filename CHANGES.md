@@ -443,3 +443,11 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   the plane (`splines_flattened`); it was left out as leaving the plane. One sketch of 233
   splines 0.023 mm above its plane, its profiles at the same height, had one region left of
   Fusion's 45. Golden case SplinesAbovePlane.
+
+- An extrude (join or cut) that takes sketch profiles and faces of bodies in one feature is
+  translated (17 Dec): the extractor reads the faces apart (`profiles_unmapped`, a BRepFace has
+  no sketch), and the step stayed frozen as "a profile of this feature could not be read in
+  Fusion". The data is there (a point on the face, its body): the faces are extruded first,
+  then the profiles, with the same extent and operation; the faces' extrude is tried the other
+  way too, as SolidCraft takes a face's own side. Golden case FaceAndProfile.
+

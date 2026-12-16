@@ -1465,6 +1465,36 @@ def case_sliver_left_out():
     return _extrude_regions("SliverLeftOut", curves, 5, profs, 3.0), (low + half) * 3.0, 2
 
 
+def case_face_and_profile():
+    """A plate, then one extrude (Join, 3 mm) of a sketch region beside it and of the plate's own
+    top face together. The extractor reads the face apart (it has no sketch) and the step stayed
+    frozen; it is built as the extrude of the region, then the extrude of the face."""
+    plate = {"name": "Body1", "solid": True, "visible": True,
+             "bbox_mm": [[0.0, 0.0, 0.0], [20.0, 20.0, 5.0]], "volume_mm3": 2000.0}
+    grown = dict(plate, bbox_mm=[[0.0, 0.0, 0.0], [30.0, 20.0, 8.0]], volume_mm3=3800.0)
+    side = sketch_rect(10.0, 20.0, name="Sketch2", x0=20.0)
+    side["plane"] = None
+    side["transform"] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.5,
+                         0.0, 0.0, 0.0, 1.0]
+    doc = design("FaceAndProfile", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(20.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [10.0, 10.0], "area_mm2": 400.0}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False, "sketch": side},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "3 mm", "value_mm": 3.0}, "operation": "0",
+         "profile_count": 2,
+         "profiles": [{"sketch": "Sketch2", "point": [25.0, 10.0], "area_mm2": 200.0}],
+         "profiles_unmapped": [{"type": "BRepFace", "why": "no parentSketch",
+                                "area_mm2": 400.0, "point_on_face": [10.0, 10.0, 5.0],
+                                "body": "Body1"}],
+         "bodies_after": [grown]}])
+    return doc, 3800.0, 4
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1481,7 +1511,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
          case_noisy_corners, case_side_drawn_twice, case_spline_ring, case_sketch_drawn_on,
-         case_splines_above_plane, case_sliver_left_out]
+         case_splines_above_plane, case_sliver_left_out, case_face_and_profile]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
