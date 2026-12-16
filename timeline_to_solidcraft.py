@@ -135,12 +135,23 @@ class Skip(Exception):
     """This step cannot be rebuilt faithfully; say why rather than emit something wrong."""
 
 
+_DIV_UNIT = re.compile(r"/\s*((?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(mm|cm|m|in|ft|deg|rad)\b")
+
+
+def fusion_units(e):
+    """Fusion reads a number with its unit as one quantity: "0.9 / 2 mm" divides by 2 mm.
+    SolidCraft puts the unit on what comes before it, (0.9 / 2) mm, so an expression Fusion
+    reads as a length came out a volume ("cannot subtract a length and a volume") or, in inches,
+    another number. Such a divisor is put in brackets."""
+    return _DIV_UNIT.sub(r"/ (\1 \2)", e) if isinstance(e, str) and "/" in e else e
+
+
 def expr(v, default=None):
     """Prefer Fusion's expression over its number: the expression is what stays parametric."""
     if isinstance(v, dict):
         e = v.get("expression")
         if e:
-            return e
+            return fusion_units(e)
         mm = v.get("value_mm")
         if mm is not None:
             return "{} mm".format(round(mm, 9))
@@ -1669,7 +1680,7 @@ def _unwrap(v):
     if isinstance(v, dict):
         k = v.get("_")
         if k == "parameter":
-            return v.get("expression")
+            return fusion_units(v.get("expression"))
         if k in ("point", "vertex", "construction_point"):
             return v.get("mm")
         if k == "vector":
@@ -4982,7 +4993,7 @@ def translate(doc, with_constraints=True, cli=None):
                                     "mm" if unit in CM_UNITS else unit).rstrip() \
                 if unit else "({})".format(round(val, 9))
 
-        return re.sub(r"\b[A-Za-z_]\w*\b", sub, expression), used
+        return re.sub(r"\b[A-Za-z_]\w*\b", sub, fusion_units(expression)), used
 
     for p in order_parameters(doc.get("parameters", [])):
         expression, used = resolve(p["expression"])

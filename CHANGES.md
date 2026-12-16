@@ -413,3 +413,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
 
 - Pipes along curves of one sketch, round, over the whole path, are translated as `solid.pipe`
   (diameter, and the wall of a hollow one). Golden case HollowPipe.
+
+- Fusion reads a number with its unit as one quantity: "0.9 / 2 mm" divides by 2 mm. SolidCraft
+  puts the unit on what stands before it, (0.9 / 2) mm, so an expression Fusion reads as a length
+  came out a volume ("spacing1: expression: cannot subtract a length and a volume") or, in
+  inches, another number. A unit divisor is now put in brackets in every expression taken from
+  Fusion (parameters and feature fields). Golden case DivideByLength.

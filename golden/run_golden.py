@@ -1325,6 +1325,25 @@ def case_hollow_pipe():
     return doc, vol, 2
 
 
+def case_divide_by_length():
+    """A 30 x 20 plate whose thickness is "(12 / 2 mm) * 1 mm * 1 mm": Fusion reads "2 mm" as
+    one quantity, 12 / (2 mm), so the thickness is 6 mm (a length, not a volume)."""
+    W, H, T = 30.0, 20.0, 6.0
+    plate = solid("Body1", (0, 0, 0), (W, H, T), W * H * T)
+    doc = design("DivideByLength", [
+        {"name": "thk", "expression": "( 12 / 2 mm ) * 1 mm * 1 mm", "unit": "mm",
+         "value": 0.6, "comment": ""}], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "( 12 / 2 mm ) * 1 mm * 1 mm", "value_mm": T},
+         "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}],
+         "bodies_after": [plate]}])
+    return doc, W * H * T, 2
+
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1339,7 +1358,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_spline_jaw, case_pocket_start_offset, case_face_joins_neighbour,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
-         case_closed_shell, case_pattern_left_out, case_hollow_pipe]
+         case_closed_shell, case_pattern_left_out, case_hollow_pipe,
+         case_divide_by_length]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
