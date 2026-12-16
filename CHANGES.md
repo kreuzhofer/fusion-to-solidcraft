@@ -177,3 +177,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   SolidCraft 0.62 to 0.66 read a 6 MB state file in over 5 minutes with the default reader (0.59:
   88 s); cadmpeg reads it in 6 s, the same bodies. On 30 sampled state files cadmpeg gave the
   same bodies for 28 and open shells for 2, which the check sends back to the default reader.
+
+- A design saved with its timeline marker rolled back was rolled to the wrong place when a
+  suppressed step (or a step inside a mesh base) stood before the marker: those steps left no
+  entry in the list of where each step's commands end, so the marker went one step too far for
+  each of them (a mesh-base design came back with the extrude after its marker). Golden case
+  MarkerAfterSuppressed.

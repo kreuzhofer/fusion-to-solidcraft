@@ -3020,6 +3020,7 @@ def translate(doc, with_constraints=True, cli=None):
         if step.get("suppressed"):
             rec.update(status="skipped", reason="suppressed in Fusion")
             steps.append(rec)
+            cmd_end.append(len(cmds))   # one entry per step: the marker roll counts on it
             continue
 
         st0 = step.get("state_step") or {}
@@ -3030,6 +3031,7 @@ def translate(doc, with_constraints=True, cli=None):
             rec.update(status="frozen", frozen_file=None,
                        left_out="in the mesh base state of step {}".format(st0["covered_by"]))
             steps.append(rec)
+            cmd_end.append(len(cmds))
             continue
 
         handler = None if st0.get("mesh_base") else HANDLERS.get(kind)

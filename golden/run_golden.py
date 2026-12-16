@@ -352,11 +352,36 @@ def case_join_apart_piece():
                "face_count": 3, "faces": [wall] + caps}}])
     return doc, 16000.0 + pin, 5
 
+def case_marker_after_suppressed():
+    """Saved with the timeline marker rolled back past a suppressed step: the rebuild's marker
+    must stand at the same step, so the block added after the marker is not in the result."""
+    def block(vol, top):
+        return [{"name": "Body1", "solid": True, "visible": True, "faces": 6,
+                 "bbox_mm": [[0.0, 0.0, 0.0], [40.0, 20.0, top]], "volume_mm3": vol}]
+    doc = design("MarkerAfterSuppressed", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": block(8000.0, 10.0)},
+        {"index": 2, "name": "Fillet1", "entity": "FilletFeature", "suppressed": True,
+         "radius": {"expression": "2 mm", "value_mm": 2.0}, "edge_count": 1,
+         "edge_points": [[0.0, 0.0, 5.0]], "bodies_after": block(8000.0, 10.0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "0",
+         "profile_count": 1, "profile_faces": [{"point": [20.0, 10.0, 10.0]}],
+         "bodies_after": block(12000.0, 15.0)}])
+    doc["marker_position"], doc["timeline_count"] = 3, 4
+    doc["final_bodies"] = block(8000.0, 10.0)
+    return doc, 8000.0, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
          case_hole_follows_face,
-         case_sketch_after_face_extrude, case_join_apart_piece]
+         case_sketch_after_face_extrude, case_join_apart_piece, case_marker_after_suppressed]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
