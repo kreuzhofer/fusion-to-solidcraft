@@ -247,13 +247,37 @@ def _spline_exact(c, curves, tol=1e-3):
     return prm
 
 
+def _sketch_maybe_unread(step, ctx):
+    """Is a sketch that reads empty perhaps not empty? A mesh section sketch (made by the
+    MeshPlanarSection step before it) holds curves the extractor does not read: one such sketch
+    reads empty and a later loft takes a 9350 mm2 region of it. Any later step that names the
+    sketch says the same."""
+    tl = ctx.get("timeline") or []
+    pos = next((k for k, s in enumerate(tl) if s.get("index") == step.get("index")), None)
+    if pos is None:
+        return True
+    if pos and str(tl[pos - 1].get("name") or "").startswith("MeshPlanarSection"):
+        return True
+    name = (step.get("sketch") or {}).get("name")
+    later = [s for s in tl[pos + 1:] if s.get("entity") != "Sketch"]
+    return any('"sketch": {}'.format(json.dumps(name)) in json.dumps(s) for s in later)
+
+
 def emit_sketch(step, out, ctx):
     sk = step.get("sketch") or {}
     plane = (sk.get("plane") or {}).get("name")
+    # An empty sketch: no curve, no text, no region, no point but its origin. It changes
+    # nothing in the model; it is drawn as the empty sketch it is, or carried where its plane
+    # was not recorded.
+    empty = (not sk.get("curves") and not sk.get("texts") and not sk.get("profile_count")
+             and all(list(p.get("at") or [])[:2] == [0.0, 0.0] for p in sk.get("points") or [])
+             and not _sketch_maybe_unread(step, ctx))
     if plane in ORIGIN_PLANES:
         spec = plane
     else:
         spec = plane_frame(sk)
+        if spec is None and empty:
+            return {"carried": True, "empty_sketch": True}
         if spec is None:
             raise Skip(
                 "sketch is on {} and carries no usable coordinate frame".format(
@@ -277,6 +301,12 @@ def emit_sketch(step, out, ctx):
             ctx["sc_sketch"].pop(sk.get("name"), None)
             ctx["sketches"].add(sk.get("name"))
             return {"curves_made": 0, "texts": len(sk["texts"])}
+        if empty:
+            ctx["sketches"].add(sk.get("name"))
+            ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
+            ctx.setdefault("frames", {})[sk.get("name")] = (
+                spec if isinstance(spec, dict) else PLANE_FRAMES.get(spec))
+            return {"curves_made": 0, "empty_sketch": True}
         raise Skip("sketch has no readable curves")
 
     made = 0
@@ -291,11 +321,18 @@ def emit_sketch(step, out, ctx):
     ids = {}  # Fusion entity token -> SolidCraft curve id
     point_ids = {}  # Fusion point token -> SolidCraft point id ("l1.start", "c1.center")
     at = {}   # SolidCraft point id -> where it was drawn
+    zero_lines = 0
 
     for c in curves:
         kind = c.get("type")
         cons = bool(c.get("construction"))
         try:
+            if kind == "line" and c.get("start") and c.get("end") and math.hypot(
+                    c["end"][0] - c["start"][0], c["end"][1] - c["start"][1]) < ZERO_LINE_MM:
+                # A line whose ends lie together (Fusion keeps such leftovers; the engine refuses
+                # them, and then the whole sketch with them). It bounds no region: leave it out.
+                zero_lines += 1
+                continue
             if kind == "line" and c.get("start") and c.get("end"):
                 out.append({"command": "sketch.line",
                             "params": {"points": [c["start"], c["end"]], "construction": cons}})
@@ -372,6 +409,8 @@ def emit_sketch(step, out, ctx):
     ctx.setdefault("fusion_frames", {})[sk.get("name")] = plane_frame(
         dict(sk, transform=sk["transform_local"]) if sk.get("transform_local") else sk)
     ctx.setdefault("curve_bounds", {})[sk.get("name")] = curve_bounds(curves)
+    # Fusion curve token -> the engine's curve id, for a feature that names curves (a pipe's path)
+    ctx.setdefault("curve_ids", {})[sk.get("name")] = dict(ids)
     ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
     # Sketch names repeat across components (every component has its Sketch1): the regions
     # found for an earlier sketch of the same name are not this one's.
@@ -415,12 +454,18 @@ def emit_sketch(step, out, ctx):
         extra = made_rel
     if exact_splines:
         extra = dict(extra, splines_exact=exact_splines)
+    if zero_lines:
+        extra = dict(extra, zero_length_lines_left_out=zero_lines)
     return dict({"curves_made": made}, **extra) if not unsupported else \
         dict({"curves_made": made, "curves_skipped": unsupported}, **extra)
 
     return {"curves_made": made, "curves_skipped": unsupported} if unsupported else {"curves_made": made}
 
 
+
+# A sketch line shorter than this is refused by the engine as zero-length (6e-7 mm is, 1e-6 mm
+# is not); its ends are one point to the engine anyway.
+ZERO_LINE_MM = 1e-6
 
 # Fusion constraint name -> SolidCraft command, for the ones that take two operands the same way.
 CONSTRAINT_CMDS = {
@@ -1304,13 +1349,45 @@ def _opened_faces(step, ctx):
     return pts or None
 
 
+def _shell_inputs(step, ctx):
+    """The shell's own selection as Fusion recorded it before the step: the faces it opened
+    (a point on each), or the body it hollowed closed. -> params or None."""
+    x = step.get("x") or {}
+    ie = (x.get("inputs") or {}).get("inputEntities")
+    if not isinstance(ie, dict):
+        return None
+    items = ie.get("items") or []
+    if not items or ie.get("count", 0) > len(items):
+        return None
+    kinds = {(it or {}).get("_") for it in items}
+    if kinds == {"face"} and all((it.get("face") or {}).get("point") for it in items):
+        return {"faces": [it["face"]["point"] for it in items]}
+    if kinds == {"body"} and len(items) == 1:
+        got = (ctx.get("names") or {}).get((items[0].get("body") or {}).get("name"))
+        if got:
+            return {"faces": [], "body": got}
+    return None
+
+
 def emit_shell(step, out, ctx):
     pts = _opened_faces(step, ctx) or step.get("face_points") or []
     t = expr(step.get("thickness"))
     if not t:
         raise Skip("no thickness expression")
-    out.append({"command": "solid.shell", "params": {"faces": pts, "thickness": t,
-                                                     "direction": "inside"}})
+    old = {"command": "solid.shell", "params": {"faces": pts, "thickness": t,
+                                                "direction": "inside"}}
+    # The faces Fusion's shell names itself (or the body of a closed shell), with its tangent
+    # chain setting, go first; the faces worked out from the cavity stay as the fallback.
+    picked = _shell_inputs(step, ctx)
+    if picked is not None:
+        params = dict(picked, thickness=t, direction="inside")
+        if ((step.get("x") or {}).get("props") or {}).get("isTangentChain") and params["faces"]:
+            params["tangent_chain"] = True
+        if params != old["params"]:
+            out.append({"command": "solid.shell", "params": params})
+            return {"faces": len(params["faces"]), "faces_from": "shell inputs",
+                    "fallback": [old]}
+    out.append(old)
     return {"faces": len(pts)}
 
 
@@ -3243,6 +3320,7 @@ def emit_rect_pattern(step, out, ctx):
     pr = x.get("props") or {}
     params = _pattern_subject(x, ctx)
     extent = pr.get("patternDistanceType") == 0      # 0: distance is first to last, 1: spacing
+    orig = {}
     for n, (dk, qk, sk, sym) in enumerate((
             ("directionOne", "quantityOne", "distanceOne", "isSymmetricInDirectionOne"),
             ("directionTwo", "quantityTwo", "distanceTwo", "isSymmetricInDirectionTwo")), 1):
@@ -3260,8 +3338,81 @@ def emit_rect_pattern(step, out, ctx):
         params["spacing{}".format(n)] = "({}) / (({}) - 1)".format(dist, count) if extent else dist
         if pr.get(sym):
             params["alignment" + tag] = "center"
-    out.append({"command": "solid.pattern.rectangular", "params": params})
-    return {"pattern": sorted(k for k in params if k in ("features", "bodies"))[0]}
+            if extent and (q.get("value") or 0) % 2 == 1:
+                # Symmetric, the distance runs from the original to the last copy on each
+                # side (a die's pips: 3 over 40 mm stand at -40, 0 and 40).
+                orig["spacing{}".format(n)] = params["spacing{}".format(n)]
+                params["spacing{}".format(n)] = "({}) / ((({}) - 1) / 2)".format(dist, count)
+    plain = dict(params, **orig) if orig else None     # as written before (16 Dec)
+    ways = [params]
+    skip = _pattern_left_out(step, pr, params, extent, ctx) if "features" in params else None
+    if skip:
+        ways.insert(0, dict(params, skip=skip))
+    if plain is not None and plain != params:
+        ways.append(plain)
+    detail = {"pattern": sorted(k for k in params if k in ("features", "bodies"))[0]}
+    if skip:
+        detail["instances_left_out"] = len(skip)
+    out.append({"command": "solid.pattern.rectangular", "params": ways[0]})
+    if len(ways) > 1:
+        detail["fallbacks"] = [[{"command": "solid.pattern.rectangular", "params": w}]
+                               for w in ways[1:]]
+    return detail
+
+
+def _pattern_left_out(step, pr, params, extent, ctx):
+    """The copies of a feature pattern that Fusion did not make, as SolidCraft numbers them.
+
+    Fusion lets single instances be switched off, and the timeline does not say which (its
+    list of them is not read). The faces the pattern made say where copies are: a copy of the
+    patterned features stands where their faces, moved by its offset, are among them. -> the
+    copy numbers to leave out (`skip`), or None when every copy is there or it cannot be told."""
+    made = [f.get("point") for f in (step.get("x") or {}).get("faces") or [] if f.get("point")]
+    if not made or len(made) != (step.get("x") or {}).get("face_count"):
+        return None
+    names = [it.get("name") for it in (((step.get("x") or {}).get("inputs") or {}).get(
+        "inputEntities") or {}).get("items") or []]
+    seeds = [s for s in ctx.get("timeline") or [] if s.get("name") in names
+             and (s.get("index") or 0) < (step.get("index") or 0)]
+    if len(seeds) != len(names):
+        return None
+    pts = [f.get("point") for s in seeds for f in (s.get("x") or {}).get("faces") or []
+           if f.get("point")]
+    if not pts:
+        return None
+    axes = []
+    for n, (qk, sk) in enumerate((("quantityOne", "distanceOne"), ("quantityTwo", "distanceTwo")), 1):
+        if "dir{}".format(n) not in params:
+            axes.append([(0, [0.0, 0.0, 0.0])])
+            continue
+        count = int(round(float(((pr.get(qk) or {}).get("value")) or 0)))
+        dist = ((pr.get(sk) or {}).get("value"))
+        if count < 2 or dist is None:
+            return None
+        step_mm = dist * 10.0 / (count - 1) if extent else dist * 10.0
+        if params.get("alignment" + ("" if n == 1 else "2")) == "center":
+            if count % 2 == 0:
+                return None
+            if extent:
+                step_mm *= 2.0     # see emit_rect_pattern: the distance is per side
+            order = [0] + [k * sgn for k in range(1, count // 2 + 1) for sgn in (1, -1)]
+        else:
+            order = list(range(count))
+        d = _unit(params["dir{}".format(n)])
+        axes.append([(k, [k * step_mm * c for c in d]) for k in order])
+    skip, total = [], 0
+    for i, (_, o1) in enumerate(axes[0]):
+        for j, (_, o2) in enumerate(axes[1]):
+            num = i * len(axes[1]) + j + 1
+            if num == 1:
+                continue
+            total += 1
+            off = [o1[k] + o2[k] for k in range(3)]
+            here = any(max(abs(p[k] + off[k] - q[k]) for k in range(3)) < 1e-3
+                       for p in pts for q in made)
+            if not here:
+                skip.append(num)
+    return skip if skip and len(skip) < total else None
 
 
 def emit_circ_pattern(step, out, ctx):
@@ -3288,6 +3439,233 @@ def emit_circ_pattern(step, out, ctx):
         params["alignment"] = "center"
     out.append({"command": "solid.pattern.circular", "params": params})
     return {"pattern": sorted(k for k in params if k in ("features", "bodies"))[0]}
+
+
+def _in_sketch_plane(c, name, ctx):
+    """Does a profile centroid as Fusion gives it lie in its sketch's plane, read either as
+    sketch or as model coordinates (see profile_point)? A sketch can hold curves off its plane
+    (projected from elsewhere), which the rebuild draws flat in the plane."""
+    if not c or len(c) < 3:
+        return False
+    if abs(c[2]) < 1e-6:
+        return True
+    frame = (ctx.get("fusion_frames") or {}).get(name)
+    if not frame:
+        return False
+    o, x, y = frame["origin"], frame["x_dir"], frame["y_dir"]
+    n = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
+    return abs(sum((c[i] - o[i]) * n[i] for i in range(3))) < 1e-4
+
+
+def _loft_section(sec, ctx):
+    """One Fusion loft section -> a section of solid.loft: regions of one sketch, found by area
+    and centroid among the regions the engine finds there, or a planar face of a body."""
+    e = sec.get("entity") or {}
+    kind = e.get("_")
+    if kind == "face":
+        f = e.get("face") or {}
+        if (f.get("surface") or {}).get("type") != "Plane" or not f.get("point"):
+            raise Skip("loft section is a face that is not planar")
+        out = {"face": f["point"]}
+        got = (ctx.get("names") or {}).get(f.get("body"))
+        if got:
+            out["body"] = got
+        return out
+    if kind == "profile":
+        profs = [e]
+    elif kind == "list":
+        profs = e.get("items") or []
+        if e.get("count", 0) > len(profs):
+            raise Skip("loft section of {} entities is larger than what was recorded".format(e["count"]))
+        if not profs or any((p or {}).get("_") != "profile" for p in profs):
+            raise Skip("loft section holds something other than sketch profiles")
+    else:
+        raise Skip("loft section of {} is not translated yet".format(kind or e.get("type")))
+    names = {p.get("sketch") for p in profs}
+    if len(names) != 1 or None in names:
+        raise Skip("loft section takes profiles of several sketches")
+    name = names.pop()
+    if name not in ctx["sketches"]:
+        raise Skip("needs sketch {}, which was not translated".format(name))
+    if not all(_in_sketch_plane(p.get("centroid_raw"), name, ctx) for p in profs):
+        raise Skip("loft section lies off its sketch's plane")
+    idx = match_profiles([{"sketch": name, "area_mm2": p.get("area_mm2"),
+                           "centroid_model": p.get("centroid_raw")} for p in profs], ctx)
+    if not idx:
+        raise Skip("a loft section is not one of the regions of sketch {}".format(name))
+    return {"sketch": (ctx.get("sc_sketch") or {}).get(name), "profiles": idx}
+
+
+def emit_loft(step, out, ctx):
+    """A loft through two or more sections without rails, free at both ends: solid.loft through
+    the same regions. Fusion's tangency and direction end conditions keep their angle and weight
+    out of the timeline, so such a loft stays frozen."""
+    x = _x(step)
+    pr = x.get("props") or {}
+    secs = ((x.get("inputs") or {}).get("loftSections") or pr.get("loftSections") or {})
+    items = secs.get("items") or []
+    if len(items) < 2 or secs.get("count", 0) > len(items):
+        raise Skip("loft sections were not recorded")
+    if pr.get("isSolid") is False:
+        raise Skip("surface loft")
+    if pr.get("isClosed"):
+        raise Skip("closed loft")
+    if ((pr.get("centerLineOrRails") or {}).get("count") or 0) > 0:
+        raise Skip("loft with rails or a centerline")
+    for it in items:
+        ec = (it.get("endCondition") or {}).get("type")
+        if ec not in (None, "LoftFreeEndCondition"):
+            raise Skip("loft end condition {} (its angle and weight were not recorded)".format(ec))
+    sections = [_loft_section(it, ctx) for it in sorted(items, key=lambda i: i.get("index", 0))]
+    out.append({"command": "solid.loft", "params": {"sections": sections, "operation": op_of(step)}})
+    return {"sections": len(sections)}
+
+
+def _thread_face_ways(step, cyl, lo, hi, ctx, internal=None):
+    """Points on the cylinder a thread was put on, as it stood before the thread: Fusion records
+    the faces the thread made (its root is coaxial), so the face it started from is the latest
+    coaxial cylinder an earlier step made over the same stretch of the axis. -> [(point, (a, b))]
+    with (a, b) that face's stretch along the axis."""
+    sf = cyl["surface"]
+    o, ax = sf["origin"], _unit(sf["axis"])
+    owner = cyl.get("body")
+    k = max(range(3), key=lambda i: abs(ax[i]))
+    perp = [0.0, 0.0, 0.0]
+    perp[(k + 1) % 3] = 1.0
+    ways = []
+    for prev in reversed([p for p in ctx.get("timeline") or []
+                          if (p.get("index") or 0) < (step.get("index") or 0)]):
+        for f in ((prev.get("x") or {}).get("faces") or []):
+            g = f.get("surface") or {}
+            if g.get("type") != "Cylinder" or not g.get("radius_mm") or not f.get("bbox_mm"):
+                continue
+            if owner and f.get("body") != owner:
+                continue      # a coaxial face of another body: the nut on a bolt
+            if internal is not None and (g["radius_mm"] < sf["radius_mm"]) != bool(internal):
+                continue      # a bolt's thread lies outside its root, a nut's inside
+            d = [g["origin"][i] - o[i] for i in range(3)]
+            off = [d[i] - _dot(d, ax) * ax[i] for i in range(3)]
+            if abs(abs(_dot(_unit(g["axis"]), ax)) - 1.0) > 1e-6 or _dot(off, off) > 1e-6:
+                continue
+            a, b = f["bbox_mm"][0][k], f["bbox_mm"][1][k]
+            if a > lo + 1e-3 or b < hi - 1e-3:
+                continue
+            pt = [o[i] + g["radius_mm"] * perp[i] for i in range(3)]
+            pt[k] = 0.5 * (lo + hi)
+            if not any(abs(w[0][i] - pt[i]) < 1e-9 for w in ways for i in range(3)):
+                ways.append(([round(v, 9) for v in pt], (a, b)))
+        if ways:
+            break
+    return ways
+
+
+def emit_thread(step, out, ctx):
+    """A modelled (or cosmetic) ISO metric thread: solid.thread with Fusion's designation and
+    class, on the cylinder it was put on. SolidCraft cuts the thread service's profile at the
+    middle of the class, as Fusion does; its root is not Fusion's to the hundredth of a
+    millimetre, so the step is checked against Fusion's bodies like any other."""
+    x = _x(step)
+    pr = x.get("props") or {}
+    ti = pr.get("threadInfo") or {}
+    if ti.get("threadType") != "ISO Metric profile" or not ti.get("threadDesignation"):
+        raise Skip("thread of type {} is not translated yet".format(ti.get("threadType")))
+    if ti.get("isTapered"):
+        raise Skip("tapered thread")
+    cyls = [f for f in x.get("faces") or [] if (f.get("surface") or {}).get("type") == "Cylinder"
+            and (f.get("surface") or {}).get("axis") and f.get("bbox_mm")]
+    if len(cyls) != 1 or x.get("body_count") != 1:
+        raise Skip("thread faces were not recorded as one root cylinder on one body")
+    ax = _unit(cyls[0]["surface"]["axis"])
+    k = max(range(3), key=lambda i: abs(ax[i]))
+    if abs(abs(ax[k]) - 1.0) > 1e-9:
+        raise Skip("thread axis is not along a world axis")
+    lo = min(f["bbox_mm"][0][k] for f in x["faces"])
+    hi = max(f["bbox_mm"][1][k] for f in x["faces"])
+    ways = _thread_face_ways(step, cyls[0], lo, hi, ctx, ti.get("isInternal"))
+    if not ways:
+        raise Skip("the cylinder the thread was put on was not recorded by an earlier step")
+    base = {"designation": ti["threadDesignation"], "modeled": bool(pr.get("isModeled"))}
+    if ti.get("threadClass"):
+        base["class"] = ti["threadClass"]
+    if pr.get("isRightHanded") is False:
+        base["hand"] = "left"
+    body = _only_body(step, ctx)
+    cmds = []
+    for pt, (a, b) in ways:
+        params = dict(base)
+        if body:
+            params["faces"] = [{"body": body, "point": pt}]
+        else:
+            params["face"] = pt
+        if not pr.get("isFullLength"):
+            length = expr(pr.get("threadLength")) if isinstance(pr.get("threadLength"), dict) \
+                else _unwrap(pr.get("threadLength"))
+            if not length:
+                raise Skip("thread length was not recorded")
+            params["length"] = length
+            offs = pr.get("threadOffset")
+            offs = _unwrap(offs) if isinstance(offs, dict) and offs.get("value") else None
+            if offs:
+                params["offset"] = offs
+            # the end it starts at: the end of the face that the threaded stretch reaches
+            # (both: the thread runs the whole face, and either end gives the same thread)
+            at_lo, at_hi = abs(lo - a) < 1e-3, abs(hi - b) < 1e-3
+            if not at_lo and not at_hi:
+                raise Skip("cannot tell which end of the face the thread starts at")
+            if at_lo != at_hi:
+                end = list(pt)
+                end[k] = a if at_lo else b
+                params["from"] = [round(v, 9) for v in end]
+        cmds.append({"command": "solid.thread", "params": params})
+    out.append(cmds[0])
+    detail = {"designation": ti["threadDesignation"], "modeled": base["modeled"]}
+    if len(cmds) > 1:
+        detail["fallbacks"] = [[c] for c in cmds[1:]]
+    if base["modeled"]:
+        # SolidCraft's groove (flat root P/4 wide) takes 2 to 3 % less than Fusion's rounded
+        # one: on a large body that hides in the body's volume, and a design with several
+        # threads then drifts off Fusion's at the end. The step's own change must match.
+        detail["strict_ways"] = list(range(len(cmds)))
+    return detail
+
+
+def emit_pipe(step, out, ctx):
+    """A pipe along sketch curves, round, over the whole path: solid.pipe along the same curves
+    with Fusion's diameter and, for a hollow one, its wall."""
+    x = _x(step)
+    pr = x.get("props") or {}
+    path = (x.get("inputs") or {}).get("path") or {}
+    items = path.get("items") or []
+    if not items or path.get("count", 0) > len(items):
+        raise Skip("pipe path was not recorded")
+    if pr.get("sectionType") not in (0, None):
+        raise Skip("pipe section of type {} is not round".format(pr.get("sectionType")))
+    dist = pr.get("distanceOne")
+    if not isinstance(dist, dict) or abs((dist.get("value") or 0.0) - 1.0) > 1e-9:
+        raise Skip("pipe runs along part of its path only")
+    ents = [it.get("entity") or {} for it in items]
+    sketches = {e.get("sketch") for e in ents}
+    if any(e.get("_") != "sketch_entity" or not e.get("token") for e in ents) or len(sketches) != 1:
+        raise Skip("pipe path is not curves of one sketch")
+    name = sketches.pop()
+    if name not in ctx["sketches"]:
+        raise Skip("needs sketch {}, which was not translated".format(name))
+    ids = (ctx.get("curve_ids") or {}).get(name) or {}
+    curves = [ids.get(e["token"]) for e in ents]
+    if not all(curves):
+        raise Skip("a curve of the pipe's path is not in the rebuilt sketch")
+    size = pr.get("sectionSize")
+    if not isinstance(size, dict) or not size.get("expression"):
+        raise Skip("pipe size was not recorded")
+    params = {"path_sketch": (ctx.get("sc_sketch") or {}).get(name), "path": curves,
+              "diameter": size["expression"], "operation": op_of(step)}
+    if pr.get("isHollow"):
+        wall = pr.get("sectionThickness")
+        if not isinstance(wall, dict) or not wall.get("expression"):
+            raise Skip("hollow pipe's wall was not recorded")
+        params["wall"] = wall["expression"]
+    out.append({"command": "solid.pipe", "params": params})
+    return {"path": len(curves)}
 
 
 def _import_name(step, k=0):
@@ -4484,6 +4862,9 @@ HANDLERS = {
     "CopyPasteBody": emit_copy_body,
     "RectangularPatternFeature": emit_rect_pattern,
     "CircularPatternFeature": emit_circ_pattern,
+    "LoftFeature": emit_loft,
+    "ThreadFeature": emit_thread,
+    "PipeFeature": emit_pipe,
     "SphereFeature": emit_sphere,
     "TorusFeature": emit_torus,
     "Feature": emit_untyped,
@@ -4571,7 +4952,7 @@ def translate(doc, with_constraints=True, cli=None):
     steps = []
     cmd_end = []      # len(cmds) after each step
     ctx = {"sketches": set(), "constraints": with_constraints, "cli": cli,
-           "src_dir": doc.get("_dir")}
+           "src_dir": doc.get("_dir"), "timeline": doc.get("timeline") or []}
     vol_offset[threading.get_ident()] = {}
     import_lost[threading.get_ident()] = []
 

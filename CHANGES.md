@@ -372,3 +372,44 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   is refused just the same, at every step (each one a new frozen state), and the reads doubled
   the time of such a design: after 3 reads that did not help, a design is not read again for a
   refused boolean. No golden case: an invented STEP file reads the same with both readers.
+
+- Sketches: a line whose two ends lie together (shorter than 1e-6 mm; Fusion keeps such
+  leftovers) is left out instead of failing the whole sketch and every feature on it (5 sketches
+  in 5 designs). A sketch that is empty (no curve, text, region or point but its origin) is
+  drawn as the empty sketch it is, or carried where its plane was not recorded, unless the step
+  before it is a MeshPlanarSection or a later step names it: a mesh section sketch reads empty
+  to the extractor while a later loft takes a 9350 mm2 region of it. Golden case SketchLeftovers.
+
+- Lofts are translated (16 Dec): a loft through two or more sections without rails, free at both
+  ends, becomes `solid.loft` through the same regions. A section that is a sketch profile (or
+  several of one sketch) is found by area and centroid among the regions SolidCraft finds in the
+  sketch; a planar face of a body is given by a point on it. Surface lofts, rails, closed lofts
+  and tangency or direction end conditions (their angle and weight are not in the timeline) stay
+  frozen, as does a section whose profile lies off its sketch's plane (a sketch with curves at
+  several heights, which the rebuild draws flat). On the test designs 6 of 9 lofts rebuild.
+  Golden case TwoRectangleLoft.
+
+- Modelled ISO metric threads are translated as `solid.thread` with Fusion's designation, class,
+  hand and length, on the cylinder an earlier step made for the thread's body (coaxial, over the
+  threaded stretch, on the side of the root the thread is cut from). SolidCraft cuts the basic
+  profile at the middle of the class (flat root P/4 wide), Fusion a rounded root: SolidCraft's
+  groove is 2 to 3 % smaller, so the step must also change the body's volume as Fusion's did
+  (`strict_ways`). Without that one design passed every step and ended 0.11 % off Fusion's volume.
+  Threads on small bodies therefore stay frozen. Golden case ModelledThread (an M12x1.75 6g shaft
+  against the ISO profile worked out by hand).
+
+- A shell takes the faces Fusion's shell names as its input (read before the step) with its
+  tangent chain setting, or for a closed shell the body it hollowed; the faces worked out from
+  the cavity stay as the fallback. A closed shell used to pick the walls of its own void ("no
+  face at"), and an opening on a slanted face was missed. Golden case ClosedShell.
+
+- A rectangular pattern of features leaves out the copies Fusion switched off. The timeline does
+  not list them (`suppressedElementsIds` is not read), but the faces the pattern made show where
+  copies stand: a copy whose patterned faces, moved by its offset, are not among them is left out
+  (`skip`). A symmetric pattern measured by extent counts the distance from the original to the
+  last copy on each side (a die's pips at -40, 0 and 40 mm for 3 over 40 mm), not over both. The
+  pattern as written before stays as the fallback. One die design rebuilds all 5 of its patterns
+  (now exact). Golden case PatternLeftOut.
+
+- Pipes along curves of one sketch, round, over the whole path, are translated as `solid.pipe`
+  (diameter, and the wall of a hollow one). Golden case HollowPipe.

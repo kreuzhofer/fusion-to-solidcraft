@@ -1088,6 +1088,243 @@ def case_face_joins_neighbour():
     return doc, 18000.0, 5
 
 
+def case_two_rectangle_loft():
+    """A loft from a 40 x 30 rectangle on XY to a 20 x 10 one 25 mm above it, on a plane given by
+    its frame. Two sections loft ruled, so the solid is a prismoid: h/6 (A1 + 4 Am + A2)."""
+    h = 25.0
+    top = sketch_rect(20.0, 10.0, name="Sketch2", x0=10.0, y0=10.0)
+    top["plane"] = {"name": "Plane1", "kind": "ConstructionPlane"}
+    top["transform"] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, h / 10.0,
+                        0.0, 0.0, 0.0, 1.0]
+
+    def section(i, sketch, area, c):
+        return {"_": "object", "type": "LoftSection", "index": i,
+                "endCondition": {"_": "object", "type": "LoftFreeEndCondition"},
+                "entity": {"_": "profile", "sketch": sketch, "area_mm2": area, "centroid_raw": c}}
+    vol = h / 6.0 * (1200.0 + 4.0 * 30.0 * 20.0 + 200.0)
+    after = [{"name": "Body1", "solid": True, "volume_mm3": vol,
+              "bbox_mm": [[0.0, 0.0, 0.0], [40.0, 30.0, h]]}]
+    doc = design("TwoRectangleLoft", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 30.0), "bodies_after": []},
+        {"index": 1, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": top, "bodies_after": []},
+        {"index": 2, "name": "Loft1", "entity": "LoftFeature", "suppressed": False,
+         "operation": 3, "bodies_after": after,
+         "x": {"props": {"type": "LoftFeature", "name": "Loft1", "isSolid": True,
+                         "isClosed": False,
+                         "centerLineOrRails": {"_": "list", "count": 0, "items": []}},
+               "body_count": 1,
+               "inputs": {"loftSections": {"_": "list", "type": "LoftSections", "count": 2, "items": [
+                   section(0, "Sketch1", 1200.0, [20.0, 15.0, 0.0]),
+                   section(1, "Sketch2", 200.0, [20.0, 15.0, 0.0])]}}}}])
+    return doc, vol, 3
+
+
+def case_sketch_leftovers():
+    """An empty sketch (its origin point and nothing else) and a sketch that holds, beside its
+    rectangle, a line whose two ends lie together, as Fusion keeps them. The empty sketch is
+    drawn empty; the line is left out, and the rectangle is extruded 10 mm."""
+    W, H, T = 30.0, 20.0, 10.0
+    empty = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+             "curves": [], "points": [{"token": "o1", "at": [0.0, 0.0]}],
+             "constraints": [], "dimensions": [], "profile_count": 0}
+    sk = sketch_rect(W, H, name="Sketch2")
+    sk["curves"].append({"type": "line", "construction": False, "start": [0.0, 0.0],
+                         "end": [0.0, 0.0]})
+    doc = design("SketchLeftovers", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": empty},
+        {"index": 1, "name": "Sketch2", "entity": "Sketch", "suppressed": False, "sketch": sk},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [W / 2, H / 2], "area_mm2": W * H}]}])
+    return doc, W * H * T, 3
+
+
+def case_closed_shell():
+    """A 30 x 20 x 10 block hollowed closed (no face opened) with 2 mm walls. Fusion records the
+    faces the shell made, all of them walls of the sealed void inside, and names the body it
+    hollowed as its input."""
+    W, H, T, TH = 30.0, 20.0, 10.0, 2.0
+    vol = W * H * T - (W - 2 * TH) * (H - 2 * TH) * (T - 2 * TH)
+    box = [[0.0, 0.0, 0.0], [W, H, T]]
+
+    def body(v, faces):
+        return {"name": "Body1", "solid": True, "visible": True, "volume_mm3": v,
+                "faces": faces, "bbox_mm": box}
+    inner = [[TH, H / 2, T / 2], [W - TH, H / 2, T / 2], [W / 2, TH, T / 2],
+             [W / 2, H - TH, T / 2], [W / 2, H / 2, TH], [W / 2, H / 2, T - TH]]
+    doc = design("ClosedShell", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}],
+         "bodies_after": [body(W * H * T, 6)]},
+        {"index": 2, "name": "Shell1", "entity": "ShellFeature", "suppressed": False,
+         "thickness": {"expression": "2 mm", "value_mm": TH},
+         "face_count": 6, "face_points": inner, "face_pick_source": "faces",
+         "bodies_after": [body(vol, 12)],
+         "x": {"props": {"type": "ShellFeature", "name": "Shell1", "isTangentChain": True},
+               "body_count": 1, "bodies": [body(vol, 12)], "face_count": 6,
+               "faces": [{"surface": {"type": "Plane"}, "point": q, "body": "Body1"} for q in inner],
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [{"_": "body", "body": body(W * H * T, 6)}]}}}}])
+    return doc, vol, 3
+
+
+def iso_thread_volume(L, P=1.75, d=11.8335, d2=10.754, r0=6.0):
+    """A 2 r0 shaft L long with a modelled external ISO metric thread over its whole length: the
+    shaft is first turned to the class's middle major diameter d, then the groove of the basic
+    profile (60 degree flanks, crest flat P/8 at d, root flat P/4) is cut, its pitch diameter at
+    the class's middle d2. At radius r the groove takes 1/2 + 2 (r - d2/2) tan 30 / P of the length."""
+    t = math.tan(math.radians(30.0))
+    big, mid = d / 2.0, d2 / 2.0
+    root = mid - 0.25 * P / (2.0 * t)
+    n, groove = 4000, 0.0
+    for i in range(n):
+        r = root + (big - root) * (i + 0.5) / n
+        groove += 2.0 * math.pi * r * (0.5 + 2.0 * (r - mid) * t / P) * (big - root) / n
+    return math.pi * big * big * L - groove * L
+
+
+def case_modelled_thread():
+    """A 12 mm shaft 20 mm long with a modelled M12x1.75 6g thread over its whole length. Fusion
+    records the faces the thread made (its root cylinder and two flanks); the shaft's own face
+    is the cylinder the extrude made before it."""
+    L, R = 20.0, 6.0
+    big = 11.8335 / 2.0
+    vol = iso_thread_volume(L)
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "curves": [{"type": "circle", "construction": False, "center": [0.0, 0.0],
+                      "radius_mm": R}],
+          "constraints": [], "dimensions": [], "profile_count": 1}
+
+    def body(v, r, faces):
+        return {"name": "Body1", "solid": True, "visible": True, "volume_mm3": v, "faces": faces,
+                "bbox_mm": [[-r, -r, 0.0], [r, r, L]]}
+    shaft = body(math.pi * R * R * L, R, 3)
+    after = body(vol, big, 6)
+    flank = {"surface": {"type": "NurbsSurface"}, "point": [big, 0.0, 1.0], "body": "Body1",
+             "bbox_mm": [[-big, -big, 0.0], [big, big, L]]}
+    doc = design("ModelledThread", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk,
+         "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "20 mm", "value_mm": L}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [0.0, 0.0], "area_mm2": math.pi * R * R}],
+         "bodies_after": [shaft],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude1"}, "body_count": 1,
+               "bodies": [shaft], "face_count": 1, "faces": [
+                   {"surface": {"type": "Cylinder", "origin": [0.0, 0.0, 0.0],
+                                "axis": [0.0, 0.0, 1.0], "radius_mm": R},
+                    "point": [R, 0.0, L / 2], "body": "Body1",
+                    "bbox_mm": [[-R, -R, 0.0], [R, R, L]]}]}},
+        {"index": 2, "name": "Thread1", "entity": "ThreadFeature", "suppressed": False,
+         "bodies_after": [after],
+         "x": {"props": {"type": "ThreadFeature", "name": "Thread1", "isFullLength": True,
+                         "isModeled": True, "isRightHanded": True,
+                         "threadInfo": {"_": "object", "type": "ThreadInfo", "isInternal": False,
+                                        "isTapered": False, "threadClass": "6g",
+                                        "threadDesignation": "M12x1.75",
+                                        "threadType": "ISO Metric profile"}},
+               "body_count": 1, "bodies": [after], "face_count": 3, "faces": [
+                   flank,
+                   {"surface": {"type": "Cylinder", "origin": [0.0, 0.0, -3.2],
+                                "axis": [0.0, 0.0, 1.0], "radius_mm": 4.91825},
+                    "point": [4.91825, 0.0, 2.0], "body": "Body1",
+                    "bbox_mm": [[-4.91825, -4.91825, 0.0], [4.91825, 4.91825, L]]},
+                   flank]}}])
+    return doc, vol, 3
+
+
+def case_pattern_left_out():
+    """A 100 x 20 x 10 plate with a 4 x 10 slot cut 3 mm into its underside at its middle, and a
+    pattern of that cut: symmetric, 5 over 40 mm, so slots at 10, 30, 50, 70 and 90 mm. The
+    copy at 90 mm is switched off in Fusion, which the timeline does not list: the faces the
+    pattern made show which copies are there."""
+    W, H, T = 100.0, 20.0, 10.0
+    slot = 4.0 * 10.0 * 3.0
+
+    def body(v, faces):
+        return {"name": "Body1", "solid": True, "visible": True, "volume_mm3": v,
+                "faces": faces, "bbox_mm": [[0.0, 0.0, 0.0], [W, H, T]]}
+
+    def walls(dx):
+        return [{"surface": {"type": "Plane"}, "point": [q[0] + dx, q[1], q[2]], "body": "Body1"}
+                for q in ([48.0, 10.0, 1.5], [52.0, 10.0, 1.5], [50.0, 5.0, 1.5],
+                          [50.0, 15.0, 1.5], [50.0, 10.0, 3.0])]
+    copies = [f for dx in (20.0, -20.0, -40.0) for f in walls(dx)]
+    doc = design("PatternLeftOut", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}],
+         "bodies_after": [body(W * H * T, 6)]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(4.0, 10.0, name="Sketch2", x0=48.0, y0=5.0),
+         "bodies_after": [body(W * H * T, 6)]},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "3 mm", "value_mm": 3.0}, "operation": "1",
+         "profiles": [{"sketch": "Sketch2", "point": [50.0, 10.0], "area_mm2": 40.0}],
+         "bodies_after": [body(W * H * T - slot, 11)],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude2"}, "body_count": 1,
+               "face_count": 5, "faces": walls(0.0)}},
+        {"index": 4, "name": "R-Pattern1", "entity": "RectangularPatternFeature",
+         "suppressed": False, "bodies_after": [body(W * H * T - 4 * slot, 26)],
+         "x": {"props": {"type": "RectangularPatternFeature", "name": "R-Pattern1",
+                         "directionOne": {"_": "vector", "v": [1.0, 0.0, 0.0]},
+                         "directionTwo": {"_": "vector", "v": [0.0, 1.0, 0.0]},
+                         "distanceOne": {"_": "parameter", "expression": "40 mm", "value": 4.0},
+                         "distanceTwo": {"_": "parameter", "expression": "0 mm", "value": 0.0},
+                         "quantityOne": {"_": "parameter", "expression": "5", "value": 5.0},
+                         "quantityTwo": {"_": "parameter", "expression": "1", "value": 1.0},
+                         "isSymmetricInDirectionOne": True, "isSymmetricInDirectionTwo": False,
+                         "patternDistanceType": 0,
+                         "suppressedElementsIds": {"_": "object", "type": "tuple"}},
+               "body_count": 1, "face_count": len(copies), "faces": copies,
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [{"_": "object", "type": "ExtrudeFeature",
+                                                       "name": "Extrude2"}]}}}}])
+    return doc, W * H * T - 4 * slot, 5
+
+
+def case_hollow_pipe():
+    """A tube 6 mm across with 1 mm walls along a 30 mm line and a quarter arc of 20 mm radius
+    after it, drawn in one sketch: the cross-section times the path's length (Pappus)."""
+    L, R = 30.0, 20.0
+    vol = math.pi * (3.0 ** 2 - 2.0 ** 2) * (L + math.pi * R / 2.0)
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "curves": [{"type": "line", "construction": False, "token": "t1",
+                      "start": [0.0, 0.0], "end": [L, 0.0]},
+                     {"type": "arc", "construction": False, "token": "t2", "center": [L, R],
+                      "start": [L, 0.0], "end": [L + R, R], "radius_mm": R}],
+          "constraints": [], "dimensions": [], "profile_count": 0}
+
+    def piece(tok, kind):
+        return {"_": "object", "type": "PathEntity",
+                "entity": {"_": "sketch_entity", "type": kind, "token": tok, "sketch": "Sketch1"}}
+    after = [{"name": "Body1", "solid": True, "visible": True, "volume_mm3": vol,
+              "bbox_mm": [[0.0, -3.0, -3.0], [L + R + 3.0, R, 3.0]]}]
+    doc = design("HollowPipe", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk,
+         "bodies_after": []},
+        {"index": 1, "name": "Pipe1", "entity": "PipeFeature", "suppressed": False,
+         "operation": 3, "bodies_after": after,
+         "x": {"props": {"type": "PipeFeature", "name": "Pipe1", "isHollow": True,
+                         "sectionType": 0, "operation": 3,
+                         "distanceOne": {"_": "parameter", "expression": "1", "value": 1.0},
+                         "sectionSize": {"_": "parameter", "expression": "6 mm", "value": 0.6},
+                         "sectionThickness": {"_": "parameter", "expression": "1 mm",
+                                              "value": 0.1}},
+               "body_count": 1,
+               "inputs": {"path": {"_": "list", "type": "Path", "count": 2,
+                                   "items": [piece("t1", "SketchLine"),
+                                             piece("t2", "SketchArc")]}}}}])
+    return doc, vol, 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1100,7 +1337,9 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_pasted_two_bodies,
          case_chamfer_at_angle, case_fillet_of_a_face, case_tube_corner_rounds,
          case_spline_jaw, case_pocket_start_offset, case_face_joins_neighbour,
-         case_two_sketch_ones]
+         case_two_sketch_ones,
+         case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
+         case_closed_shell, case_pattern_left_out, case_hollow_pipe]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
