@@ -447,3 +447,8 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   was not there before, with the tool's volume and box) is left out of the join and takes its
   new name, where no other body has it. 3 steps in one design rebuild (a fourth is a combine
   into a new component, still frozen). Golden case CombineKeepsApart.
+- A tapped hole whose thread Fusion modelled (`thread.isModeled` in the hole's props) is drilled
+  plain at its diameter into the body Fusion drilled (`targets`), then Fusion's groove is cut as
+  for a modelled thread (see above) over the stretch its flanks cover (16 Dec). It was made with a
+  cosmetic thread, and a bolt modelled in place inside the hole was drilled too. The tapped hole
+  as before stays the fallback. One step in one test design. Golden case ModelledTappedHole.

@@ -2938,6 +2938,7 @@ def emit_hole(step, out, ctx):
             params["type"] = "drilled"
         params["tip_angle"] = tip
     detail = {"diameter": d, "type": params["type"], "thread": params.get("thread")}
+    modeled = _modeled_tap_way(step, params, ctx, out)
     # Fusion keeps a hole on its face when a parameter moves the face (a plate made thicker).
     # SolidCraft drills from a fixed point, which is then inside the part or above it, and a point
     # on no face is refused. Started above the part instead, the hole runs along its direction to
@@ -2975,10 +2976,13 @@ def emit_hole(step, out, ctx):
             detail["holes"] = len(ats)
             return detail
     lift = _hole_lift(step, pos, direction, ctx)
-    if params.get("thread_class"):
+    if params.get("thread_class") or modeled:
         starts = [lift, pos] if lift and depth else [pos]
         ways = [[{"command": "solid.hole", "params": dict(pr, position=a)}]
                 for pr in _hole_class_ways(params) for a in starts]
+        if modeled:
+            ways.insert(0, modeled)
+            detail["modeled_thread"] = "Fusion's groove"
         out.extend(ways[0])
         detail["fallbacks"] = ways[1:]
         return detail
@@ -2988,6 +2992,53 @@ def emit_hole(step, out, ctx):
         detail["fallback"] = [plain]
     out.append({"command": "solid.hole", "params": params})
     return detail
+
+
+def _modeled_tap_way(step, params, ctx, out):
+    """A tapped hole whose thread Fusion modelled, as Fusion made it: the hole drilled plain at
+    its diameter into the body Fusion drilled, then Fusion's groove (_thread_exact_way) over the
+    stretch its flanks cover. -> [commands] or None.
+
+    Crosslink 16 Dec (c-diff). The hole was made with a cosmetic thread (no groove), and the
+    body standing in the hole (a bolt modelled in place) was drilled as well."""
+    x = _x(step)
+    p = x.get("props") or {}
+    th = p.get("thread") or {}
+    ti = p.get("tappedHoleInfo") or {}
+    if p.get("holeTapType") != 2 or not th.get("isModeled") or not ti.get("isInternal") \
+            or ti.get("isTapered") or not params.get("depth"):
+        return None
+    body = _only_body(step, ctx)
+    faces = x.get("faces") or []
+    flanks = [f for f in faces if (f.get("surface") or {}).get("type") == "NurbsSurface"
+              and f.get("bbox_mm")]
+    try:
+        rmaj = float(ti["majorDiameter"]) * 5.0
+        rhole = float(str(_unwrap(p.get("holeDiameter"))).split()[0]) / 2.0
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+    roots = [f for f in faces if (f.get("surface") or {}).get("type") == "Cylinder"
+             and f.get("bbox_mm") and abs((f["surface"].get("radius_mm") or 0) - rmaj) < 1e-6]
+    if not body or not flanks or len(roots) != 1:
+        return None
+    ax = _unit(roots[0]["surface"]["axis"])
+    k = max(range(3), key=lambda i: abs(ax[i]))
+    if abs(abs(ax[k]) - 1.0) > 1e-9:
+        return None
+    lo = min(f["bbox_mm"][0][k] for f in flanks)
+    hi = max(f["bbox_mm"][1][k] for f in flanks)
+    o = roots[0]["surface"]["origin"]
+    pt = list(o)
+    pt[(k + 1) % 3] += rhole
+    pt[k] = 0.5 * (lo + hi)
+    groove = _thread_exact_way(step, ctx, roots[0], ti, {"isRightHanded": ti.get("isRightHanded")},
+                               ([round(v, 9) for v in pt], (lo, hi)), k, lo, hi, body,
+                               sum(1 for c in out if c.get("command") == "sketch.create"))
+    if not groove:
+        return None
+    hole = {k2: v for k2, v in params.items() if k2 not in ("thread", "thread_class")}
+    hole["targets"] = [body]
+    return [{"command": "solid.hole", "params": hole}] + groove
 
 
 def _hole_class_ways(params):

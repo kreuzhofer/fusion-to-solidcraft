@@ -1427,6 +1427,58 @@ def case_tapped_hole_class():
     return doc, vol, 3
 
 
+def case_modelled_tapped_hole():
+    """The plate of TappedHoleClass, its M12x1.75 6H hole drilled at the class's minor diameter
+    (10.2735 mm) with the thread modelled: Fusion's groove (PartialThreadAndNut's nut) over the
+    whole 10 mm, not a cosmetic thread."""
+    W, T, P = 40.0, 10.0, 1.75
+    hole = (12.2265 / 2, 10.2735 / 2, 10.963 / 2)
+    vol = W * W * T - math.pi * hole[1] ** 2 * T - fusion_thread_groove(T, P, *hole, internal=True)
+    plate = {"name": "Body1", "solid": True, "visible": True, "faces": 6,
+             "bbox_mm": [[0.0, 0.0, 0.0], [W, W, T]], "volume_mm3": W * W * T}
+    after = dict(plate, faces=9, volume_mm3=vol)
+
+    def face(kind, r=None):
+        f = {"surface": {"type": kind}, "point": [20.0 - hole[1], 20.0, 5.0], "body": "Body1",
+             "bbox_mm": [[20.0 - hole[0], 20.0 - hole[0], 0.0], [20.0 + hole[0], 20.0 + hole[0], T]]}
+        if r:
+            f["surface"].update(origin=[20.0, 20.0, -3.0], axis=[0.0, 0.0, 1.0], radius_mm=r)
+            f["point"] = [20.0 + r, 20.0, 5.0]
+        return f
+    info = {"_": "object", "type": "ThreadInfo", "isInternal": True, "isTapered": False,
+            "isRightHanded": True, "threadClass": "6H", "threadDesignation": "M12x1.75",
+            "threadType": "ISO Metric profile", "threadPitch": P / 10, "threadAngle": 60.0,
+            "majorDiameter": hole[0] / 5, "minorDiameter": hole[1] / 5,
+            "pitchDiameter": hole[2] / 5}
+    doc = design("ModelledTappedHole", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, W), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, W / 2], "area_mm2": W * W}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "bodies_after": [after],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 2,
+             "position": {"_": "point", "mm": [20.0, 20.0, T]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, -1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "10.2735 mm",
+                              "value": hole[1] / 5, "unit": "mm"},
+             "tappedHoleInfo": info,
+             "thread": {"_": "object", "type": "ThreadFeature", "isModeled": True,
+                        "isFullLength": True},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "10 mm", "value": 1.0,
+                                               "unit": "mm"}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "180 deg",
+                          "value": 3.14159265, "unit": "deg"}},
+               "body_count": 1, "bodies": [after], "face_count": 3,
+               "faces": [face("NurbsSurface"), face("Cylinder", hole[0]), face("NurbsSurface")]}}])
+    return doc, vol, 3
+
+
 def case_combine_keeps_apart():
     """Three 20 x 20 x 10 blocks in a row along x, at 0, 20 and 60 mm, joined by one Combine
     into the first: the second touches it and joins; the third touches nothing, and Fusion
@@ -1565,7 +1617,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
          case_partial_thread_and_nut, case_holes_on_sketch_points, case_combine_keeps_apart,
-         case_tapped_hole_class]
+         case_tapped_hole_class, case_modelled_tapped_hole]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
