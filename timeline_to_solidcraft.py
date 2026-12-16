@@ -3668,6 +3668,75 @@ def emit_pipe(step, out, ctx):
     return {"path": len(curves)}
 
 
+def _path_params(path, ctx, what):
+    """A Fusion path (a chain of sketch curves or of body edges) -> the path parameters of
+    solid.sweep / solid.pattern.path: {path_sketch, path} or {path_body, path_edges}."""
+    items = (path or {}).get("items") or []
+    if not items or (path.get("count") or 0) > len(items):
+        raise Skip("{} path was not recorded".format(what))
+    ents = [it.get("entity") or {} for it in items]
+    kinds = {e.get("_") for e in ents}
+    if kinds == {"edge"}:
+        edges = [e.get("edge") or {} for e in ents]
+        owners = {e.get("body") for e in edges}
+        if len(owners) != 1 or None in owners or not all(e.get("point") for e in edges):
+            raise Skip("{} path is not edges of one body".format(what))
+        return {"path_body": sc_body(owners.pop(), ctx), "path_edges": [e["point"] for e in edges]}
+    if kinds == {"sketch_entity"}:
+        sketches = {e.get("sketch") for e in ents}
+        if len(sketches) != 1 or not all(e.get("token") for e in ents):
+            raise Skip("{} path is not curves of one sketch".format(what))
+        name = sketches.pop()
+        if name not in ctx["sketches"]:
+            raise Skip("needs sketch {}, which was not translated".format(name))
+        ids = (ctx.get("curve_ids") or {}).get(name) or {}
+        curves = [ids.get(e["token"]) for e in ents]
+        if not all(curves):
+            raise Skip("a curve of the {} path is not in the rebuilt sketch".format(what))
+        return {"path_sketch": (ctx.get("sc_sketch") or {}).get(name), "path": curves}
+    raise Skip("{} path of {} is not translated yet".format(what, "/".join(sorted(str(k) for k in kinds))))
+
+
+def emit_sweep(step, out, ctx):
+    """A solid sweep of sketch profiles along a path of sketch curves or body edges, without
+    guide rail or surface: solid.sweep with the same profiles and path, the profile square to
+    the path (Fusion's perpendicular orientation) or moved without turning (parallel), and
+    Fusion's twist. Fusion's taper has no SolidCraft counterpart and stays frozen."""
+    x = _x(step)
+    pr = x.get("props") or {}
+    if pr.get("isSolid") is False:
+        raise Skip("surface sweep")
+    if pr.get("guideRail") is not None or ((pr.get("guideSurfaces") or {}).get("count") or 0):
+        raise Skip("sweep with a guide rail or guide surfaces")
+    for k in ("distanceOne", "distanceTwo"):
+        v = pr.get(k)
+        if isinstance(v, dict) and v.get("value") is not None and abs(v["value"] - 1.0) > 1e-9:
+            raise Skip("sweep runs along part of its path only")
+    taper = _unwrap(pr.get("taperAngle"))
+    if (pr.get("taperAngle") or {}).get("value") not in (None, 0, 0.0):
+        raise Skip("tapered sweep ({})".format(taper))
+    if not step.get("profiles"):
+        raise Skip("sweep profile was not recorded (a face or a text)")
+    params = _path_params((x.get("inputs") or {}).get("path") or pr.get("path"), ctx, "sweep")
+    ctx.pop("use_sketch", None)
+    profs = profiles_param(step, ctx)
+    sk = ctx.pop("use_sketch", None) or (ctx.get("sc_sketch") or {}).get(
+        (step.get("profiles") or [{}])[0].get("sketch"))
+    params.update({"sketch": sk, "operation": op_of(step)})
+    if profs:
+        params["profiles"] = profs
+    orient = pr.get("orientation")
+    if orient == 0:
+        params["orientation"] = "parallel"
+    elif orient not in (1, None):
+        raise Skip("sweep orientation {} is not translated yet".format(orient))
+    tw = pr.get("twistAngle") or {}
+    if tw.get("value") not in (None, 0, 0.0):
+        params["twist"] = _unwrap(tw)
+    out.append({"command": "solid.sweep", "params": params})
+    return {"path": len(params.get("path_edges") or params.get("path") or [])}
+
+
 def _import_name(step, k=0):
     """A name of its own for the component an import makes. Left alone it is named after the
     file's product, which is the design or one of its components: several imports then share a
@@ -4865,6 +4934,7 @@ HANDLERS = {
     "LoftFeature": emit_loft,
     "ThreadFeature": emit_thread,
     "PipeFeature": emit_pipe,
+    "SweepFeature": emit_sweep,
     "SphereFeature": emit_sphere,
     "TorusFeature": emit_torus,
     "Feature": emit_untyped,

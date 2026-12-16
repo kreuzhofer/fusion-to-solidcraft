@@ -413,3 +413,14 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
 
 - Pipes along curves of one sketch, round, over the whole path, are translated as `solid.pipe`
   (diameter, and the wall of a hollow one). Golden case HollowPipe.
+
+- Sweeps are translated (16 Dec): a solid sweep of sketch profiles along a chain of body edges
+  or sketch curves, without guide rail or guide surfaces and without taper, becomes
+  `solid.sweep` with the same profiles and path, square to the path (Fusion's perpendicular
+  orientation) or parallel, with Fusion's twist. Fusion's `distanceOne`/`distanceTwo` (a sweep
+  along part of its path) are not in the timeline; a sweep that has them in its props stays
+  frozen, and the lockstep check catches one that does not run the whole path. Golden case
+  SweptEdgeBead.
+
+
+

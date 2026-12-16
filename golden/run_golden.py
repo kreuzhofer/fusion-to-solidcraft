@@ -1325,6 +1325,46 @@ def case_hollow_pipe():
     return doc, vol, 2
 
 
+def case_swept_edge_bead():
+    """A 40 x 20 x 10 block with a 3 x 3 square bead swept along its top back edge, the square
+    drawn on the plane x = 0 against the block's back face and joined to it."""
+    W, D, T, s = 40.0, 20.0, 10.0, 3.0
+
+    def body(v, faces, y1):
+        return {"name": "Body1", "solid": True, "visible": True, "volume_mm3": v, "faces": faces,
+                "bbox_mm": [[0.0, 0.0, 0.0], [W, y1, T]]}
+    sk2 = sketch_rect(s, s, name="Sketch2", x0=D, y0=T - s)
+    sk2["plane"] = {"name": "Plane1", "kind": "ConstructionPlane"}
+    sk2["transform"] = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+                        0.0, 0.0, 0.0, 1.0]
+    vol = W * D * T + s * s * W
+    edge = {"_": "edge", "edge": {"point": [W / 2, D, T], "length_mm": W, "curve": "Line3D",
+                                  "ends": [[0.0, D, T], [W, D, T]], "body": "Body1"}}
+    doc = design("SweptEdgeBead", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, D), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, D / 2], "area_mm2": W * D}],
+         "bodies_after": [body(W * D * T, 6, D)]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False, "sketch": sk2,
+         "bodies_after": [body(W * D * T, 6, D)]},
+        {"index": 3, "name": "Sweep1", "entity": "SweepFeature", "suppressed": False,
+         "operation": "0",
+         "profiles": [{"sketch": "Sketch2", "point": [D + s / 2, T - s / 2], "area_mm2": s * s}],
+         "bodies_after": [body(vol, 8, D + s)],
+         "x": {"props": {"type": "SweepFeature", "name": "Sweep1", "isSolid": True,
+                         "operation": 0, "orientation": 1, "profileScaling": 0,
+                         "guideSurfaces": {"_": "list", "type": "BRepFaceVector", "count": 0,
+                                           "items": []},
+                         "taperAngle": {"_": "parameter", "expression": "0.0 deg", "value": 0.0},
+                         "twistAngle": {"_": "parameter", "expression": "0.0 deg", "value": 0.0}},
+               "inputs": {"path": {"_": "list", "type": "Path", "count": 1,
+                                   "items": [{"_": "object", "type": "PathEntity",
+                                              "entity": edge, "isOpposedToEntity": False}]}}}}])
+    return doc, vol, 4
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1339,7 +1379,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_spline_jaw, case_pocket_start_offset, case_face_joins_neighbour,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
-         case_closed_shell, case_pattern_left_out, case_hollow_pipe]
+         case_closed_shell, case_pattern_left_out, case_hollow_pipe,
+         case_swept_edge_bead]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
