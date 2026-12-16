@@ -338,6 +338,8 @@ def emit_sketch(step, out, ctx):
     ctx.setdefault("fusion_frames", {})[sk.get("name")] = plane_frame(
         dict(sk, transform=sk["transform_local"]) if sk.get("transform_local") else sk)
     ctx.setdefault("curve_bounds", {})[sk.get("name")] = curve_bounds(curves)
+    # Fusion curve token -> the engine's curve id, for a feature that names curves (a pipe's path)
+    ctx.setdefault("curve_ids", {})[sk.get("name")] = dict(ids)
     ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
     ctx.setdefault("frames", {})[sk.get("name")] = (
         spec if isinstance(spec, dict) else PLANE_FRAMES.get(spec))
@@ -3071,6 +3073,45 @@ def emit_thread(step, out, ctx):
     return detail
 
 
+def emit_pipe(step, out, ctx):
+    """A pipe along sketch curves, round, over the whole path: solid.pipe along the same curves
+    with Fusion's diameter and, for a hollow one, its wall."""
+    x = _x(step)
+    pr = x.get("props") or {}
+    path = (x.get("inputs") or {}).get("path") or {}
+    items = path.get("items") or []
+    if not items or path.get("count", 0) > len(items):
+        raise Skip("pipe path was not recorded")
+    if pr.get("sectionType") not in (0, None):
+        raise Skip("pipe section of type {} is not round".format(pr.get("sectionType")))
+    dist = pr.get("distanceOne")
+    if not isinstance(dist, dict) or abs((dist.get("value") or 0.0) - 1.0) > 1e-9:
+        raise Skip("pipe runs along part of its path only")
+    ents = [it.get("entity") or {} for it in items]
+    sketches = {e.get("sketch") for e in ents}
+    if any(e.get("_") != "sketch_entity" or not e.get("token") for e in ents) or len(sketches) != 1:
+        raise Skip("pipe path is not curves of one sketch")
+    name = sketches.pop()
+    if name not in ctx["sketches"]:
+        raise Skip("needs sketch {}, which was not translated".format(name))
+    ids = (ctx.get("curve_ids") or {}).get(name) or {}
+    curves = [ids.get(e["token"]) for e in ents]
+    if not all(curves):
+        raise Skip("a curve of the pipe's path is not in the rebuilt sketch")
+    size = pr.get("sectionSize")
+    if not isinstance(size, dict) or not size.get("expression"):
+        raise Skip("pipe size was not recorded")
+    params = {"path_sketch": (ctx.get("sc_sketch") or {}).get(name), "path": curves,
+              "diameter": size["expression"], "operation": op_of(step)}
+    if pr.get("isHollow"):
+        wall = pr.get("sectionThickness")
+        if not isinstance(wall, dict) or not wall.get("expression"):
+            raise Skip("hollow pipe's wall was not recorded")
+        params["wall"] = wall["expression"]
+    out.append({"command": "solid.pipe", "params": params})
+    return {"path": len(curves)}
+
+
 def _import_name(step, k=0):
     """A name of its own for the component an import makes. Left alone it is named after the
     file's product, which is the design or one of its components: several imports then share a
@@ -4182,6 +4223,7 @@ HANDLERS = {
     "CircularPatternFeature": emit_circ_pattern,
     "LoftFeature": emit_loft,
     "ThreadFeature": emit_thread,
+    "PipeFeature": emit_pipe,
     "SphereFeature": emit_sphere,
     "TorusFeature": emit_torus,
     "Feature": emit_untyped,

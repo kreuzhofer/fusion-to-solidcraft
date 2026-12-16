@@ -932,6 +932,41 @@ def case_pattern_left_out():
     return doc, W * H * T - 4 * slot, 5
 
 
+def case_hollow_pipe():
+    """A tube 6 mm across with 1 mm walls along a 30 mm line and a quarter arc of 20 mm radius
+    after it, drawn in one sketch: the cross-section times the path's length (Pappus)."""
+    L, R = 30.0, 20.0
+    vol = math.pi * (3.0 ** 2 - 2.0 ** 2) * (L + math.pi * R / 2.0)
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "curves": [{"type": "line", "construction": False, "token": "t1",
+                      "start": [0.0, 0.0], "end": [L, 0.0]},
+                     {"type": "arc", "construction": False, "token": "t2", "center": [L, R],
+                      "start": [L, 0.0], "end": [L + R, R], "radius_mm": R}],
+          "constraints": [], "dimensions": [], "profile_count": 0}
+
+    def piece(tok, kind):
+        return {"_": "object", "type": "PathEntity",
+                "entity": {"_": "sketch_entity", "type": kind, "token": tok, "sketch": "Sketch1"}}
+    after = [{"name": "Body1", "solid": True, "visible": True, "volume_mm3": vol,
+              "bbox_mm": [[0.0, -3.0, -3.0], [L + R + 3.0, R, 3.0]]}]
+    doc = design("HollowPipe", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk,
+         "bodies_after": []},
+        {"index": 1, "name": "Pipe1", "entity": "PipeFeature", "suppressed": False,
+         "operation": 3, "bodies_after": after,
+         "x": {"props": {"type": "PipeFeature", "name": "Pipe1", "isHollow": True,
+                         "sectionType": 0, "operation": 3,
+                         "distanceOne": {"_": "parameter", "expression": "1", "value": 1.0},
+                         "sectionSize": {"_": "parameter", "expression": "6 mm", "value": 0.6},
+                         "sectionThickness": {"_": "parameter", "expression": "1 mm",
+                                              "value": 0.1}},
+               "body_count": 1,
+               "inputs": {"path": {"_": "list", "type": "Path", "count": 2,
+                                   "items": [piece("t1", "SketchLine"),
+                                             piece("t2", "SketchArc")]}}}}])
+    return doc, vol, 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -941,7 +976,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
          case_moved_occurrence, case_captured_position,
-         case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread, case_closed_shell, case_pattern_left_out]
+         case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
+         case_closed_shell, case_pattern_left_out, case_hollow_pipe]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

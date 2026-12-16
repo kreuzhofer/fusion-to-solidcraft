@@ -307,3 +307,6 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   last copy on each side (a die's pips at -40, 0 and 40 mm for 3 over 40 mm), not over both. The
   pattern as written before stays as the fallback. One die design rebuilds all 5 of its patterns
   (now exact). Golden case PatternLeftOut.
+
+- Pipes along curves of one sketch, round, over the whole path, are translated as `solid.pipe`
+  (diameter, and the wall of a hollow one). Golden case HollowPipe.
