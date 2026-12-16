@@ -1447,6 +1447,22 @@ def emit_chamfer(step, out, ctx):
         out[mark:] = ways[0]
         detail["fallbacks"] = [ways[1], plain]
         detail["chamfer_shape"] = "angle" if any(s and s[1] for s in shapes) else "two distances"
+        return detail
+    # Crosslink 17 Dec. As for fillets (see _round_face_edges), the extractor recorded for some
+    # edges a point on none (the corner a rounded corner's rim stood in for: "is equally near 2
+    # edges, 4.151 mm from each"). The bevel faces Fusion made are recorded: each lies along the
+    # edge it replaced, its point within the chamfer's distance of that edge, so a point on each
+    # face picks the edges Fusion bevelled (the step check says whether it did). Tried after the
+    # picks as recorded, for a chamfer of one equal distance.
+    plain = list(out[mark:])
+    bevels = [f.get("point") for f in (step.get("x") or {}).get("faces") or []
+              if (f.get("surface") or {}).get("type") in ("Plane", "Cone") and f.get("point")]
+    if bevels and not any(shapes) and len({json.dumps(c["params"], sort_keys=True)
+                                            for c in [dict(c, params=dict(c["params"], edges=None))
+                                                      for c in plain]}) == 1:
+        way = [dict(plain[0], params=dict(plain[0]["params"], edges=[list(p) for p in bevels]))]
+        if way != plain:
+            detail["fallbacks"] = [way]
     return detail
 
 
@@ -2533,7 +2549,10 @@ def occurrence_worlds(doc):
 
 OCC_MOVERS = ("Snapshot", "Joint", "AsBuiltJoint", "RigidGroup")
 PLACED_KINDS = ("Sketch", "BoxFeature", "CylinderFeature", "SphereFeature", "HoleFeature",
-                "MoveFeature", "RectangularPatternFeature", "ShellFeature")
+                "MoveFeature", "RectangularPatternFeature", "ShellFeature",
+                # 17 Dec: their edge picks are in the design's coordinates already, the faces
+                # they made (read for the picks Fusion did not record well) in the component's
+                "FilletFeature", "ChamferFeature")
 
 
 def _m_mul(a, b):

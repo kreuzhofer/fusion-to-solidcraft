@@ -430,5 +430,12 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
     a round face of the step replaced, picked in its middle (the face's box carried onto the
     edge), one command per radius as above, without tangent chains where Fusion rounded the
     sets without them (1 step in one test design). Golden case TwoEdgesOnePick.
+  - A chamfer of one equal distance whose recorded pick lies on no edge (the corner a rounded
+    corner's rim stood in for, "is equally near 2 edges") is tried again with a point on each
+    bevel face Fusion made: each lies within the chamfer's distance of the edge it replaced.
+    In a component placed elsewhere, the faces a fillet or chamfer made are carried into the
+    design's coordinates first, as its picks are (they were read in the component's). Golden
+    case ChamferOffTheRim.
   - On the test designs (SolidCraft 0.66): one design now exact (2 frozen fillets fewer), one
-    with a frozen fillet fewer.
+    with a frozen fillet fewer; in a third the chamfer rebuilds but a mirror after it is now
+    frozen instead (SMLib's check refuses the rebuilt body there), so its counts stay the same.
