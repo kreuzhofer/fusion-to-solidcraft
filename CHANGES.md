@@ -177,3 +177,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   SolidCraft 0.62 to 0.66 read a 6 MB state file in over 5 minutes with the default reader (0.59:
   88 s); cadmpeg reads it in 6 s, the same bodies. On 30 sampled state files cadmpeg gave the
   same bodies for 28 and open shells for 2, which the check sends back to the default reader.
+
+- An Offset Faces (Press Pull on faces) step picks its faces on the bodies Fusion moved them on: one
+  `solid.offset_face` per body, each naming its body, with the command as before kept as the fallback. Without the
+  body, SolidCraft refused faces of two bodies in one command ("no face at" the second body's point), and a point
+  on the faces where two bodies touch (the halves of a split, a body and the copy it was cut from) went to the wrong
+  body or was refused ("on Body1 and Body1 (1) at once"). Golden case OffsetFacesTwoBodies.

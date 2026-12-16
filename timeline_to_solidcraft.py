@@ -1026,20 +1026,50 @@ def emit_offset_faces(step, out, ctx):
     # Crosslink 2026-11-15: prefer the faces read before the step. The older points lie on the
     # faces after they moved, where the rebuild has nothing yet.
     ins = ((step.get("x") or {}).get("inputs") or {}).get("inputFaces")
+    read_before = False
     if isinstance(ins, dict) and ins.get("_") == "list" and ins.get("items") and \
             ins.get("count") == len(ins["items"]):
         before = [it["face"].get("point") for it in ins["items"]
                   if isinstance(it, dict) and it.get("_") == "face"]
         if len(before) == len(ins["items"]) and all(before):
-            pts = before
+            pts, read_before = before, True
     if not pts:
         raise Skip("no face geometry captured ({} faces referenced)".format(
             step.get("face_count", "?")))
     d = expr(step.get("distance"))
     if not d:
         raise Skip("no offset distance expression")
-    out.append({"command": "solid.offset_face", "params": {"faces": pts, "distance": d}})
-    return {"faces": len(pts)}
+    plain = [{"command": "solid.offset_face", "params": {"faces": pts, "distance": d}}]
+    aimed = _offset_by_body(ins, pts, d, ctx) if read_before else None
+    if not aimed or aimed == plain:
+        out.extend(plain)
+        return {"faces": len(pts)}
+    # 16 Dec: the faces are picked on the bodies Fusion moved them on. Without `body` a point on
+    # two bodies at once (the faces where two halves of a split touch, a body and the copy it was
+    # cut from) went to the wrong one or was refused ("on Body1 and Body1 (1) at once"), and the
+    # faces of two bodies in one command were refused ("no face at" the second body's point).
+    out.extend(aimed)
+    return {"faces": len(pts), "face_bodies": len(aimed), "fallback": plain}
+
+
+def _offset_by_body(ins, pts, d, ctx):
+    """One solid.offset_face per Fusion body the faces were on, each naming the rebuild's body,
+    or None when a body has no single counterpart in the rebuild."""
+    names, groups = ctx.get("names") or {}, ctx.get("groups") or {}
+    by = []
+    for it, p in zip(ins["items"], pts):
+        fb = it["face"].get("body")
+        got = names.get(fb) if fb else None
+        if not got or len(groups.get(fb) or [got]) != 1:
+            return None
+        for b, faces in by:
+            if b == got:
+                faces.append(p)
+                break
+        else:
+            by.append((got, [p]))
+    return [{"command": "solid.offset_face", "params": {"faces": faces, "distance": d, "body": b}}
+            for b, faces in by]
 
 
 # ---------------------------------------------------------------------------

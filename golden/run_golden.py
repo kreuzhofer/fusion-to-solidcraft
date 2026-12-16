@@ -352,11 +352,51 @@ def case_join_apart_piece():
                "face_count": 3, "faces": [wall] + caps}}])
     return doc, 16000.0 + pin, 5
 
+
+def case_offset_faces_two_bodies():
+    """One Press Pull moves a face of each of two plates. SolidCraft's offset takes the faces of
+    one body per command: the faces are offset per body, each naming its body."""
+    def plate(name, x0, y0=0.0):
+        return {"name": name, "solid": True, "visible": True, "faces": 6,
+                "bbox_mm": [[x0, y0, 0.0], [x0 + 40.0, 20.0, 10.0]],
+                "volume_mm3": 40.0 * (20.0 - y0) * 10.0}
+
+    def front(body, x0, y):
+        return {"surface": {"type": "Plane", "origin": [x0, y, 0.0], "normal": [0.0, 1.0, 0.0]},
+                "point": [x0 + 20.0, y, 5.0], "area_mm2": 400.0, "body": body,
+                "bbox_mm": [[x0, y, 0.0], [x0 + 40.0, y, 10.0]]}
+    one, two = plate("Body1", 0.0), plate("Body2", 60.0)
+    doc = design("OffsetFacesTwoBodies", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0, name="Sketch2", x0=60.0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [80.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one, two]},
+        {"index": 4, "name": "OffsetFaces1", "entity": "OffsetFacesFeature", "suppressed": False,
+         "distance": {"expression": "-2 mm", "value_mm": -2.0},
+         "bodies_after": [plate("Body1", 0.0, 2.0), plate("Body2", 60.0, 2.0)],
+         "x": {"props": {"type": "OffsetFacesFeature", "name": "OffsetFaces1"},
+               "face_count": 2, "faces": [front("Body1", 0.0, 2.0), front("Body2", 60.0, 2.0)],
+               "inputs": {"inputFaces": {"_": "list", "type": "BRepFaceVector", "count": 2, "items": [
+                   {"_": "face", "face": front("Body1", 0.0, 0.0)},
+                   {"_": "face", "face": front("Body2", 60.0, 0.0)}]}}}}])
+    return doc, 2 * 40.0 * 18.0 * 10.0, 5
+
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
          case_hole_follows_face,
-         case_sketch_after_face_extrude, case_join_apart_piece]
+         case_sketch_after_face_extrude, case_join_apart_piece,
+         case_offset_faces_two_bodies]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
