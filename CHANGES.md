@@ -305,3 +305,12 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   wall into the hollow behind it": the inside and outside corner of a thin wall) is tried one edge
   at a time, in reverse order and then in the order given (2 more steps in one test design).
   Golden case TubeCornerRounds.
+
+- A sketch moved onto a face after the translation (`attach_faces`) must leave the bodies as
+  they were also just before the first frozen step or removal after it, not only at the end
+  (16 Dec). A frozen step puts Fusion's own bodies in, so the end looked the same whatever the
+  steps in between built: in one design the attached sketch sat elsewhere on its face, its cut
+  removed nothing, and the steps up to the frozen one were reported as checked although the
+  saved script did not build them. Such an attachment is now left out.
+- An import's volume offset is kept as a share of the body's volume, not in mm3 (16 Dec), so
+  a body that a later step makes much smaller carries a correspondingly smaller correction.

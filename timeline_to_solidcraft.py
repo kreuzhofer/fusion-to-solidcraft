@@ -2782,7 +2782,11 @@ class Names(dict):
 # kernels measure them apart (an IO shield in an assembly: same extent, 1510.3 against 1506.2 mm3,
 # 0.27 %). When such a body is first paired, the difference is written down per rebuilt body name;
 # later checks subtract it, so a step that really changes the body is still held to the strict
-# limit. Thread id -> {rebuilt body name: SolidCraft volume minus Fusion volume}.
+# limit. Thread id -> {rebuilt body name: (SolidCraft volume minus Fusion volume) / SolidCraft volume}.
+# 16 Dec: as a share of the body, not in mm3. A lofted body came in 0.21 % (4,400 mm3) apart; a
+# shell then cut it to a twelfth of that volume, and the same 4,400 mm3 were 2.4 % of the shelled
+# body: enough to hide a later cut that removed nothing at all. A body that shrinks now carries
+# a correspondingly smaller correction.
 vol_offset = {}
 IMPORT_VOLUME_TOL = 5e-3     # pairing a body straight out of Fusion's state file
 
@@ -2792,7 +2796,7 @@ def _sv(sb):
     v = sb.get("volume_mm3")
     if v is None:
         return None
-    return v - (vol_offset.get(threading.get_ident()) or {}).get(sb.get("name"), 0.0)
+    return v * (1.0 - (vol_offset.get(threading.get_ident()) or {}).get(sb.get("name"), 0.0))
 
 
 def match_bodies(fusion, built, fresh=()):
@@ -4054,8 +4058,8 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
             v = (by_name.get(pair[0]) or {}).get("volume_mm3")
             if v is not None:
                 # also 0: a new body may take the name of one that had an offset
-                off[pair[0]] = v - fb["volume_mm3"]
-                if abs(off[pair[0]]) > 1e-9:
+                off[pair[0]] = (v - fb["volume_mm3"]) / v if v else 0.0
+                if abs(off[pair[0]]) > 1e-12:
                     rec["volume_offsets"] = rec.get("volume_offsets", 0) + 1
     if rec.get("lockstep") and not rec["lockstep"].get("ok"):
         # what the step's own build got wrong, before Fusion's state replaced it
@@ -4968,6 +4972,16 @@ def attach_faces(cmds, cli):
             # used to take all the others of the design down with it)
             if not _same_sig(before, _body_sig(cli, trial)):
                 why["bodies differ with it"] += 1
+                continue
+            # 16 Dec: and not only at the end. A frozen step later on puts Fusion's own bodies
+            # in, and the end then looks the same whatever the steps in between built: one
+            # sketch sat 2.4 % of a body off on its face, its cut removed nothing, and the steps
+            # up to the frozen one were reported as checked. So the bodies must also be the same
+            # just before the first command after the sketch that replaces or removes bodies.
+            m = next((k for k in range(i + 1, len(new))
+                      if new[k]["command"] in ("file.insert_step", "solid.remove")), None)
+            if m is not None and not _same_sig(_body_sig(cli, new[:m]), _body_sig(cli, trial[:m + 1])):
+                why["bodies differ with it before a frozen step"] += 1
                 continue
             new = trial
             shift += 1
