@@ -1155,7 +1155,114 @@ def _new_or_join(step, ctx):
 AXES = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
 
 
+def _box_from_faces(step, ctx, op):
+    """Corner and size of a box primitive, read from the faces it left.
+
+    A joined box keeps only the faces outside the body it joins, and a face that lies in one plane
+    with a face of that body is merged into it (it reaches beyond the box). A cut box keeps only
+    the faces inside the body. Across an axis with a face at both ends, those faces are the ends.
+    An end without a face: for a join it is where the box's other faces end first (the merged ones
+    reach further); for a cut, where they end last, and where the box left one face only across
+    that axis, the body it cut lost what lay beyond it up to where that body reached before."""
+    x = _x(step)
+    recs = x.get("faces") or []
+    if not recs or len(recs) != x.get("face_count"):
+        raise Skip("box faces were not all recorded")
+    if any(f["surface"].get("type") != "Plane" for f in recs):
+        raise Skip("box made faces that are not planes")
+    pos, ext = [[], [], []], [[], [], []]
+    for f in recs:
+        n, bb = f["surface"].get("normal") or [], f.get("bbox_mm")
+        if not bb or len(n) != 3:
+            raise Skip("box face has no extent recorded")
+        k = max(range(3), key=lambda i: abs(n[i]))
+        if abs(abs(n[k]) - 1.0) > 1e-9:
+            raise Skip("box is turned against the world axes")
+        v = f["surface"]["origin"][k]
+        if not any(abs(v - p) < 1e-6 for p in pos[k]):
+            pos[k].append(v)
+        for i in range(3):
+            if i != k:
+                ext[i].append((bb[0][i], bb[1][i]))
+    lo, hi = [None] * 3, [None] * 3
+    before = {b.get("name"): b for b in ctx.get("fusion_bodies") or [] if b.get("name")}
+    after = [b for b in step.get("bodies_after") or [] if b.get("solid") is not False]
+    changed = [(before[b["name"]], b) for b in after if b.get("name") in before and
+               abs((b.get("volume_mm3") or 0) - (before[b["name"]].get("volume_mm3") or 0)) > 1e-6]
+    for k in range(3):
+        if len(pos[k]) > 2:
+            raise Skip("box faces lie in more than two planes across one axis")
+        if len(pos[k]) == 2:
+            lo[k], hi[k] = min(pos[k]), max(pos[k])
+            continue
+        if not ext[k]:
+            if op != "cut" or len(pos[k]) != 1 or not changed:
+                raise Skip("box extent cannot be read from its faces")
+            p = pos[k][0]
+            # the side the cut body lost: its extent shrank there
+            lost_hi = [b0["bbox_mm"][1][k] for b0, b1 in changed
+                       if b0.get("bbox_mm") and b1.get("bbox_mm") and
+                       b1["bbox_mm"][1][k] < b0["bbox_mm"][1][k] - 1e-6 and abs(b1["bbox_mm"][1][k] - p) < 1e-6]
+            lost_lo = [b0["bbox_mm"][0][k] for b0, b1 in changed
+                       if b0.get("bbox_mm") and b1.get("bbox_mm") and
+                       b1["bbox_mm"][0][k] > b0["bbox_mm"][0][k] + 1e-6 and abs(b1["bbox_mm"][0][k] - p) < 1e-6]
+            if bool(lost_hi) == bool(lost_lo):
+                raise Skip("box extent cannot be read from its faces")
+            lo[k], hi[k] = (p, max(lost_hi)) if lost_hi else (min(lost_lo), p)
+            continue
+        lows, highs = [e[0] for e in ext[k]], [e[1] for e in ext[k]]
+        if op == "cut":
+            a, b = min(lows), max(highs)
+        else:
+            a, b = max(lows), min(highs)
+        if pos[k]:
+            p = pos[k][0]
+            if abs(p - a) < 1e-6 or abs(p - min(lows)) < 1e-6:
+                a = p
+            elif abs(p - b) < 1e-6 or abs(p - max(highs)) < 1e-6:
+                b = p
+            else:
+                raise Skip("box face lies off the extent of its other faces")
+        lo[k], hi[k] = a, b
+    if any(hi[k] - lo[k] < 1e-9 for k in range(3)):
+        raise Skip("box has no extent across an axis")
+    return lo, hi
+
+
 def emit_box(step, out, ctx):
+    return _read_primitive(step, out, ctx, _emit_box_old, _box_command)
+
+
+def _box_command(step, ctx):
+    op = _new_or_join(step, ctx)
+    lo, hi = _box_from_faces(step, ctx, op)
+    size = [round(hi[k] - lo[k], 9) for k in range(3)]
+    _too_small(step, ctx, size[0] * size[1] * size[2], "box")
+    return {"command": "solid.box", "params": {
+        "length": "{} mm".format(size[0]), "width": "{} mm".format(size[1]),
+        "height": "{} mm".format(size[2]), "corner": [round(v, 9) for v in lo],
+        "operation": op}}, {"size_mm": size, "operation": op}
+
+
+def _read_primitive(step, out, ctx, emit_old, read_new):
+    """The primitive as read from its faces now; where that reading differs from the one
+    before, the one before stays as the fallback, and where nothing can be read now, it is used."""
+    old, old_detail = [], None
+    try:
+        old_detail = emit_old(step, old, ctx)
+    except Skip:
+        old = None
+    try:
+        cmd, detail = read_new(step, ctx)
+    except Skip:
+        if old is None:
+            raise
+        out.extend(old)
+        return old_detail
+    return _primitive_out(step, ctx, out, cmd, old, detail)
+
+
+def _emit_box_old(step, out, ctx):
     x = _x(step)
     planes = [f["surface"] for f in x.get("faces") or [] if f["surface"].get("type") == "Plane"]
     if len(planes) != len(x.get("faces") or []) or x.get("face_count") not in (5, 6) or \
@@ -1185,7 +1292,172 @@ def emit_box(step, out, ctx):
     return {"size_mm": size, "operation": op}
 
 
+def _unit(v):
+    ln = sum(c * c for c in v) ** 0.5
+    return [c / ln for c in v] if ln > 1e-12 else None
+
+
+def _dot(a, b):
+    return sum(p * q for p, q in zip(a, b))
+
+
+def _cylinder_from_faces(x):
+    """Radius, axis and the stretch along it of a cylinder primitive, read from the faces it left.
+
+    Fusion records no size for a primitive, only the faces it made. A cut or join leaves only part
+    of them: a wall split where a body runs across it, no cap where the cylinder runs out of the
+    body it cuts or into the body it joins, a cap merged into a body's face. The cylinder is the
+    smallest one that holds every wall piece and every cap; a stretch where Fusion left no face is
+    where the cylinder lies in (join) or outside (cut) the body, so it changes nothing there.
+    Returns (origin, axis, radius, t0, t1) with the cylinder from origin + t0 * axis to t1."""
+    recs = x.get("faces") or []
+    if not recs or len(recs) != x.get("face_count"):
+        raise Skip("cylinder faces were not all recorded")
+    walls = [f for f in recs if f["surface"].get("type") == "Cylinder"]
+    planes = [f for f in recs if f["surface"].get("type") == "Plane"]
+    if len(walls) + len(planes) != len(recs):
+        raise Skip("cylinder made faces that are neither its wall nor its caps")
+    if walls:
+        s0 = walls[0]["surface"]
+        o, a, r = s0["origin"], _unit(s0["axis"]), s0["radius_mm"]
+        for w in walls[1:]:
+            s = w["surface"]
+            d = [p - q for p, q in zip(s["origin"], o)]
+            off = [d[k] - _dot(d, a) * a[k] for k in range(3)]
+            if abs(s["radius_mm"] - r) > 1e-6 or abs(abs(_dot(_unit(s["axis"]), a)) - 1.0) > 1e-9 \
+                    or _dot(off, off) ** 0.5 > 1e-6:
+                raise Skip("cylinder walls of more than one cylinder")
+    else:
+        # No wall left (a short pin joined between two faces): a cap that is a whole disc
+        # gives the radius and the axis.
+        o = a = r = None
+        for pl in planes:
+            n, bb = _unit(pl["surface"].get("normal") or []), pl.get("bbox_mm")
+            if not n or not bb or not pl.get("area_mm2"):
+                continue
+            rr = (pl["area_mm2"] / math.pi) ** 0.5
+            # a disc of radius rr facing n spans 2 rr sqrt(1 - n_k^2) along each world axis
+            if all(abs((bb[1][k] - bb[0][k]) - 2 * rr * (1 - n[k] ** 2) ** 0.5) <= 1e-4 * max(1.0, rr)
+                   for k in range(3)):
+                o, a, r = [(bb[0][k] + bb[1][k]) / 2 for k in range(3)], n, rr
+                break
+        if o is None:
+            raise Skip("cylinder left no wall and no whole cap")
+    if r is None or r < 1e-9 or a is None:
+        raise Skip("cylinder has no radius")
+    ts, flat = [], []
+    for w in walls:
+        bb = w.get("bbox_mm")
+        if not bb:
+            raise Skip("cylinder wall has no extent recorded")
+        k = max(range(3), key=lambda i: abs(a[i]))
+        sk = (1.0 - a[k] ** 2) ** 0.5
+        # Along a world axis the wall's extent is its stretch. Turned, a wall piece that is
+        # whole around reaches r sqrt(1 - a_k^2) further than its end circles do.
+        lo, hi = bb[0][k] - o[k], bb[1][k] - o[k]
+        if sk > 1e-9:
+            lo, hi = lo + r * sk, hi - r * sk
+        t = sorted([lo / a[k], hi / a[k]])
+        if sk > 1e-9 and abs(w.get("area_mm2", 0) - 2 * math.pi * r * (t[1] - t[0])) > \
+                1e-4 * max(1.0, w.get("area_mm2", 0)):
+            raise Skip("turned cylinder wall is not whole around")
+        ts += t
+    for pl in planes:
+        n = _unit(pl["surface"].get("normal") or [])
+        if not n or abs(abs(_dot(n, a)) - 1.0) > 1e-9:
+            raise Skip("cylinder face is a plane across its axis")
+        t = _dot([p - q for p, q in zip(pl["surface"]["origin"], o)], a)
+        bb = pl.get("bbox_mm")
+        # a cap lies within the cylinder's disc; a plane wider than that is a face of the body
+        # the cylinder ends on (it was merged into it)
+        ctr = [(bb[0][k] + bb[1][k]) / 2 for k in range(3)] if bb else None
+        if ctr is not None:
+            d = [p - q for p, q in zip(ctr, o)]
+            d = [d[k] - _dot(d, a) * a[k] for k in range(3)]
+        cap = ctr is not None and _dot(d, d) ** 0.5 <= r + 1e-6 and all(
+            (bb[1][k] - bb[0][k]) <= 2 * r * (1 - a[k] ** 2) ** 0.5 + 1e-6 for k in range(3))
+        (ts if cap else flat).append(t)
+    if not walls:
+        ts += flat                       # without a wall, the face it ends on is the other end
+    if len(ts) < 2 or max(ts) - min(ts) < 1e-9:
+        raise Skip("cylinder has no height")
+    return o, a, r, min(ts), max(ts)
+
+
 def emit_cylinder(step, out, ctx):
+    return _read_primitive(step, out, ctx, _emit_cylinder_old, _cylinder_command)
+
+
+def _cylinder_command(step, ctx):
+    o, a, r, t0, t1 = _cylinder_from_faces(_x(step))
+    height = t1 - t0
+    base = [round(o[k] + t0 * a[k], 9) for k in range(3)]
+    op = _new_or_join(step, ctx)
+    _too_small(step, ctx, math.pi * r * r * height, "cylinder")
+    cmd = {"command": "solid.cylinder", "params": {
+        "radius": "{} mm".format(round(r, 9)), "height": "{} mm".format(round(height, 9)),
+        "base": base, "axis": [round(v, 9) for v in a], "operation": op}}
+    return cmd, {"radius_mm": round(r, 9), "height_mm": round(height, 9), "operation": op}
+
+
+def _volume_change(step, ctx):
+    """The volume Fusion added (+) or removed (-) at this step, when the same bodies stand
+    before and after it; else None."""
+    before = [b for b in ctx.get("fusion_bodies") or []]
+    after = [b for b in step.get("bodies_after") or [] if b.get("solid") is not False] \
+        if isinstance(step.get("bodies_after"), list) else None
+    if not after or not before:
+        return None
+    bn, an = [b.get("name") for b in before], [b.get("name") for b in after]
+    if None in bn or len(set(bn)) != len(bn) or sorted(bn) != sorted(an):
+        return None
+    return sum(b.get("volume_mm3") or 0 for b in after) - sum(b.get("volume_mm3") or 0 for b in before)
+
+
+def _too_small(step, ctx, volume, what):
+    """A primitive cannot add or remove more than its own volume: a reading that would have to
+    is wrong."""
+    dv = _volume_change(step, ctx)
+    if dv is not None and abs(dv) > volume * (1 + 1e-6) + 1e-6:
+        raise Skip("{} read from its faces ({:.3f} mm3) is smaller than the {:.3f} mm3 Fusion "
+                   "{}".format(what, volume, abs(dv), "added" if dv > 0 else "removed"))
+
+
+def _primitive_out(step, ctx, out, cmd, old, detail):
+    """Write a primitive read from its faces. Where the reading before (`old`) differs, it stays
+    as the fallback, each aimed at the bodies Fusion changed where it can be (the step loop does
+    that by itself only for a step without a fallback)."""
+    if old and not _same_command(old[0], cmd):
+        detail["fallback"] = _with_targets(step, old, ctx) or old
+        aimed = _with_targets(step, [cmd], ctx)
+        if aimed:
+            detail["targets_from_fusion"] = len(aimed[0]["params"]["targets"])
+        out.extend(aimed or [cmd])
+    else:
+        out.append(cmd)
+    return detail
+
+
+def _same_command(c1, c2):
+    if c1.get("command") != c2.get("command"):
+        return False
+    p, q = c1["params"], c2["params"]
+    if set(p) != set(q):
+        return False
+    for k in p:
+        u, v = p[k], q[k]
+        if isinstance(u, list):
+            if len(u) != len(v) or any(abs(a - b) > 1e-6 for a, b in zip(u, v)):
+                return False
+        elif isinstance(u, str) and u.endswith(" mm") and isinstance(v, str) and v.endswith(" mm"):
+            if abs(float(u.split()[0]) - float(v.split()[0])) > 1e-6:
+                return False
+        elif u != v:
+            return False
+    return True
+
+
+def _emit_cylinder_old(step, out, ctx):
     x = _x(step)
     faces = [f["surface"] for f in x.get("faces") or []]
     cyl = [f for f in faces if f.get("type") == "Cylinder"]
@@ -1225,6 +1497,30 @@ def emit_sphere(step, out, ctx):
         "radius": "{} mm".format(round(sph[0]["radius_mm"], 9)),
         "center": [round(v, 9) for v in sph[0]["origin"]], "operation": op}})
     return {"radius_mm": sph[0]["radius_mm"], "operation": op}
+
+
+def emit_torus(step, out, ctx):
+    """A torus primitive. Fusion records no size for it, only its faces: the torus face gives
+    centre, axis and both radii. Only a torus left whole is read (pieces of one cut by a body
+    would need their extent around the axis)."""
+    x = _x(step)
+    recs = x.get("faces") or []
+    if len(recs) != 1 or x.get("face_count") != 1 or recs[0]["surface"].get("type") != "Torus":
+        raise Skip("torus faces are not one whole torus")
+    t = recs[0]["surface"]
+    big, small, a = t.get("major_radius_mm"), t.get("minor_radius_mm"), _unit(t.get("axis") or [])
+    if not big or not small or not a or not t.get("origin") or small >= big:
+        raise Skip("torus radii or axis are not recorded")
+    full = 4 * math.pi ** 2 * big * small
+    if abs((recs[0].get("area_mm2") or 0) - full) > 1e-6 * full:
+        raise Skip("torus face is not whole")
+    op = _new_or_join(step, ctx)
+    _too_small(step, ctx, 2 * math.pi ** 2 * big * small ** 2, "torus")
+    out.append({"command": "solid.torus", "params": {
+        "major": "{} mm".format(round(big, 9)), "minor": "{} mm".format(round(small, 9)),
+        "center": [round(v, 9) for v in t["origin"]], "axis": [round(v, 12) for v in a],
+        "operation": op}})
+    return {"major_mm": big, "minor_mm": small, "operation": op}
 
 
 def emit_occurrence(step, out, ctx):
@@ -2897,6 +3193,7 @@ HANDLERS = {
     "RectangularPatternFeature": emit_rect_pattern,
     "CircularPatternFeature": emit_circ_pattern,
     "SphereFeature": emit_sphere,
+    "TorusFeature": emit_torus,
     "Feature": emit_untyped,
     "Occurrence": emit_occurrence,
     "BaseFeature": emit_state_step,

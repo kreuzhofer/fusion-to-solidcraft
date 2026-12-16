@@ -199,3 +199,22 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   it replaced. On SolidCraft 0.66 this gives back 2 holes on a converted mesh and 3 extrudes and 2
   holes on an assembly that the cadmpeg change had frozen. No golden case: the failing bodies
   come from converted meshes and have not been reproduced with an invented shape.
+
+- A cylinder primitive is read from whatever faces Fusion left of it: wall pieces of one radius
+  (a cut through two bodies leaves one in each), caps, or only a cap that is a whole disc. The
+  cylinder is the smallest that holds every wall piece and cap; a plane wider than the cylinder's
+  disc is a face of the body it ends on and no longer sets its height (a boss joined onto a
+  drilled plate filled the hole). Where the old reading differs, it stays as the fallback. An
+  offline check over the library (the cylinder's volume against the volume Fusion added or
+  removed at that step, no build) finds 169 of 231 cylinder steps exact, before 113; 62 steps
+  could not be read at all before, 2 now. Golden cases CutThroughTwoPlates, BossOnDrilledPlate.
+
+- A box primitive is read from the faces Fusion left of it as well. Across an axis with a face at
+  both ends, those are the ends. An end without a face: for a join, where the box's other faces
+  end first (a face in one plane with a face of the body it joins is merged and reaches beyond
+  the box); for a cut, where they end last, and where only one face is left across an axis, the
+  cut body lost what lay beyond it. A box or cylinder read smaller than the volume Fusion added
+  or removed at that step is not used. Offline over the library: 74 of 86 box steps exact, before
+  64; 22 could not be read before, 9 now. Golden case BlockAndSlot.
+- `TorusFeature` is translated (`solid.torus`) when the torus is left whole: its face gives
+  centre, axis and both radii. Golden case TorusRing.

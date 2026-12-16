@@ -407,13 +407,147 @@ def case_step_takes_body_away():
          "bodies_after": [block("Body1", 0.0, 15.0)]}])
     return doc, 12000.0, 5
 
+def box_step(index, name, lo, hi, bodies_after, body="Body1"):
+    """A box primitive with all six faces, as the extractor records it."""
+    faces = []
+    for k in range(3):
+        for end, sign in ((lo, -1.0), (hi, 1.0)):
+            n = [0.0, 0.0, 0.0]
+            n[k] = sign
+            o = [(lo[i] + hi[i]) / 2 for i in range(3)]
+            o[k] = end[k]
+            bb = [list(lo), list(hi)]
+            bb[0][k] = bb[1][k] = end[k]
+            a, b = [i for i in range(3) if i != k]
+            faces.append({"surface": {"type": "Plane", "origin": o, "normal": n}, "point": o,
+                          "area_mm2": (hi[a] - lo[a]) * (hi[b] - lo[b]), "body": body,
+                          "bbox_mm": bb})
+    return {"index": index, "name": name, "entity": "BoxFeature", "suppressed": False,
+            "bodies_after": bodies_after,
+            "x": {"props": {"type": "BoxFeature", "name": name}, "face_count": 6, "faces": faces}}
+
+
+def cyl_wall(c, r, z0, z1, body):
+    return {"surface": {"type": "Cylinder", "origin": [c[0], c[1], (z0 + z1) / 2],
+                        "axis": [0.0, 0.0, 1.0], "radius_mm": r},
+            "point": [c[0] + r, c[1], (z0 + z1) / 2], "area_mm2": 2 * math.pi * r * (z1 - z0),
+            "body": body, "bbox_mm": [[c[0] - r, c[1] - r, z0], [c[0] + r, c[1] + r, z1]]}
+
+
+def cyl_step(index, name, faces, bodies_after):
+    return {"index": index, "name": name, "entity": "CylinderFeature", "suppressed": False,
+            "bodies_after": bodies_after,
+            "x": {"props": {"type": "CylinderFeature", "name": name},
+                  "face_count": len(faces), "faces": faces}}
+
+
+def solid(name, lo, hi, volume, faces=6):
+    return {"name": name, "solid": True, "visible": True, "faces": faces,
+            "bbox_mm": [list(lo), list(hi)], "volume_mm3": volume}
+
+
+def case_cut_through_two_plates():
+    """A cylinder cut through two plates (two bodies) with a gap between them leaves a wall piece
+    in each and no cap: the cylinder is the one that holds both pieces."""
+    r, c = 3.0, (20.0, 10.0)
+    one = solid("Body1", (0, 0, 0), (40, 20, 5), 4000.0)
+    two = solid("Body2", (0, 0, 8), (40, 20, 12), 3200.0)
+    hole = math.pi * r * r
+    one_cut, two_cut = dict(one, faces=7, volume_mm3=4000.0 - hole * 5), \
+        dict(two, faces=7, volume_mm3=3200.0 - hole * 4)
+    doc = design("CutThroughTwoPlates", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 5.0), [one]),
+        box_step(1, "Box2", (0.0, 0.0, 8.0), (40.0, 20.0, 12.0), [one, two], body="Body2"),
+        cyl_step(2, "CylinderPrimitive1",
+                 [cyl_wall(c, r, 0.0, 5.0, "Body1"), cyl_wall(c, r, 8.0, 12.0, "Body2")],
+                 [one_cut, two_cut])])
+    return doc, 7200.0 - hole * 9, 3
+
+
+def case_boss_on_drilled_plate():
+    """A boss joined over a drilled hole. Fusion lists the plate's far face among the boss's faces
+    (it was merged into); the boss ends at the plate, it does not fill the hole."""
+    c = (20.0, 10.0)
+    plate = solid("Body1", (0, 0, 0), (40, 20, 5), 4000.0)
+    drilled = dict(plate, faces=7, volume_mm3=4000.0 - math.pi * 5)
+    boss = math.pi * 3.6 ** 2 * 3
+    bossed = dict(drilled, faces=10, volume_mm3=drilled["volume_mm3"] + boss,
+                  bbox_mm=[[0, 0, 0], [40, 20, 8]])
+    cap = {"surface": {"type": "Plane", "origin": [c[0], c[1], 8.0], "normal": [0.0, 0.0, 1.0]},
+           "point": [c[0], c[1], 8.0], "area_mm2": math.pi * 3.6 ** 2, "body": "Body1",
+           "bbox_mm": [[c[0] - 3.6, c[1] - 3.6, 8.0], [c[0] + 3.6, c[1] + 3.6, 8.0]]}
+    floor = {"surface": {"type": "Plane", "origin": [20.0, 10.0, 0.0], "normal": [0.0, 0.0, -1.0]},
+             "point": [5.0, 5.0, 0.0], "area_mm2": 800.0 - math.pi, "body": "Body1",
+             "bbox_mm": [[0.0, 0.0, 0.0], [40.0, 20.0, 0.0]]}
+    doc = design("BossOnDrilledPlate", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 5.0), [plate]),
+        cyl_step(1, "CylinderPrimitive1", [cyl_wall(c, 1.0, 0.0, 5.0, "Body1")], [drilled]),
+        cyl_step(2, "CylinderPrimitive2", [cyl_wall(c, 3.6, 5.0, 8.0, "Body1"), cap, floor],
+                 [bossed])])
+    return doc, bossed["volume_mm3"], 3
+
+
+def plane_face(k, at, bb, body="Body1"):
+    n = [0.0, 0.0, 0.0]
+    n[k] = 1.0
+    o = [(bb[0][i] + bb[1][i]) / 2 for i in range(3)]
+    o[k] = at
+    a, b = [i for i in range(3) if i != k]
+    return {"surface": {"type": "Plane", "origin": o, "normal": n}, "point": o, "body": body,
+            "area_mm2": (bb[1][a] - bb[0][a]) * (bb[1][b] - bb[0][b]), "bbox_mm": bb}
+
+
+def case_block_and_slot():
+    """A block joined onto a plate keeps only the faces outside it, three of them merged with the
+    plate's sides; a slot cut across the block keeps only its floor and walls."""
+    plate = solid("Body1", (0, 0, 0), (40, 20, 5), 4000.0)
+    block = dict(plate, faces=10, volume_mm3=6000.0, bbox_mm=[[0, 0, 0], [40, 20, 15]])
+    slot = dict(block, faces=13, volume_mm3=6000.0 - 120.0)
+    step1 = box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 5.0), [plate])
+    joined = [plane_face(0, 0.0, [[0, 0, 0], [0, 20, 15]]),
+              plane_face(0, 10.0, [[10, 0, 5], [10, 20, 15]]),
+              plane_face(1, 0.0, [[0, 0, 0], [40, 0, 15]]),
+              plane_face(1, 20.0, [[0, 20, 0], [40, 20, 15]]),
+              plane_face(2, 15.0, [[0, 0, 15], [10, 20, 15]])]
+    cut = [plane_face(2, 12.0, [[0, 8, 12], [10, 12, 12]]),
+           plane_face(1, 8.0, [[0, 8, 12], [10, 8, 15]]),
+           plane_face(1, 12.0, [[0, 12, 12], [10, 12, 15]])]
+    doc = design("BlockAndSlot", [], [
+        step1,
+        {"index": 1, "name": "Box2", "entity": "BoxFeature", "suppressed": False,
+         "bodies_after": [block],
+         "x": {"props": {"type": "BoxFeature", "name": "Box2"}, "face_count": 5, "faces": joined}},
+        {"index": 2, "name": "Box3", "entity": "BoxFeature", "suppressed": False,
+         "bodies_after": [slot],
+         "x": {"props": {"type": "BoxFeature", "name": "Box3"}, "face_count": 3, "faces": cut}}])
+    return doc, 5880.0, 3
+
+
+def case_torus_ring():
+    """A torus primitive: its one face gives centre, axis and both radii."""
+    R, r = 30.0, 5.0
+    vol = 2 * math.pi ** 2 * R * r * r
+    ring = solid("Body1", (-35, -35, 5), (35, 35, 15), vol, faces=1)
+    face = {"surface": {"type": "Torus", "origin": [0.0, 0.0, 10.0], "axis": [0.0, 0.0, 1.0],
+                        "major_radius_mm": R, "minor_radius_mm": r},
+            "point": [35.0, 0.0, 10.0], "area_mm2": 4 * math.pi ** 2 * R * r, "body": "Body1",
+            "bbox_mm": [[-35.0, -35.0, 5.0], [35.0, 35.0, 15.0]]}
+    doc = design("TorusRing", [], [
+        {"index": 0, "name": "TorusPrimitive1", "entity": "TorusFeature", "suppressed": False,
+         "bodies_after": [ring],
+         "x": {"props": {"type": "TorusFeature", "name": "TorusPrimitive1"},
+               "face_count": 1, "faces": [face]}}])
+    return doc, vol, 1
+
 
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
          case_hole_follows_face,
          case_sketch_after_face_extrude, case_join_apart_piece, case_marker_after_suppressed,
-         case_step_takes_body_away]
+         case_step_takes_body_away,
+         case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
+         case_torus_ring]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
