@@ -3684,6 +3684,19 @@ def _reread_failed_body(err, cmds, ctx):
                        r"|body `([^`]+)`: the operation failed: SMLib[^:]*: SMLib's check refuses the result",
                        err or "")
     hit = next((n for grp in names for n in grp if n and n in fast), None)
+    if hit is None and "SMLib" in (err or ""):
+        # 16 Dec: a boolean SolidCraft's kernel refuses on bodies cadmpeg read can build on the
+        # default reader's reading of them ("a merged vertex needs tolerance ... to cover its
+        # certified gaps" on a join and a split of one body). The bodies the refused command
+        # names (target, tools, targets, face_body, body).
+        m = re.match(r"error: step (\d+) \(", err)
+        k = int(m.group(1)) - 1 if m else -1
+        p = (cmds[k].get("params") or {}) if 0 <= k < len(cmds) else {}
+        named = []
+        for key in ("target", "tools", "targets", "face_body", "body", "bodies"):
+            v = p.get(key)
+            named.extend(v if isinstance(v, list) else [v])
+        hit = next((n for n in named if isinstance(n, str) and n in fast), None)
     if hit is None:
         return None
     old = fast[hit]
