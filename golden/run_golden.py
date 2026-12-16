@@ -1420,6 +1420,42 @@ def case_path_pattern_slots():
     return doc, W * D * T - 4 * slot, 5
 
 
+def case_contour_flange_ring():
+    """A sheet 2 mm thick and 10 mm high bent round three quarters of a circle of 20 mm inner
+    radius (a contour flange on one arc; Fusion records neither the rule nor the profile)."""
+    r, t, h = 20.0, 2.0, 10.0
+    th = 1.5 * math.pi
+    vol = (((r + t) ** 2 - r ** 2) / 2.0) * th * h
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                        0.0, 0.0, 0.0, 1.0],
+          "curves": [{"type": "arc", "construction": False, "token": "t1", "center": [0.0, 0.0],
+                      "start": [r, 0.0], "end": [0.0, -r], "radius_mm": r}],
+          "constraints": [], "dimensions": [], "profile_count": 0}
+    caps = [{"surface": {"type": "Plane", "origin": [r + t / 2, 0.0, h / 2], "normal": [0.0, -1.0, 0.0]},
+             "point": [r + t / 2, 0.0, h / 2], "area_mm2": t * h, "body": "Body1",
+             "bbox_mm": [[r, 0.0, 0.0], [r + t, 0.0, h]]},
+            {"surface": {"type": "Plane", "origin": [0.0, -r - t / 2, h / 2], "normal": [-1.0, 0.0, 0.0]},
+             "point": [0.0, -r - t / 2, h / 2], "area_mm2": t * h, "body": "Body1",
+             "bbox_mm": [[0.0, -r - t, 0.0], [0.0, -r, h]]}]
+    after = [{"name": "Body1", "solid": True, "visible": True, "volume_mm3": vol, "faces": 6,
+              "bbox_mm": [[-r - t, -r - t, 0.0], [r + t, r + t, h]]}]
+    doc = design("ContourFlangeRing", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk,
+         "bodies_after": []},
+        {"index": 1, "name": "ContourFlange1", "entity": "FlangeFeature", "suppressed": False,
+         "bodies_after": after,
+         "x": {"props": {"type": "FlangeFeature", "name": "ContourFlange1", "definitionType": 3,
+                         "definition": {"_": "object", "type": "ContourFlangeFeatureDefinition",
+                                        "direction": 0, "orientation": 0,
+                                        "distance": {"_": "parameter", "expression": "10 mm",
+                                                     "value": 1.0},
+                                        "profiles": {"_": "list", "type": "ProfileVector",
+                                                     "count": 1, "items": [{"_": "profile"}]}}},
+               "body_count": 1, "face_count": len(caps), "faces": caps}}])
+    return doc, vol, 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1435,7 +1471,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
-         case_swept_edge_bead, case_path_pattern_slots]
+         case_swept_edge_bead, case_path_pattern_slots, case_contour_flange_ring]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

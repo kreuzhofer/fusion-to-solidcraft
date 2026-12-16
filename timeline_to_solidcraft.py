@@ -3817,6 +3817,114 @@ def emit_path_pattern(step, out, ctx):
     return {"pattern": "features"}
 
 
+def _contour_chain(sk):
+    """The curve of a sketch that is not construction, when it is the only one and an open line
+    or arc -> ([curve], start point, end point), else None. Several curves would need their
+    order and tangency checked (a sharp corner is a bend of the rule's radius, not recorded),
+    which no design has asked for yet."""
+    cs = [c for c in sk.get("curves") or [] if not c.get("construction")]
+    if len(cs) != 1 or cs[0].get("type") not in ("line", "arc") or not cs[0].get("start") \
+            or not cs[0].get("end") or not cs[0].get("token"):
+        return None
+    c = cs[0]
+    if math.dist(c["start"], c["end"]) < 1e-6:
+        return None                       # a closed curve is no contour
+    return cs, c["start"], c["end"]
+
+
+def emit_flange(step, out, ctx):
+    """A contour flange (sheet metal) on one open line or arc: sheet.flange of type contour on
+    the same curve, as far as Fusion's distance, its way (one side, the other, symmetric).
+
+    Fusion's sheet metal rule is not in the timeline, and neither is the flange's profile. The
+    profile is the curve of the last sketch before the step, when that sketch holds one curve
+    that is not construction; the thickness is read off the flange's own faces: an end of the
+    contour is a face thickness by height across. A rule of that thickness is made for it (its
+    K-factor and radius stay SolidCraft's: the folded shape does not depend on them). Which side
+    of the curve the material lies on is not recorded either: the one side and then the other
+    are tried. Edge flanges (their edges are not recorded) stay frozen."""
+    x = _x(step)
+    pr = x.get("props") or {}
+    df = pr.get("definition") or {}
+    if df.get("type") != "ContourFlangeFeatureDefinition":
+        raise Skip("{} is not translated yet (its edges are not recorded)".format(
+            df.get("type") or "this flange"))
+    dist = df.get("distance") or {}
+    if not dist.get("expression"):
+        raise Skip("flange distance was not recorded")
+    if (df.get("profiles") or {}).get("count") != 1:
+        raise Skip("contour flange of several profiles")
+    prev = [s for s in ctx.get("timeline") or [] if (s.get("index") or 0) < (step.get("index") or 0)
+            and s.get("entity") == "Sketch" and not s.get("suppressed")]
+    if not prev or not prev[-1].get("sketch"):
+        raise Skip("contour flange without a sketch before it")
+    sk = prev[-1]["sketch"]
+    name = sk.get("name") or prev[-1].get("name")
+    if name not in ctx["sketches"]:
+        raise Skip("needs sketch {}, which was not translated".format(name))
+    chain = _contour_chain(sk)
+    frame = (ctx.get("fusion_frames") or {}).get(name)
+    if not chain or not frame:
+        raise Skip("the contour flange's profile is not one open curve of the sketch before it")
+    cs, p0, p1 = chain
+    ids = (ctx.get("curve_ids") or {}).get(name) or {}
+    curves = [ids.get(c["token"]) for c in cs]
+    if not all(curves):
+        raise Skip("a curve of the contour is not in the rebuilt sketch")
+    o, xd, yd = frame["origin"], frame["x_dir"], frame["y_dir"]
+    n = [xd[1] * yd[2] - xd[2] * yd[1], xd[2] * yd[0] - xd[0] * yd[2], xd[0] * yd[1] - xd[1] * yd[0]]
+
+    def world(q):
+        return [o[i] + q[0] * xd[i] + q[1] * yd[i] for i in range(3)]
+
+    def tangent(c, q):
+        if c["type"] == "line":
+            d = [c["end"][0] - c["start"][0], c["end"][1] - c["start"][1]]
+        else:
+            r = [q[0] - c["center"][0], q[1] - c["center"][1]]
+            d = [-r[1], r[0]]
+        t = [d[0] * xd[i] + d[1] * yd[i] for i in range(3)]
+        m = math.sqrt(sum(v * v for v in t)) or 1.0
+        return [v / m for v in t]
+    # The thickness: a face at an end of the contour, square to the curve there.
+    thick = []
+    for q in (p0, p1):
+        P, T = world(q), tangent(cs[0], q)
+        for f in x.get("faces") or []:
+            s, bb = f.get("surface") or {}, f.get("bbox_mm")
+            if s.get("type") != "Plane" or not bb or not f.get("area_mm2") or not s.get("normal"):
+                continue
+            nv = s["normal"]
+            if abs(abs(sum(nv[i] * T[i] for i in range(3))) - 1.0) > 1e-6:
+                continue
+            if abs(sum((P[i] - s["origin"][i]) * nv[i] for i in range(3))) > 1e-4:
+                continue
+            if any(P[i] < bb[0][i] - 1e-4 or P[i] > bb[1][i] + 1e-4 for i in range(3)):
+                continue
+            corners = [[bb[a][0], bb[b][1], bb[c][2]] for a in (0, 1) for b in (0, 1) for c in (0, 1)]
+            h = [sum(p[i] * n[i] for i in range(3)) for p in corners]
+            height = max(h) - min(h)
+            if height > 1e-6:
+                thick.append(f["area_mm2"] / height)
+    if not thick or max(thick) - min(thick) > 1e-4 * max(thick):
+        raise Skip("the sheet's thickness could not be read off the flange's faces")
+    t = round(sum(thick) / len(thick), 6)
+    rule = "Fusion {} mm".format(t)
+    params = {"type": "contour", "sketch": (ctx.get("sc_sketch") or {}).get(name), "curves": curves,
+              "distance": dist["expression"], "rule": rule}
+    direction = df.get("direction")
+    if direction == 1:
+        params["reverse"] = True
+    elif direction == 2:
+        params["symmetric"] = True
+    elif direction not in (0, None):
+        raise Skip("contour flange direction {} is not translated yet".format(direction))
+    mk = {"command": "sheet.manage_rules", "params": {"name": rule, "thickness": "{} mm".format(t)}}
+    out.extend([mk, {"command": "sheet.flange", "params": params}])
+    other = [mk, {"command": "sheet.flange", "params": dict(params, flip=True)}]
+    return {"sheet_thickness_mm": t, "fallbacks": [other]}
+
+
 def _import_name(step, k=0):
     """A name of its own for the component an import makes. Left alone it is named after the
     file's product, which is the design or one of its components: several imports then share a
@@ -5016,6 +5124,7 @@ HANDLERS = {
     "PipeFeature": emit_pipe,
     "SweepFeature": emit_sweep,
     "PathPatternFeature": emit_path_pattern,
+    "FlangeFeature": emit_flange,
     "SphereFeature": emit_sphere,
     "TorusFeature": emit_torus,
     "Feature": emit_untyped,

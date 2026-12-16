@@ -432,4 +432,15 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   Curved paths, chains of edges, symmetric patterns and copies switched off stay frozen. Golden
   case PathPatternSlots.
 
+- Contour flanges on one open line or arc are translated as `sheet.flange` of type contour
+  (16 Dec). Neither the flange's profile nor the sheet metal rule is in the timeline: the profile
+  is the one curve that is not construction of the sketch just before the flange; the thickness
+  is read off the flange's own faces (a face at an end of the contour, square to it, is thickness
+  by height across); a rule `Fusion <t> mm` of that thickness is made for it (its K-factor and
+  radius stay SolidCraft's defaults, which the folded shape does not depend on). The material
+  side is not recorded: the default side and then `flip` are tried. Edge flanges (their
+  `edgeDefinitions` read as empty objects), unfold and refold stay frozen: SolidCraft 0.66
+  refuses to unfold a sheet once a feature that is not sheet metal changed it ("would lose what
+  Extrude1 changed (not supported yet)"), and every unfold in the library follows such a Press
+  Pull. Golden case ContourFlangeRing.
 
