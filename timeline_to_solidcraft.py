@@ -1099,6 +1099,46 @@ def sc_bodies(name, ctx):
     return (ctx.get("groups") or {}).get(name) or [first]
 
 
+TARGETABLE = ("solid.extrude", "solid.cylinder", "solid.box", "solid.sphere", "solid.torus",
+              "solid.revolve", "solid.sweep", "solid.loft")
+
+
+def _with_targets(step, made, ctx):
+    """The step's commands with the bodies Fusion changed named as the join's or cut's targets,
+    or None. Without targets SolidCraft joins a piece that touches nothing into a new body, and
+    cuts and joins only reach bodies of the active component (a body inserted from a Fusion state
+    sits in a component of its own); Fusion joins such a piece into its body as a separate lump
+    and cuts the body wherever it is."""
+    at = [i for i, c in enumerate(made) if c.get("command") in TARGETABLE]
+    if len(at) != 1:
+        return None
+    c = made[at[0]]
+    p = c.get("params") or {}
+    if str(p.get("operation") or "").lower() not in ("join", "cut", "intersect") or any(
+            k in p for k in ("targets", "participants", "faces", "face", "face_body", "all_bodies_touched")):
+        return None
+    after = step.get("bodies_after")
+    if not isinstance(after, list):
+        return None
+    before = [b for b in ctx.get("fusion_bodies") or [] if b.get("name")]
+    after = [b for b in after if b.get("name") and b.get("solid") is not False]
+    bn, an = [b["name"] for b in before], [b["name"] for b in after]
+    if len(set(bn)) != len(bn) or len(set(an)) != len(an) or set(bn) - set(an):
+        return None                      # names not unique, or a body was swallowed
+    old = {b["name"]: b.get("volume_mm3") or 0.0 for b in before}
+    changed = [b["name"] for b in after if b["name"] in old and
+               abs((b.get("volume_mm3") or 0.0) - old[b["name"]]) > max(1e-6, 1e-9 * old[b["name"]])]
+    if not changed:
+        return None
+    try:
+        names = [x for n in changed for x in sc_bodies(n, ctx)]
+    except Skip:
+        return None
+    new = [dict(x) for x in made]
+    new[at[0]] = dict(c, params=dict(p, targets=names))
+    return new
+
+
 def _new_or_join(step, ctx):
     """Did this step add a body, or grow/cut an existing one? Fusion's primitives do not say."""
     before = ctx.get("fusion_bodies") or []
@@ -2977,6 +3017,13 @@ def translate(doc, with_constraints=True, cli=None):
             rec.update(status="carried" if detail.get("carried") else "translated",
                        commands=len(cmds) - mark,
                        **{k: v for k, v in detail.items() if k != "fallback"})
+            if cli and not detail.get("fallback") and not detail.get("carried"):
+                aimed = _with_targets(step, cmds[mark:], ctx)
+                if aimed:
+                    detail["fallback"] = list(cmds[mark:])
+                    cmds[mark:] = aimed
+                    rec["targets_from_fusion"] = len(next(
+                        c["params"]["targets"] for c in aimed if "targets" in (c.get("params") or {})))
         except Skip as e:
             del cmds[mark:]  # never leave half a feature behind
             rec.update(status="untranslated", reason=str(e))

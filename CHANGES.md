@@ -163,3 +163,10 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   when the same script, imported files and engine come again. A run after a translator change
   builds only from the first command the change touched. The final build of each design is never
   taken from the cache.
+
+- A join, cut or intersect (extrude, primitive, revolve, sweep, loft) names the bodies Fusion
+  changed at that step as its targets, with the command as before kept as the fallback. Without
+  targets SolidCraft joined a piece that touches nothing into a new body (Fusion keeps it in its
+  body as a separate lump), and cut or joined only bodies of the active component, so a body
+  inserted from a Fusion state was out of reach. Golden case JoinApartPiece; the golden run now
+  also fails a case when a step's bodies do not match Fusion's, not only its total volume.

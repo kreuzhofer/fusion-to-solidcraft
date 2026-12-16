@@ -313,11 +313,50 @@ def case_sketch_after_face_extrude():
          "profiles": [{"sketch": "Sketch2", "point": [80.0, 10.0], "area_mm2": 400.0}]}])
     return doc, 40.0 * 20.0 * 15.0 + 20.0 * 20.0 * 5.0, 5
 
+
+def case_join_apart_piece():
+    """A pin that touches nothing is joined into the second of two plates: Fusion keeps it in that
+    body as a separate lump. Unless the plate is named as the target, SolidCraft puts it elsewhere."""
+    import math
+    pin = math.pi * 3.0 ** 2 * 5.0
+
+    def plate(name, x0):
+        return {"name": name, "solid": True, "visible": True, "faces": 6,
+                "bbox_mm": [[x0, 0.0, 0.0], [x0 + 40.0, 20.0, 10.0]], "volume_mm3": 8000.0}
+    one, two = plate("Body1", 0.0), plate("Body2", 100.0)
+    two_pin = dict(two, faces=9, volume_mm3=8000.0 + pin,
+                   bbox_mm=[[100.0, 0.0, 0.0], [140.0, 53.0, 10.0]])
+    wall = {"surface": {"type": "Cylinder", "origin": [120.0, 50.0, 0.0], "axis": [0.0, 0.0, 1.0],
+                        "radius_mm": 3.0},
+            "point": [123.0, 50.0, 2.5], "area_mm2": 2 * math.pi * 3.0 * 5.0, "body": "Body2",
+            "bbox_mm": [[117.0, 47.0, 0.0], [123.0, 53.0, 5.0]]}
+    caps = [{"surface": {"type": "Plane", "origin": [120.0, 50.0, z], "normal": [0.0, 0.0, n]},
+             "point": [120.0, 50.0, z], "area_mm2": math.pi * 9.0, "body": "Body2"}
+            for z, n in ((0.0, -1.0), (5.0, 1.0))]
+    doc = design("JoinApartPiece", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0, name="Sketch2", x0=100.0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [120.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one, two]},
+        {"index": 4, "name": "CylinderPrimitive1", "entity": "CylinderFeature", "suppressed": False,
+         "bodies_after": [one, two_pin],
+         "x": {"props": {"type": "CylinderFeature", "name": "CylinderPrimitive1"},
+               "face_count": 3, "faces": [wall] + caps}}])
+    return doc, 16000.0 + pin, 5
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
          case_hole_follows_face,
-         case_sketch_after_face_extrude]
+         case_sketch_after_face_extrude, case_join_apart_piece]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
@@ -369,6 +408,13 @@ def main():
 
         with open(os.path.splitext(sj)[0] + ".coverage.json", encoding="utf-8") as fh:
             cov = json.load(fh)
+
+        # Every step that was checked against Fusion's bodies must match them: a total volume
+        # can be right with a piece in the wrong body.
+        off = [st.get("index") for st in cov.get("steps") or []
+               if (st.get("lockstep") or {}).get("ok") is False]
+        if off:
+            failures.append((name, "steps {} do not match Fusion's bodies".format(off)))
 
         if cov["steps_translated"] != expected_steps:
             failures.append((name, "translated {} steps, expected {}".format(
