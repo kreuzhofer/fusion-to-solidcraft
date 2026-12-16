@@ -730,6 +730,67 @@ def case_captured_position():
 
 
 
+def _bspline(cps, knots, deg, u):
+    """A point of a clamped B-spline (de Boor)."""
+    n = len(cps) - 1
+    k = deg
+    for i in range(deg, n + 1):
+        if knots[i] <= u:
+            k = i
+    d = [list(cps[j]) for j in range(k - deg, k + 1)]
+    for r in range(1, deg + 1):
+        for j in range(deg, r - 1, -1):
+            i = j + k - deg
+            den = knots[i + deg + 1 - r] - knots[i]
+            a = (u - knots[i]) / den if den else 0.0
+            d[j] = [(1 - a) * d[j - 1][x] + a * d[j][x] for x in range(2)]
+    return d[deg]
+
+
+def _shoelace(pts):
+    return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))) / 2.0
+
+
+def case_spline_jaw():
+    """A plate whose lower edge is a wavy spline, split in two by a line that ends ON the spline
+    (not at its end). Drawn as a fit spline through some of Fusion's samples, the spline strays
+    from the real curve and the line ends beside it: the plate stays one region and the extrude of
+    the left part takes all of it. Drawn from its control points and knots, the line meets it."""
+    cps = [[0.0, 0.0], [8.0, -9.0], [17.0, 6.0], [26.0, -10.0], [35.0, 7.0], [44.0, -8.0],
+           [52.0, 5.0], [60.0, 0.0]]
+    deg = 3
+    knots = [0.0] * 4 + [0.2, 0.4, 0.5, 0.6] + [1.0] * 4
+    curve = lambda u: _bspline(cps, knots, deg, u)
+    samples = [[round(c, 9) for c in curve(k / 399.0)] for k in range(400)]
+    ut = 0.4321                                  # not one of the samples drawn through
+    tee = [round(c, 9) for c in curve(ut)]
+    T = 6.0
+    # the left region: the spline from its start to the tee, up the line, along the top, down
+    fine = [curve(ut * k / 4000.0) for k in range(4001)]
+    left = _shoelace(fine + [[tee[0], 30.0], [0.0, 30.0]])
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "constraints": [], "dimensions": [], "profile_count": 2,
+          "curves": [
+              {"type": "fitted_spline", "construction": False, "samples": samples,
+               "nurbs": {"control_points": [q + [0.0] for q in cps], "knots": knots,
+                         "degree": deg, "rational": False, "weights": [], "periodic": False}},
+              {"type": "line", "construction": False, "start": [60.0, 0.0], "end": [60.0, 30.0]},
+              {"type": "line", "construction": False, "start": [60.0, 30.0], "end": [0.0, 30.0]},
+              {"type": "line", "construction": False, "start": [0.0, 30.0], "end": [0.0, 0.0]},
+              {"type": "line", "construction": False, "start": tee, "end": [tee[0], 30.0]}]}
+    body = {"name": "Body1", "solid": True, "visible": True,
+            "bbox_mm": [[0.0, min(q[1] for q in fine), 0.0], [tee[0], 30.0, T]],
+            "volume_mm3": left * T}
+    doc = design("SplineJaw", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "6 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [tee[0] / 2.0, 20.0],
+                       "centroid_model": [tee[0] / 2.0, 20.0, 0.0], "area_mm2": left}],
+         "bodies_after": [body]}])
+    return doc, left * T, 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -738,7 +799,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_step_takes_body_away,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
-         case_moved_occurrence, case_captured_position]
+         case_moved_occurrence, case_captured_position, case_spline_jaw]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

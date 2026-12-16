@@ -269,3 +269,11 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   the component seen elsewhere in the timeline; where several fit (a body that looks the same
   turned), no turn is preferred. A Snapshot that moves no body is carried. Before, every
   Snapshot was taken from Fusion as a frozen state. Golden case CapturedPosition.
+
+- A spline that another curve ends on (not at the spline's own end) is drawn from Fusion's
+  control points and knots (`sketch.spline.control_knots`), where SolidCraft can draw it exactly
+  (clamped, weights all 1 or degree 2). Drawn as a fit spline through 33 of Fusion's samples it
+  strays from the curve by up to a few tenths of a millimetre, the curve ending on it ends beside
+  it, and the region that closes there is lost: a jaw cut into an outline stayed part of it (one
+  region of 2,378 mm2 for Fusion's 1,971 and 408), so the extrude came out 21 % too large. The
+  sketch's report says how many (`splines_exact`). Golden case SplineJaw.

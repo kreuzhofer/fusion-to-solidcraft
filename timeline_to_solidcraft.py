@@ -182,6 +182,71 @@ def plane_frame(sk):
             "y_dir": [round(c, 9) for c in y_dir]}
 
 
+def _spline_exact(c, curves, tol=1e-3):
+    """The control_knots parameters that draw this spline exactly as Fusion has it, or None.
+
+    A spline is drawn as a fit spline through some of Fusion's samples, which strays from the
+    real curve by up to a few tenths of a millimetre between them. Where another curve ends on
+    the spline (not at its ends), it then ends beside it: the loop is open and the region is
+    lost, so the extrude takes a bigger one (a jaw cut into an outline: one region of 2,378 mm2
+    for Fusion's 1,971 and 408). Such a spline is drawn from its own control points and knots.
+    Only a clamped spline whose control points lie in the sketch plane and that the engine can
+    draw exactly (weights all 1, or degree 2) is taken, and only where a curve ends on it.
+    """
+    nb = c.get("nurbs") or {}
+    cps, knots, deg = nb.get("control_points") or [], nb.get("knots") or [], nb.get("degree")
+    smp = [q for q in c.get("samples") or [] if q]
+    if not cps or not isinstance(deg, int) or not 1 <= deg <= 9 or nb.get("periodic") \
+            or len(knots) != len(cps) + deg + 1 or len(smp) < 2:
+        return None
+    if any(abs(k - knots[0]) > 1e-12 for k in knots[:deg + 1]) or \
+            any(abs(k - knots[-1]) > 1e-12 for k in knots[-deg - 1:]) or \
+            any(b < a for a, b in zip(knots, knots[1:])):
+        return None
+    if any(len(q) < 2 or (len(q) > 2 and abs(q[2]) > 1e-6) for q in cps):
+        return None
+    w = nb.get("weights") or []
+    rational = nb.get("rational") and w and any(abs(x - 1.0) > 1e-12 for x in w)
+    if rational and (deg != 2 or len(w) != len(cps) or min(w) <= 0):
+        return None
+    # the control polygon ends on the curve's ends: they must be the samples' ends, the same frame
+    if math.hypot(cps[0][0] - smp[0][0], cps[0][1] - smp[0][1]) > tol or \
+            math.hypot(cps[-1][0] - smp[-1][0], cps[-1][1] - smp[-1][1]) > tol:
+        return None
+
+    def off(q):
+        best = None
+        for a, b in zip(smp, smp[1:]):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            ll = dx * dx + dy * dy
+            t = 0.0 if ll == 0 else max(0.0, min(1.0, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / ll))
+            d = math.hypot(q[0] - a[0] - t * dx, q[1] - a[1] - t * dy)
+            best = d if best is None or d < best else best
+        return best
+
+    ends_on = False
+    for o in curves:
+        if o is c or o.get("construction"):
+            continue
+        os_ = [q for q in (o.get("start"), o.get("end")) if q]
+        if not os_ and o.get("samples"):
+            os_ = [o["samples"][0], o["samples"][-1]]
+        for q in os_:
+            if min(math.hypot(q[0] - e[0], q[1] - e[1]) for e in (smp[0], smp[-1])) <= tol:
+                continue
+            if off(q) <= 0.05:      # the samples' chords stray from the curve too
+                ends_on = True
+                break
+        if ends_on:
+            break
+    if not ends_on:
+        return None
+    prm = {"points": [[q[0], q[1]] for q in cps], "knots": list(knots), "degree": deg}
+    if rational:
+        prm["weights"] = list(w)
+    return prm
+
+
 def emit_sketch(step, out, ctx):
     sk = step.get("sketch") or {}
     plane = (sk.get("plane") or {}).get("name")
@@ -215,6 +280,7 @@ def emit_sketch(step, out, ctx):
         raise Skip("sketch has no readable curves")
 
     made = 0
+    exact_splines = 0
     unsupported = {}
     # SolidCraft names sketch curves predictably and per type -- l1, l2 for lines, c1 for
     # circles, a1 for arcs -- and addresses their points as "l1.start", "c1.center". Counting
@@ -241,6 +307,11 @@ def emit_sketch(step, out, ctx):
                 out.append({"command": "sketch.arc.center_point",
                             "params": {"center": c["center"], "start": c["start"],
                                        "end": c["end"], "construction": cons}})
+            elif kind in ("fitted_spline", "fixed_spline", "control_spline", "conic") and \
+                    c.get("samples") and _spline_exact(c, curves):
+                out.append({"command": "sketch.spline.control_knots",
+                            "params": dict(_spline_exact(c, curves), construction=cons)})
+                exact_splines += 1
             elif kind in ("fitted_spline", "fixed_spline", "control_spline", "conic") and \
                     c.get("samples"):
                 # Crosslink 2026-11-15 (schema 18): points Fusion measured along the curve. A
@@ -339,6 +410,8 @@ def emit_sketch(step, out, ctx):
             # remembered so a later step that does not match can be tried without them
             ctx.setdefault("rel_spans", []).append({"sketch": sk.get("name"), "cmds": rel})
         extra = made_rel
+    if exact_splines:
+        extra = dict(extra, splines_exact=exact_splines)
     return dict({"curves_made": made}, **extra) if not unsupported else \
         dict({"curves_made": made, "curves_skipped": unsupported}, **extra)
 
