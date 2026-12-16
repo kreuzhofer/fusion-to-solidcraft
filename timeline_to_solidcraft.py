@@ -182,13 +182,37 @@ def plane_frame(sk):
             "y_dir": [round(c, 9) for c in y_dir]}
 
 
+def _sketch_maybe_unread(step, ctx):
+    """Is a sketch that reads empty perhaps not empty? A mesh section sketch (made by the
+    MeshPlanarSection step before it) holds curves the extractor does not read: one such sketch
+    reads empty and a later loft takes a 9350 mm2 region of it. Any later step that names the
+    sketch says the same."""
+    tl = ctx.get("timeline") or []
+    pos = next((k for k, s in enumerate(tl) if s.get("index") == step.get("index")), None)
+    if pos is None:
+        return True
+    if pos and str(tl[pos - 1].get("name") or "").startswith("MeshPlanarSection"):
+        return True
+    name = (step.get("sketch") or {}).get("name")
+    later = [s for s in tl[pos + 1:] if s.get("entity") != "Sketch"]
+    return any('"sketch": {}'.format(json.dumps(name)) in json.dumps(s) for s in later)
+
+
 def emit_sketch(step, out, ctx):
     sk = step.get("sketch") or {}
     plane = (sk.get("plane") or {}).get("name")
+    # An empty sketch: no curve, no text, no region, no point but its origin. It changes
+    # nothing in the model; it is drawn as the empty sketch it is, or carried where its plane
+    # was not recorded.
+    empty = (not sk.get("curves") and not sk.get("texts") and not sk.get("profile_count")
+             and all(list(p.get("at") or [])[:2] == [0.0, 0.0] for p in sk.get("points") or [])
+             and not _sketch_maybe_unread(step, ctx))
     if plane in ORIGIN_PLANES:
         spec = plane
     else:
         spec = plane_frame(sk)
+        if spec is None and empty:
+            return {"carried": True, "empty_sketch": True}
         if spec is None:
             raise Skip(
                 "sketch is on {} and carries no usable coordinate frame".format(
@@ -212,6 +236,12 @@ def emit_sketch(step, out, ctx):
             ctx["sc_sketch"].pop(sk.get("name"), None)
             ctx["sketches"].add(sk.get("name"))
             return {"curves_made": 0, "texts": len(sk["texts"])}
+        if empty:
+            ctx["sketches"].add(sk.get("name"))
+            ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
+            ctx.setdefault("frames", {})[sk.get("name")] = (
+                spec if isinstance(spec, dict) else PLANE_FRAMES.get(spec))
+            return {"curves_made": 0, "empty_sketch": True}
         raise Skip("sketch has no readable curves")
 
     made = 0
@@ -225,11 +255,18 @@ def emit_sketch(step, out, ctx):
     ids = {}  # Fusion entity token -> SolidCraft curve id
     point_ids = {}  # Fusion point token -> SolidCraft point id ("l1.start", "c1.center")
     at = {}   # SolidCraft point id -> where it was drawn
+    zero_lines = 0
 
     for c in curves:
         kind = c.get("type")
         cons = bool(c.get("construction"))
         try:
+            if kind == "line" and c.get("start") and c.get("end") and math.hypot(
+                    c["end"][0] - c["start"][0], c["end"][1] - c["start"][1]) < ZERO_LINE_MM:
+                # A line whose ends lie together (Fusion keeps such leftovers; the engine refuses
+                # them, and then the whole sketch with them). It bounds no region: leave it out.
+                zero_lines += 1
+                continue
             if kind == "line" and c.get("start") and c.get("end"):
                 out.append({"command": "sketch.line",
                             "params": {"points": [c["start"], c["end"]], "construction": cons}})
@@ -339,12 +376,18 @@ def emit_sketch(step, out, ctx):
             # remembered so a later step that does not match can be tried without them
             ctx.setdefault("rel_spans", []).append({"sketch": sk.get("name"), "cmds": rel})
         extra = made_rel
+    if zero_lines:
+        extra = dict(extra, zero_length_lines_left_out=zero_lines)
     return dict({"curves_made": made}, **extra) if not unsupported else \
         dict({"curves_made": made, "curves_skipped": unsupported}, **extra)
 
     return {"curves_made": made, "curves_skipped": unsupported} if unsupported else {"curves_made": made}
 
 
+
+# A sketch line shorter than this is refused by the engine as zero-length (6e-7 mm is, 1e-6 mm
+# is not); its ends are one point to the engine anyway.
+ZERO_LINE_MM = 1e-6
 
 # Fusion constraint name -> SolidCraft command, for the ones that take two operands the same way.
 CONSTRAINT_CMDS = {
@@ -3930,7 +3973,7 @@ def translate(doc, with_constraints=True, cli=None):
     steps = []
     cmd_end = []      # len(cmds) after each step
     ctx = {"sketches": set(), "constraints": with_constraints, "cli": cli,
-           "src_dir": doc.get("_dir")}
+           "src_dir": doc.get("_dir"), "timeline": doc.get("timeline") or []}
     vol_offset[threading.get_ident()] = {}
     import_lost[threading.get_ident()] = []
 

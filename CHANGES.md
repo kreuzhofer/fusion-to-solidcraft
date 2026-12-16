@@ -269,3 +269,10 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   the component seen elsewhere in the timeline; where several fit (a body that looks the same
   turned), no turn is preferred. A Snapshot that moves no body is carried. Before, every
   Snapshot was taken from Fusion as a frozen state. Golden case CapturedPosition.
+
+- Sketches: a line whose two ends lie together (shorter than 1e-6 mm; Fusion keeps such
+  leftovers) is left out instead of failing the whole sketch and every feature on it (5 sketches
+  in 5 designs). A sketch that is empty (no curve, text, region or point but its origin) is
+  drawn as the empty sketch it is, or carried where its plane was not recorded, unless the step
+  before it is a MeshPlanarSection or a later step names it: a mesh section sketch reads empty
+  to the extractor while a later loft takes a 9350 mm2 region of it. Golden case SketchLeftovers.

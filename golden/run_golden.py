@@ -730,6 +730,26 @@ def case_captured_position():
 
 
 
+def case_sketch_leftovers():
+    """An empty sketch (its origin point and nothing else) and a sketch that holds, beside its
+    rectangle, a line whose two ends lie together, as Fusion keeps them. The empty sketch is
+    drawn empty; the line is left out, and the rectangle is extruded 10 mm."""
+    W, H, T = 30.0, 20.0, 10.0
+    empty = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+             "curves": [], "points": [{"token": "o1", "at": [0.0, 0.0]}],
+             "constraints": [], "dimensions": [], "profile_count": 0}
+    sk = sketch_rect(W, H, name="Sketch2")
+    sk["curves"].append({"type": "line", "construction": False, "start": [0.0, 0.0],
+                         "end": [0.0, 0.0]})
+    doc = design("SketchLeftovers", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": empty},
+        {"index": 1, "name": "Sketch2", "entity": "Sketch", "suppressed": False, "sketch": sk},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [W / 2, H / 2], "area_mm2": W * H}]}])
+    return doc, W * H * T, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -738,7 +758,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_step_takes_body_away,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
-         case_moved_occurrence, case_captured_position]
+         case_moved_occurrence, case_captured_position,
+         case_sketch_leftovers]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
