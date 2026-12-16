@@ -1373,6 +1373,46 @@ def case_turned_box():
     return doc, 168.0, 1
 
 
+def case_cylinder_merges_tubes():
+    """Two rods (radius 2, along X, from 0 to 12 and from 28 to 40) joined by a cylinder of
+    radius 5 from 10 to 30 into one body. Fusion lists the rods' faces among the cylinder's:
+    the cylinder is read from its own wall and the caps within it."""
+    def rod(x0, x1, name):
+        return {"surface": {"type": "Cylinder", "origin": [x0, 0.0, 0.0], "axis": [1.0, 0.0, 0.0],
+                            "radius_mm": 2.0},
+                "point": [(x0 + x1) / 2, 0.0, 2.0], "area_mm2": 4 * math.pi * (x1 - x0),
+                "body": name, "bbox_mm": [[x0, -2.0, -2.0], [x1, 2.0, 2.0]]}
+
+    def disc(x, sign, r, name, hole=0.0):
+        return {"surface": {"type": "Plane", "origin": [x, 0.0, 0.0], "normal": [sign, 0.0, 0.0]},
+                "point": [x, 0.0, r - 0.1], "area_mm2": math.pi * (r * r - hole * hole),
+                "body": name, "bbox_mm": [[x, -r, -r], [x, r, r]]}
+
+    def rod_step(i, x0, x1, name, before):
+        b = solid(name, (x0, -2, -2), (x1, 2, 2), 4 * math.pi * (x1 - x0), faces=3)
+        return {"index": i, "name": "Rod{}".format(i + 1), "entity": "CylinderFeature",
+                "suppressed": False, "bodies_after": before + [b],
+                "x": {"props": {"type": "CylinderFeature"}, "face_count": 3,
+                      "faces": [rod(x0, x1, name), disc(x0, -1.0, 2.0, name),
+                                disc(x1, 1.0, 2.0, name)]}}, b
+    s0, a = rod_step(0, 0.0, 12.0, "Body1", [])
+    s1, b = rod_step(1, 28.0, 40.0, "Body2", [a])
+    vol = 4 * math.pi * 20.0 + 25 * math.pi * 20.0
+    joined = solid("Body1", (0, -5, -5), (40, 5, 5), vol, faces=9)
+    big = {"surface": {"type": "Cylinder", "origin": [20.0, 0.0, 0.0], "axis": [1.0, 0.0, 0.0],
+                       "radius_mm": 5.0},
+           "point": [20.0, 0.0, 5.0], "area_mm2": 10 * math.pi * 20.0, "body": "Body1",
+           "bbox_mm": [[10.0, -5.0, -5.0], [30.0, 5.0, 5.0]]}
+    faces = [big, disc(10.0, -1.0, 5.0, "Body1", 2.0), disc(30.0, 1.0, 5.0, "Body1", 2.0),
+             rod(0.0, 10.0, "Body1"), rod(30.0, 40.0, "Body1"),
+             disc(0.0, -1.0, 2.0, "Body1"), disc(40.0, 1.0, 2.0, "Body1")]
+    doc = design("CylinderMergesTubes", [], [s0, s1, {
+        "index": 2, "name": "CylinderPrimitive3", "entity": "CylinderFeature", "suppressed": False,
+        "bodies_after": [joined],
+        "x": {"props": {"type": "CylinderFeature"}, "face_count": len(faces), "faces": faces}}])
+    return doc, vol, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1388,7 +1428,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
-         case_divide_by_length, case_turned_box]
+         case_divide_by_length, case_turned_box, case_cylinder_merges_tubes]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

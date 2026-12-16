@@ -2072,8 +2072,72 @@ def emit_cylinder(step, out, ctx):
     return _read_primitive(step, out, ctx, _emit_cylinder_old, _cylinder_command)
 
 
+def _cylinder_own_faces(x):
+    """The faces of a cylinder primitive among those Fusion lists for it, where they are mixed
+    with others: a join that merges two bodies lists the faces of the bodies it merged too (cones,
+    walls of other radii, their end faces). Its own are the walls of one radius and axis, with
+    the planes across that axis within the stretch those walls span (caps or the faces they meet).
+    -> [x with only those faces], walls of the larger radius first"""
+    recs = x.get("faces") or []
+    if not recs or len(recs) != x.get("face_count"):
+        return []
+    groups = []
+    for f in recs:
+        s = f["surface"]
+        if s.get("type") != "Cylinder" or not s.get("axis") or not s.get("radius_mm"):
+            continue
+        a = _unit(s["axis"])
+        for g in groups:
+            g0 = g[0]["surface"]
+            ga = _unit(g0["axis"])
+            d = [p - q for p, q in zip(s["origin"], g0["origin"])]
+            off = [d[k] - _dot(d, ga) * ga[k] for k in range(3)]
+            if abs(s["radius_mm"] - g0["radius_mm"]) <= 1e-6 and abs(abs(_dot(a, ga)) - 1.0) <= 1e-9 \
+                    and _dot(off, off) ** 0.5 <= 1e-6:
+                g.append(f)
+                break
+        else:
+            groups.append([f])
+    if len(groups) < 2 and all(f["surface"].get("type") in ("Cylinder", "Plane") for f in recs):
+        return []                         # nothing mixed in: the reading as it is
+    out = []
+    for g in sorted(groups, key=lambda g: -g[0]["surface"]["radius_mm"]):
+        s0 = g[0]["surface"]
+        o, a = s0["origin"], _unit(s0["axis"])
+        if any(not w.get("bbox_mm") for w in g):
+            continue
+        k = max(range(3), key=lambda i: abs(a[i]))
+        if abs(abs(a[k]) - 1.0) > 1e-9:
+            continue                      # turned: the walls' stretch is not their extent
+        ts = [(w["bbox_mm"][j][k] - o[k]) * a[k] for w in g for j in range(2)]
+        lo, hi = min(ts), max(ts)
+        caps = []
+        for f in recs:
+            n = _unit(f["surface"].get("normal") or []) if f["surface"].get("type") == "Plane" else None
+            if not n or abs(abs(_dot(n, a)) - 1.0) > 1e-9:
+                continue
+            t = _dot([p - q for p, q in zip(f["surface"]["origin"], o)], a)
+            if lo - 1e-6 <= t <= hi + 1e-6:
+                caps.append(f)
+        out.append(dict(x, faces=g + caps, face_count=len(g) + len(caps)))
+    return out
+
+
 def _cylinder_command(step, ctx):
-    o, a, r, t0, t1 = _cylinder_from_faces(_x(step))
+    try:
+        o, a, r, t0, t1 = _cylinder_from_faces(_x(step))
+    except Skip as e:
+        # Faces of other bodies mixed in (a join that merged them): read the cylinder from its
+        # own faces. The reading as it is stays the first; the step is checked against Fusion.
+        for sub in _cylinder_own_faces(_x(step)):
+            try:
+                o, a, r, t0, t1 = _cylinder_from_faces(sub)
+                _too_small(step, ctx, math.pi * r * r * (t1 - t0), "cylinder")
+                break
+            except Skip:
+                continue
+        else:
+            raise e
     height = t1 - t0
     base = [round(o[k] + t0 * a[k], 9) for k in range(3)]
     op = _new_or_join(step, ctx)

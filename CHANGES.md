@@ -423,3 +423,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
 - A box primitive turned against the world axes, new and whole (six faces), is made at the origin
   from the distances between its three pairs of faces and moved into place (`solid.box` stands
   along the world axes). Golden case TurnedBox.
+
+- A cylinder primitive that joins bodies into one: Fusion lists the faces of the bodies it merged
+  among the cylinder's own (cones, walls of other radii, their ends), and no cylinder could be
+  read. Where the reading of all faces fails, the cylinder is read from the walls of one radius
+  and axis (the larger first) and the planes across that axis within their stretch. Golden
+  case CylinderMergesTubes.
