@@ -1301,11 +1301,10 @@ def _emit_extrude_one(step, out, ctx):
     d2 = expr(step.get("distance_two"))
     if d2:
         params["distance2"] = d2
-    moved = _profile_plane_moved(step, ctx) if "sketch" in params or step.get("profiles") else None
-    if moved is not None:
-        step = dict(step, start_definition="OffsetStartDefinition",
-                    start_offset={"expression": "{} mm".format(moved), "value_mm": moved})
     ways = _extrude_ways(step, params)
+    moved = _profile_plane_moved(step, ctx) if step.get("profiles") else None
+    if moved is not None and "start_offset" not in ways[0]:
+        ways.append(dict(ways[0], start_offset="{} mm".format(moved)))
     out.append({"command": "solid.extrude", "params": ways[0]})
     if len(ways) == 1:
         return {}
@@ -1332,8 +1331,10 @@ def _profile_plane_moved(step, ctx):
     The extractor reads a sketch as it is at the end of the timeline. A sketch moved onto
     another plane after the extrude (and drawn on further) is drawn there, while the extrude
     started from where its profiles were then (`startExtent.profilePlane`: 120 mm above the
-    sketch on one design). The extrude then starts that far from the sketch; the extrude as
-    written before stays among the ways tried (see _extrude_ways), the step check tells."""
+    sketch on one design). The extrude starting that far from the sketch is the last way tried
+    (see _extrude_ways): on a sketch attached to a face the two planes can differ though the
+    extrude as written matches (a 0.4 mm emboss that matched either way at its step, and the
+    offset one was wrong at the end), so the step check only takes it where nothing else fits."""
     if step.get("start_definition") != "ProfilePlaneStartDefinition":
         return None
     pp = (((step.get("x") or {}).get("props") or {}).get("startExtent") or {}).get("profilePlane")

@@ -456,5 +456,7 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
 - An extrude whose profile plane (Fusion's `startExtent.profilePlane`) lies off its sketch's
   plane along the normal starts that far from the sketch (17 Dec): the timeline has a sketch as
   it ended up, and one moved onto another plane after the extrude is drawn there (a disc came
-  out 120 mm below Fusion's). The extrude as written before stays among the ways tried. Golden
-  case SketchMovedLater.
+  out 120 mm below Fusion's). It is the last way tried, after the extrude as written: on a
+  sketch attached to a face the planes can differ while the extrude as written is right (a
+  0.4 mm emboss matched its step either way, and only the end showed the offset one wrong).
+  Golden case SketchMovedLater.
