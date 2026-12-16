@@ -4223,6 +4223,9 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
     return True
 
 
+REREAD_MAX_BYTES = 3 * 2 ** 20   # state files read again with the default reader (see below)
+
+
 def _reread_failed_body(err, cmds, ctx):
     """A feature refused because SolidCraft's check fails the body it works on, where that body
     came from a Fusion state read by the fast STEP reader: the commands with that state read by
@@ -4237,6 +4240,13 @@ def _reread_failed_body(err, cmds, ctx):
     old = fast[m.group(1)]
     for nm in [k for k, v in fast.items() if v is old]:
         del fast[nm]
+    # 16 Dec: SolidCraft 0.66's default reader takes minutes for a large file, and every later
+    # check of the design replays the import: one design with 7.5 MB states ran for over an
+    # hour. A large state stays as the fast reader read it (the step is then frozen as before).
+    sizes = [os.path.getsize((c.get("params") or {}).get("path") or "")
+             for c in old if os.path.exists((c.get("params") or {}).get("path") or "")]
+    if any(sz > REREAD_MAX_BYTES for sz in sizes):
+        return None
     ids = {id(c) for c in old}
     if not any(id(c) in ids for c in cmds):
         return None

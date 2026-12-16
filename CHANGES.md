@@ -342,3 +342,7 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   one's regions, the match failed and the profile was picked by its centroid, which for a ring or
   an L is not inside it ("two profile points pick the same profile", or the wrong region). The
   regions are now found again for each sketch. Golden case TwoSketchOnes.
+
+- A state is read again with the default reader only when its file is under 3 MB (16 Dec).
+  SolidCraft 0.66's default reader takes minutes for a large file and every later check replays
+  the import: a design with 7.5 MB states ran for over an hour. Larger states stay frozen.
