@@ -1354,6 +1354,79 @@ def case_partial_thread_and_nut():
     return doc, shaft1 + block1, 6
 
 
+def case_holes_on_sketch_points():
+    """A 60 x 40 x 5 plate with one Hole feature of 6 mm through 30 mm on three sketch points:
+    three holes, not only the one at the feature's `position`."""
+    W, H, T = 60.0, 40.0, 5.0
+    pts = [[15.0, 20.0, T], [30.0, 10.0, T], [45.0, 30.0, T]]
+    vol = W * H * T - 3 * math.pi * 9.0 * T
+    plate = {"name": "Body1", "solid": True, "visible": True, "faces": 6,
+             "bbox_mm": [[0.0, 0.0, 0.0], [W, H, T]], "volume_mm3": W * H * T}
+    drilled = dict(plate, faces=9, volume_mm3=vol)
+    doc = design("HolesOnSketchPoints", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "bodies_after": [drilled],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 0,
+             "position": {"_": "point", "mm": pts[0]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, -1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "6 mm",
+                              "value": 0.6, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "30 mm", "value": 3.0,
+                                               "unit": "mm"}},
+             "holePositionDefinition": {
+                 "_": "object", "type": "SketchPointsHolePositionDefinition",
+                 "sketchPoints": {"_": "list", "type": "ObjectCollection", "count": 3,
+                                  "items": [{"_": "sketch_point", "at": q[:2], "world": q,
+                                             "sketch": "Sketch2"} for q in pts]}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "180 deg",
+                          "value": 3.14159265, "unit": "deg"}}}}])
+    return doc, vol, 3
+
+
+def case_tapped_hole_class():
+    """A 40 x 40 x 10 plate with an M12x1.75 tapped hole through, cosmetic, drilled as Fusion
+    drills it: at the middle of the 6H class's minor diameter, 10.274 mm. SolidCraft refuses
+    that drill for a bare M12 (10.106 to 10.2 mm) and takes it with the class."""
+    W, T, D = 40.0, 10.0, 10.274
+    vol = W * W * T - math.pi * (D / 2) ** 2 * T
+    plate = {"name": "Body1", "solid": True, "visible": True, "faces": 6,
+             "bbox_mm": [[0.0, 0.0, 0.0], [W, W, T]], "volume_mm3": W * W * T}
+    doc = design("TappedHoleClass", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, W), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, W / 2], "area_mm2": W * W}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "bodies_after": [dict(plate, faces=7, volume_mm3=vol)],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 2,
+             "position": {"_": "point", "mm": [20.0, 20.0, T]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, -1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "10.274 mm",
+                              "value": D / 10, "unit": "mm"},
+             "tappedHoleInfo": {"_": "object", "type": "ThreadInfo", "isInternal": True,
+                                "threadClass": "6H", "threadDesignation": "M12x1.75",
+                                "threadType": "ISO Metric profile"},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "10 mm", "value": 1.0,
+                                               "unit": "mm"}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "180 deg",
+                          "value": 3.14159265, "unit": "deg"}}}}])
+    return doc, vol, 3
+
+
 def case_pattern_left_out():
     """A 100 x 20 x 10 plate with a 4 x 10 slot cut 3 mm into its underside at its middle, and a
     pattern of that cut: symmetric, 5 over 40 mm, so slots at 10, 30, 50, 70 and 90 mm. The
@@ -1456,7 +1529,9 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
-         case_partial_thread_and_nut]
+         case_partial_thread_and_nut,
+         case_holes_on_sketch_points,
+         case_tapped_hole_class]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

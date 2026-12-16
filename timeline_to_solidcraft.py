@@ -2866,6 +2866,14 @@ def emit_hole(step, out, ctx):
         des = ((p.get("tappedHoleInfo") or {}).get("threadDesignation") or "").strip()
         if des:
             params["thread"] = des
+            # Crosslink 16 Dec (c-diff): Fusion drills a tapped hole at the middle of the class's
+            # minor diameter (M12 6H: 10.274 mm), which SolidCraft refuses for a bare thread (its
+            # drills run from the basic minor diameter to the standard drill, 10.106 to 10.2 mm);
+            # with the class it takes the class's limits. An H or B class only, whose limits
+            # hold every drill the bare thread takes; the hole without it stays the fallback.
+            cls = str((p.get("tappedHoleInfo") or {}).get("threadClass") or "").strip()
+            if cls[-1:] in ("H", "B"):
+                params["thread_class"] = cls
     elif tap not in (0, 1):
         raise Skip("taper tapped holes are not translated yet")
     direction = _unwrap(p.get("direction"))
@@ -2890,13 +2898,50 @@ def emit_hole(step, out, ctx):
     # the first face it meets, which is the hole's face as long as nothing stands above it. Where
     # something does, the step no longer matches Fusion, and the plain hole is used (fallback).
     # Only where the step can be checked against Fusion's bodies.
+    # Crosslink 16 Dec (c-diff): a hole on several sketch points is one hole per point; only the
+    # first (`position`) was made, and the others were missing (3 of 4 screw holes).
+    hp = p.get("holePositionDefinition") or {}
+    sp = hp.get("sketchPoints") or {} if isinstance(hp, dict) else {}
+    more = [it.get("world") for it in sp.get("items") or []] \
+        if hp.get("type") == "SketchPointsHolePositionDefinition" else []
+    if len(more) > 1 and sp.get("count") == len(more) and all(
+            isinstance(w, list) and len(w) == 3 for w in more):
+        try:
+            ats = [pos] + [w for w in more
+                           if max(abs(float(w[i]) - float(pos[i])) for i in range(3)) > 1e-6]
+        except (TypeError, ValueError):
+            ats = []
+        if len(ats) == len(more):
+            lifts = [_hole_lift(step, a, direction, ctx) for a in ats]
+            starts = [lifts, ats] if depth and all(lifts) else [ats]
+            ways = [[{"command": "solid.hole", "params": dict(pr, position=a)} for a in at]
+                    for pr in _hole_class_ways(params) for at in starts]
+            out.extend(ways[0])
+            if len(ways) > 1:
+                detail["fallbacks"] = ways[1:]
+            detail["holes"] = len(ats)
+            return detail
     lift = _hole_lift(step, pos, direction, ctx)
+    if params.get("thread_class"):
+        starts = [lift, pos] if lift and depth else [pos]
+        ways = [[{"command": "solid.hole", "params": dict(pr, position=a)}]
+                for pr in _hole_class_ways(params) for a in starts]
+        out.extend(ways[0])
+        detail["fallbacks"] = ways[1:]
+        return detail
     if lift and depth:
         plain = {"command": "solid.hole", "params": dict(params)}
         params["position"] = lift
         detail["fallback"] = [plain]
     out.append({"command": "solid.hole", "params": params})
     return detail
+
+
+def _hole_class_ways(params):
+    """A tapped hole's params with its thread class, then without it (as before 16 Dec)."""
+    if not params.get("thread_class"):
+        return [params]
+    return [params, {k: v for k, v in params.items() if k != "thread_class"}]
 
 
 def _hole_lift(step, pos, direction, ctx):
