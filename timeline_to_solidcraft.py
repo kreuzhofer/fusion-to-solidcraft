@@ -2921,6 +2921,37 @@ def _hole_lift(step, pos, direction, ctx):
     return [round(pos[k] - dv[k] / n * reach, 9) for k in range(3)]
 
 
+def emit_delete_face(step, out, ctx):
+    """Crosslink 16 Dec: Fusion's Delete Face (it heals the body, so a solid stays solid) as
+    `face.delete` with heal, the faces given by a point on each, per body. The faces are read
+    before the step (`deletedFaces`, schema 28); an older read has none and the step stays
+    frozen."""
+    x = _x(step)
+    ins = x.get("inputs") or {}
+    v = ins.get("deletedFaces")
+    if not isinstance(v, dict):
+        why = (ins.get("input_errors") or {}).get("deletedFaces")
+        raise Skip("Delete Face has no recorded faces ({})".format(
+            why or "extracted before schema 28"))
+    items = [v] if v.get("_") == "face" else (v.get("items") or [])
+    if v.get("_") == "list" and v.get("count", 0) > len(items):
+        raise Skip("Delete Face of {} faces is larger than what was recorded".format(v["count"]))
+    per = collections.OrderedDict()
+    for it in items:
+        f = (it or {}).get("face") if isinstance(it, dict) and it.get("_") == "face" else None
+        if not f or not f.get("point"):
+            raise Skip("a deleted face has no recorded point")
+        per.setdefault(f.get("body"), []).append(f["point"])
+    if not per:
+        raise Skip("Delete Face has no recorded faces")
+    for body, pts in per.items():
+        params = {"faces": pts, "heal": True}
+        if body:
+            params["body"] = sc_body(body, ctx)
+        out.append({"command": "face.delete", "params": params})
+    return {"faces": sum(len(p) for p in per.values())}
+
+
 def emit_remove(step, out, ctx):
     x = _x(step)
     names = []
@@ -3233,18 +3264,107 @@ def _plane_of(v):
     return None
 
 
+def _mirror_plane_of_elements(x):
+    """The plane of a mirror from the copy it made (schema 28 `elements`): the copy's transform
+    is the reflection x -> R x + t with R = I - 2 n n^T and t = 2 d n for the plane n.x = d.
+    -> {origin, normal} in mm, or None where no element is such a reflection."""
+    for el in ((x.get("elements") or {}).get("items") or []):
+        m = ((el or {}).get("transform") or {}).get("row_major_cm")
+        if not isinstance(m, list) or len(m) != 16:
+            continue
+        r = [[m[0], m[1], m[2]], [m[4], m[5], m[6]], [m[8], m[9], m[10]]]
+        t = [m[3] * 10.0, m[7] * 10.0, m[11] * 10.0]
+        a = [[(1.0 if i == j else 0.0) - r[i][j] for j in range(3)] for i in range(3)]  # 2 n n^T
+        k = max(range(3), key=lambda i: a[i][i])
+        if a[k][k] < 1.0:
+            continue                        # the identity (the original) or not a reflection
+        n = _unit(a[k])
+        if not n or any(abs(a[i][j] - 2.0 * n[i] * n[j]) > 1e-6 for i in range(3) for j in range(3)):
+            continue
+        d = _dot(t, n) / 2.0
+        if any(abs(t[i] - 2.0 * d * n[i]) > 1e-6 * max(1.0, abs(d)) for i in range(3)):
+            continue
+        return {"origin": [round(d * c, 9) for c in n], "normal": [round(c, 12) for c in n]}
+    return None
+
+
+def _mirror_features(ie, ctx):
+    """The rebuild's features a mirror of features repeats, or None if it mirrors no features."""
+    items = (ie or {}).get("items") if isinstance(ie, dict) and ie.get("_") == "list" else None
+    if not items or any(not isinstance(it, dict) or it.get("_") != "object" or
+                        not str(it.get("type") or "").endswith("Feature") for it in items):
+        return None
+    if ie.get("count", 0) > len(items):
+        raise Skip("mirror of {} features is larger than what was recorded".format(ie["count"]))
+    feats = []
+    for it in items:
+        got = (ctx.get("sc_features") or {}).get(it.get("name"))
+        if not it.get("name") or not got:
+            raise Skip("mirror repeats {}, which is not in the rebuild".format(it.get("name") or "a feature"))
+        feats.extend(got)
+    return feats
+
+
 def emit_mirror(step, out, ctx):
     x = _x(step)
     ins = x.get("inputs") or {}
+    pr = x.get("props") or {}
+    ie = ins.get("inputEntities") or pr.get("inputEntities")
+    # Crosslink 16 Dec: the plane from the copy's transform where the plane would not read (schema 28)
+    plane = _plane_of(ins.get("mirrorPlane")) or _plane_of(pr.get("mirrorPlane")) \
+        or _mirror_plane_of_elements(x)
+    feats = _mirror_features(ie, ctx)
+    if feats is not None:
+        # Crosslink 16 Dec: a mirror of features (an extrude, a hole) repeats them on the other
+        # side, joined or cut as they were. SolidCraft mirrors features into a new body unless
+        # told to combine; which of the two is Fusion's result is checked against its bodies.
+        if not plane:
+            raise Skip("mirror has no recorded plane")
+        base = {"features": feats, "plane": plane}
+        out.append({"command": "solid.mirror", "params": dict(base, combine=True)})
+        return {"features": feats,
+                "fallback": [{"command": "solid.mirror", "params": base}]}
     names = _body_names(ins.get("inputEntities"))
-    plane = _plane_of(ins.get("mirrorPlane")) or _plane_of((x.get("props") or {}).get("mirrorPlane"))
     if not names or not plane:
         raise Skip("mirror has no recorded bodies or plane")
     params = {"bodies": [b for n in names for b in sc_bodies(n, ctx)], "plane": plane}
-    if (x.get("props") or {}).get("isCombine"):
+    if pr.get("isCombine"):
         params["combine"] = True
     out.append({"command": "solid.mirror", "params": params})
     return {"bodies": names}
+
+
+def _split_plane_from_faces(x):
+    """The plane a split cut along, from the faces it made, where its tool was not recorded.
+
+    Crosslink 16 Dec: Fusion would not give the splitting tool of two splits (the property
+    raises; schema 28 records why), while the faces the split made were recorded. Where every
+    one of them is planar and they all lie in one plane, the body was cut along that plane (an
+    extended tool cuts through, and so does a plane). -> {origin, normal} or None. The step is
+    checked against Fusion's bodies like any other, so a split that only cut part way does not
+    match and stays frozen."""
+    faces = x.get("faces") or []
+    if not faces or len(faces) != x.get("face_count"):
+        return None
+    if (x.get("props") or {}).get("isSplittingToolExtended") is False:
+        return None       # a tool that was not extended may end inside the body
+    o = n = None
+    for f in faces:
+        sf = f.get("surface") or {}
+        if sf.get("type") != "Plane" or not sf.get("normal") or not (sf.get("origin") or f.get("point")):
+            return None
+        q = f.get("point") or sf["origin"]
+        if o is None:
+            o, n = q, _unit(sf["normal"])
+            if not n:
+                return None
+            continue
+        m = _unit(sf["normal"])
+        if not m or abs(abs(_dot(m, n)) - 1.0) > 1e-9:
+            return None
+        if abs(_dot([q[i] - o[i] for i in range(3)], n)) > 1e-6:
+            return None
+    return {"origin": [round(v, 9) for v in o], "normal": [round(v, 12) for v in n]}
 
 
 def emit_split(step, out, ctx):
@@ -3260,6 +3380,8 @@ def emit_split(step, out, ctx):
                                                                       and t["face"].get("body")):
         # a curved face: SolidCraft splits along that face's surface, extended
         tool = {"body": sc_body(t["face"]["body"], ctx), "point": t["face"]["point"]}
+    if not plane and not tool and not t:
+        plane = _split_plane_from_faces(x)
     if not plane and not tool:
         raise Skip("split tool is not a plane or a face of a body")
     for n in names:
@@ -3799,6 +3921,31 @@ TEXT_SPLINE_POINTS = 9
 BODY_VOLUME_FLOOR_MM3 = 0.02
 
 
+def _profile_text(prof, texts):
+    """The sketch's text record a text profile names, or None.
+
+    Crosslink 16 Dec: by its token first. Fusion's entity tokens are not stable (its API
+    reference: compare the entities, never the tokens), and four text extrudes named a token
+    their sketch's text list did not hold. Then by its place in the list (`text_index`, schema
+    28), and last by its words where exactly one text of the sketch has them (and the extent,
+    where both carry one, agrees)."""
+    got = next((t for t in texts if t.get("token") and t.get("token") == prof.get("text_token")), None)
+    if got:
+        return got
+    k = prof.get("text_index")
+    if isinstance(k, int):
+        got = next((t for t in texts if t.get("index") == k), None)
+        if got and got.get("text") == prof.get("text"):
+            return got
+    same = [t for t in texts if prof.get("text") and t.get("text") == prof.get("text")]
+    if len(same) != 1:
+        return None
+    a, b = prof.get("bbox_mm"), same[0].get("bbox_mm")
+    if a and b and any(abs(a[i][j] - b[i][j]) > 1e-3 for i in range(2) for j in range(3)):
+        return None
+    return same[0]
+
+
 def text_outline(prof, step, ctx, out):
     """Draw a sketch text as the outline curves Fusion made of it, in a sketch of its own.
 
@@ -3806,7 +3953,7 @@ def text_outline(prof, step, ctx, out):
     machine with any fonts. The text is then geometry, not editable text.
     """
     sk = (ctx.get("sketch_recs") or {}).get(prof.get("sketch")) or {}
-    text = next((t for t in sk.get("texts") or [] if t.get("token") == prof.get("text_token")), None)
+    text = _profile_text(prof, sk.get("texts") or [])
     spec = (ctx.get("plane_specs") or {}).get(prof.get("sketch"))
     if not text or not spec or not text.get("outline"):
         raise Skip("sketch text has no recorded outline")
@@ -4856,6 +5003,7 @@ HANDLERS = {
     "CombineFeature": emit_combine,
     "HoleFeature": emit_hole,
     "RemoveFeature": emit_remove,
+    "DeleteFaceFeature": emit_delete_face,
     "ScaleFeature": emit_scale,
     "MirrorFeature": emit_mirror,
     "SplitBodyFeature": emit_split,
