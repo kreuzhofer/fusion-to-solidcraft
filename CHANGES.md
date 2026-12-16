@@ -444,3 +444,6 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   Extrude1 changed (not supported yet)"), and every unfold in the library follows such a Press
   Pull. Golden case ContourFlangeRing.
 
+- Joints and motion links are translated like a Snapshot (16 Dec): a joint that moves no body
+  is carried (the model is the same; the joint itself is not rebuilt), one that moves the bodies
+  of a component moves them by the one rigid motion that fits. Golden case JointMovesBlock.

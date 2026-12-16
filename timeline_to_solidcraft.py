@@ -3925,6 +3925,13 @@ def emit_flange(step, out, ctx):
     return {"sheet_thickness_mm": t, "fallbacks": [other]}
 
 
+def emit_joint(step, out, ctx):
+    """A joint or motion link: in the model it only places components. Where no body moved the
+    step is carried (the model is the same; the joint itself is not rebuilt); where the bodies
+    of a component moved, they are moved by the one rigid motion that fits, as for a Snapshot."""
+    return emit_snapshot(step, out, ctx)
+
+
 def _import_name(step, k=0):
     """A name of its own for the component an import makes. Left alone it is named after the
     file's product, which is the design or one of its components: several imports then share a
@@ -5125,6 +5132,8 @@ HANDLERS = {
     "SweepFeature": emit_sweep,
     "PathPatternFeature": emit_path_pattern,
     "FlangeFeature": emit_flange,
+    "Joint": emit_joint,
+    "MotionLink": emit_joint,
     "SphereFeature": emit_sphere,
     "TorusFeature": emit_torus,
     "Feature": emit_untyped,

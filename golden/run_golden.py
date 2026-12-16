@@ -1456,6 +1456,40 @@ def case_contour_flange_ring():
     return doc, vol, 2
 
 
+def case_joint_moves_block():
+    """A block in a component, placed by a joint 12 mm along X and 4 mm up, then a second joint
+    that moves nothing: the first moves the block's bodies, the second is carried."""
+    def body(dx, dz):
+        return {"name": "Body1", "component": "Block", "solid": True, "visible": True,
+                "faces": 6, "volume_mm3": 3000.0,
+                "bbox_mm": [[dx, 0.0, dz], [dx + 20.0, 15.0, dz + 10.0]],
+                "center_of_mass": [dx + 10.0, 7.5, dz + 5.0], "pick": [dx + 10.0, 7.5, dz + 10.0]}
+    sk = sketch_rect(20.0, 15.0)
+    sk["transform"] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+    def joint(i, after):
+        return {"index": i, "name": "Joint{}".format(i), "entity": "Joint", "suppressed": False,
+                "bodies_after": [after], "x": {"props": {"type": "Joint", "name": "Joint{}".format(i)}}}
+    doc = design("JointMovesBlock", [], [
+        {"index": 0, "name": "Block:1", "entity": "Occurrence", "component": "Block",
+         "full_path": "Block:1", "bodies": 0, "bodies_after": [],
+         "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                       0.0, 0.0, 0.0, 1.0]},
+        {"index": 1, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "parent_component": "Block", "sketch": sk, "bodies_after": []},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "parent_component": "Block",
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [10.0, 7.5], "area_mm2": 300.0,
+                       "centroid_model": [10.0, 7.5, 0.0]}],
+         "bodies_after": [body(0.0, 0.0)],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude1"},
+               "body_count": 1, "bodies": [body(0.0, 0.0)]}},
+        joint(3, body(12.0, 4.0)), joint(4, body(12.0, 4.0))])
+    doc["components"] = [{"name": "JointMovesBlock"}, {"name": "Block"}]
+    return doc, 3000.0, 5
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1471,7 +1505,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
-         case_swept_edge_bead, case_path_pattern_slots, case_contour_flange_ring]
+         case_swept_edge_bead, case_path_pattern_slots, case_contour_flange_ring, case_joint_moves_block]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
