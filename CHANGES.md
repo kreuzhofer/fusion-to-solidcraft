@@ -442,3 +442,13 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   their partners in the rebuild by shape; the combine by names stays as the fallback. On the
   test designs 3 combines in 3 designs rebuild (two of them now exact). Golden case
   SameNameJoin.
+
+- Tapped holes take Fusion's thread class (`thread_class`). Fusion drills a tapped hole at the
+  middle of the class's minor diameter (M12 6H: 10.274 mm, M4 6H: 3.332 mm); SolidCraft takes a
+  drill that size only with the class, and refused the hole without it ("a M12 tapped hole takes a
+  drill from 10.106 to 10.2 mm"). A thread Fusion models is made modelled too (`modeled`), and
+  like a modelled thread that way must also change the body's volume as Fusion's did
+  (`strict_ways`). The hole as written before stays as the fallback. One cosmetic M4 hole
+  rebuilds; a modelled M12 one is still taken from Fusion (without targets the hole drills a
+  body standing in the same place, with them SMLib refuses the boolean). Golden case
+  TappedHoleClass.

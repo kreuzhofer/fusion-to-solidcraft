@@ -3078,10 +3078,20 @@ def emit_hole(step, out, ctx):
         raise Skip("hole type {} unknown".format(kind))
     # Tap types: 0 none, 1 clearance (a plain hole of that diameter), 2 tapped, 3 taper tapped.
     tap = p.get("holeTapType") or 0
+    tapped = None     # the tapped hole as Fusion has it: its class, and modelled or cosmetic
     if tap == 2:
-        des = ((p.get("tappedHoleInfo") or {}).get("threadDesignation") or "").strip()
+        ti = p.get("tappedHoleInfo") or {}
+        des = (ti.get("threadDesignation") or "").strip()
         if des:
             params["thread"] = des
+            # Fusion drills a tapped hole at the middle of the class's minor diameter (M12 6H:
+            # 10.274 mm); SolidCraft takes such a drill only with the class, which bounds it.
+            cls = (ti.get("threadClass") or "").strip()
+            th = p.get("thread") if isinstance(p.get("thread"), dict) else {}
+            if cls and not des.upper().endswith("-" + cls.upper()):
+                tapped = {"thread_class": cls}
+                if th.get("isModeled") and th.get("isFullLength") is not False:
+                    tapped["modeled"] = True
     elif tap not in (0, 1):
         raise Skip("taper tapped holes are not translated yet")
     direction = _unwrap(p.get("direction"))
@@ -3107,11 +3117,25 @@ def emit_hole(step, out, ctx):
     # something does, the step no longer matches Fusion, and the plain hole is used (fallback).
     # Only where the step can be checked against Fusion's bodies.
     lift = _hole_lift(step, pos, direction, ctx)
+    ways = [dict(params)]
     if lift and depth:
-        plain = {"command": "solid.hole", "params": dict(params)}
-        params["position"] = lift
-        detail["fallback"] = [plain]
-    out.append({"command": "solid.hole", "params": params})
+        ways.insert(0, dict(params, position=lift))
+    if tapped:
+        # The tapped hole with Fusion's class (and modelled where Fusion models the thread) is
+        # tried first; the hole as written before stays as the fallback. A modelled thread's
+        # groove is cut with SolidCraft's profile, not Fusion's rounded root, so that way must
+        # also change the body's volume as Fusion's did (strict_ways, as for emit_thread).
+        ways = [dict(w, **tapped) for w in ways] + ways
+        detail["thread_class"] = tapped["thread_class"]
+        if tapped.get("modeled"):
+            detail["modeled"] = True
+            detail["strict_ways"] = list(range(len(ways) // 2))
+    out.append({"command": "solid.hole", "params": ways[0]})
+    if tapped:
+        detail["fallbacks"] = [[{"command": "solid.hole", "params": w}] for w in ways[1:]]
+        detail["fallback"] = detail["fallbacks"][0]
+    elif len(ways) > 1:
+        detail["fallback"] = [{"command": "solid.hole", "params": ways[1]}]
     return detail
 
 

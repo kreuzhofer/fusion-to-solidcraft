@@ -1460,6 +1460,39 @@ def case_same_name_join():
     return doc, 12000.0, 3
 
 
+def case_tapped_hole_class():
+    """A 40 x 40 x 20 block with an M12x1.75 6H tapped hole 6.1 mm deep, flat bottomed, its thread
+    cosmetic. Fusion drills it at the middle of the class's minor diameter, 10.274 mm; SolidCraft
+    takes that drill only with the class (without, M12 allows 10.106 to 10.2 mm)."""
+    D, depth = 10.274, 6.1
+    block = solid("Body1", (0.0, 0.0, 0.0), (40.0, 40.0, 20.0), 32000.0)
+    tapped = dict(block, faces=8, volume_mm3=32000.0 - math.pi * (D / 2) ** 2 * depth)
+    info = {"_": "object", "type": "ThreadInfo", "isInternal": True, "isRightHanded": True,
+            "isTapered": False, "majorDiameter": 1.22265, "minorDiameter": D / 10,
+            "threadClass": "6H", "threadDesignation": "M12x1.75", "threadPitch": 0.175,
+            "threadType": "ISO Metric profile"}
+    doc = design("TappedHoleClass", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 40.0, 20.0), [block]),
+        {"index": 1, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "bodies_after": [tapped],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 2,
+             "position": {"_": "point", "mm": [20.0, 20.0, 20.0]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, -1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "10.274 mm",
+                              "value": D / 10, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "6.1 mm", "value": 0.61,
+                                               "unit": "mm"}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "180 deg",
+                          "value": 3.14159265, "unit": "deg"},
+             "tappedHoleInfo": info,
+             "thread": {"_": "object", "type": "ThreadFeature", "name": "Hole1-Thread1",
+                        "isFullLength": True, "isModeled": False}}}}])
+    return doc, tapped["volume_mm3"], 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1476,7 +1509,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
          case_divide_by_length, case_turned_box, case_cylinder_merges_tubes,
-         case_cut_two_overlapping, case_same_name_join]
+         case_cut_two_overlapping, case_same_name_join, case_tapped_hole_class]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
