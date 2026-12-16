@@ -1185,7 +1185,137 @@ def emit_box(step, out, ctx):
     return {"size_mm": size, "operation": op}
 
 
+def _unit(v):
+    ln = sum(c * c for c in v) ** 0.5
+    return [c / ln for c in v] if ln > 1e-12 else None
+
+
+def _dot(a, b):
+    return sum(p * q for p, q in zip(a, b))
+
+
+def _cylinder_from_faces(x):
+    """Radius, axis and the stretch along it of a cylinder primitive, read from the faces it left.
+
+    Fusion records no size for a primitive, only the faces it made. A cut or join leaves only part
+    of them: a wall split where a body runs across it, no cap where the cylinder runs out of the
+    body it cuts or into the body it joins, a cap merged into a body's face. The cylinder is the
+    smallest one that holds every wall piece and every cap; a stretch where Fusion left no face is
+    where the cylinder lies in (join) or outside (cut) the body, so it changes nothing there.
+    Returns (origin, axis, radius, t0, t1) with the cylinder from origin + t0 * axis to t1."""
+    recs = x.get("faces") or []
+    if not recs or len(recs) != x.get("face_count"):
+        raise Skip("cylinder faces were not all recorded")
+    walls = [f for f in recs if f["surface"].get("type") == "Cylinder"]
+    planes = [f for f in recs if f["surface"].get("type") == "Plane"]
+    if len(walls) + len(planes) != len(recs):
+        raise Skip("cylinder made faces that are neither its wall nor its caps")
+    if walls:
+        s0 = walls[0]["surface"]
+        o, a, r = s0["origin"], _unit(s0["axis"]), s0["radius_mm"]
+        for w in walls[1:]:
+            s = w["surface"]
+            d = [p - q for p, q in zip(s["origin"], o)]
+            off = [d[k] - _dot(d, a) * a[k] for k in range(3)]
+            if abs(s["radius_mm"] - r) > 1e-6 or abs(abs(_dot(_unit(s["axis"]), a)) - 1.0) > 1e-9 \
+                    or _dot(off, off) ** 0.5 > 1e-6:
+                raise Skip("cylinder walls of more than one cylinder")
+    else:
+        # No wall left (a short pin joined between two faces): a cap that is a whole disc
+        # gives the radius and the axis.
+        o = a = r = None
+        for pl in planes:
+            n, bb = _unit(pl["surface"].get("normal") or []), pl.get("bbox_mm")
+            if not n or not bb or not pl.get("area_mm2"):
+                continue
+            rr = (pl["area_mm2"] / math.pi) ** 0.5
+            # a disc of radius rr facing n spans 2 rr sqrt(1 - n_k^2) along each world axis
+            if all(abs((bb[1][k] - bb[0][k]) - 2 * rr * (1 - n[k] ** 2) ** 0.5) <= 1e-4 * max(1.0, rr)
+                   for k in range(3)):
+                o, a, r = [(bb[0][k] + bb[1][k]) / 2 for k in range(3)], n, rr
+                break
+        if o is None:
+            raise Skip("cylinder left no wall and no whole cap")
+    if r is None or r < 1e-9 or a is None:
+        raise Skip("cylinder has no radius")
+    ts, flat = [], []
+    for w in walls:
+        bb = w.get("bbox_mm")
+        if not bb:
+            raise Skip("cylinder wall has no extent recorded")
+        k = max(range(3), key=lambda i: abs(a[i]))
+        sk = (1.0 - a[k] ** 2) ** 0.5
+        # Along a world axis the wall's extent is its stretch. Turned, a wall piece that is
+        # whole around reaches r sqrt(1 - a_k^2) further than its end circles do.
+        lo, hi = bb[0][k] - o[k], bb[1][k] - o[k]
+        if sk > 1e-9:
+            lo, hi = lo + r * sk, hi - r * sk
+        t = sorted([lo / a[k], hi / a[k]])
+        if sk > 1e-9 and abs(w.get("area_mm2", 0) - 2 * math.pi * r * (t[1] - t[0])) > \
+                1e-4 * max(1.0, w.get("area_mm2", 0)):
+            raise Skip("turned cylinder wall is not whole around")
+        ts += t
+    for pl in planes:
+        n = _unit(pl["surface"].get("normal") or [])
+        if not n or abs(abs(_dot(n, a)) - 1.0) > 1e-9:
+            raise Skip("cylinder face is a plane across its axis")
+        t = _dot([p - q for p, q in zip(pl["surface"]["origin"], o)], a)
+        bb = pl.get("bbox_mm")
+        # a cap lies within the cylinder's disc; a plane wider than that is a face of the body
+        # the cylinder ends on (it was merged into it)
+        ctr = [(bb[0][k] + bb[1][k]) / 2 for k in range(3)] if bb else None
+        if ctr is not None:
+            d = [p - q for p, q in zip(ctr, o)]
+            d = [d[k] - _dot(d, a) * a[k] for k in range(3)]
+        cap = ctr is not None and _dot(d, d) ** 0.5 <= r + 1e-6 and all(
+            (bb[1][k] - bb[0][k]) <= 2 * r * (1 - a[k] ** 2) ** 0.5 + 1e-6 for k in range(3))
+        (ts if cap else flat).append(t)
+    if not walls:
+        ts += flat                       # without a wall, the face it ends on is the other end
+    if len(ts) < 2 or max(ts) - min(ts) < 1e-9:
+        raise Skip("cylinder has no height")
+    return o, a, r, min(ts), max(ts)
+
+
 def emit_cylinder(step, out, ctx):
+    x = _x(step)
+    old = []
+    try:
+        old_detail = _emit_cylinder_old(step, old, ctx)
+    except Skip:
+        old = None
+    o, a, r, t0, t1 = _cylinder_from_faces(x)
+    height = t1 - t0
+    base = [round(o[k] + t0 * a[k], 9) for k in range(3)]
+    op = _new_or_join(step, ctx)
+    cmd = {"command": "solid.cylinder", "params": {
+        "radius": "{} mm".format(round(r, 9)), "height": "{} mm".format(round(height, 9)),
+        "base": base, "axis": [round(v, 9) for v in a], "operation": op}}
+    detail = {"radius_mm": round(r, 9), "height_mm": round(height, 9), "operation": op}
+    if old and not _same_cylinder(old[0], cmd):
+        # Read differently from before: the old reading stays as the fallback, each aimed at
+        # the bodies Fusion changed where it can be (the step loop does that only without one).
+        detail["fallback"] = _with_targets(step, old, ctx) or old
+        aimed = _with_targets(step, [cmd], ctx)
+        if aimed:
+            detail["targets_from_fusion"] = len(aimed[0]["params"]["targets"])
+        out.extend(aimed or [cmd])
+    else:
+        out.append(cmd)
+    return detail
+
+
+def _same_cylinder(c1, c2):
+    p, q = c1["params"], c2["params"]
+    num = lambda s: float(str(s).split()[0])
+    return p.get("operation") == q.get("operation") and \
+        abs(num(p["radius"]) - num(q["radius"])) < 1e-6 and \
+        abs(num(p["height"]) - num(q["height"])) < 1e-6 and \
+        all(abs(u - v) < 1e-6 for u, v in zip(p["base"], q["base"])) and \
+        all(abs(u - v) < 1e-9 for u, v in zip(p["axis"], q["axis"]))
+
+
+def _emit_cylinder_old(step, out, ctx):
     x = _x(step)
     faces = [f["surface"] for f in x.get("faces") or []]
     cyl = [f for f in faces if f.get("type") == "Cylinder"]

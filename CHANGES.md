@@ -177,3 +177,12 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   SolidCraft 0.62 to 0.66 read a 6 MB state file in over 5 minutes with the default reader (0.59:
   88 s); cadmpeg reads it in 6 s, the same bodies. On 30 sampled state files cadmpeg gave the
   same bodies for 28 and open shells for 2, which the check sends back to the default reader.
+
+- A cylinder primitive is read from whatever faces Fusion left of it: wall pieces of one radius
+  (a cut through two bodies leaves one in each), caps, or only a cap that is a whole disc. The
+  cylinder is the smallest that holds every wall piece and cap; a plane wider than the cylinder's
+  disc is a face of the body it ends on and no longer sets its height (a boss joined onto a
+  drilled plate filled the hole). Where the old reading differs, it stays as the fallback. An
+  offline check over the library (the cylinder's volume against the volume Fusion added or
+  removed at that step, no build) finds 169 of 231 cylinder steps exact, before 113; 62 steps
+  could not be read at all before, 2 now. Golden cases CutThroughTwoPlates, BossOnDrilledPlate.
