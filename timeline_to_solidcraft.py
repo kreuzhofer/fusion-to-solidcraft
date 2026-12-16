@@ -320,9 +320,13 @@ def emit_sketch(step, out, ctx):
                                              reserved=ctx.get("reserved_dims") or set())
             refused = []
             why = relations_hold(ctx, out[first_cmd:], rel, refused) if rel else None
+            regions = [r for r in refused if r.endswith("change the sketch's regions")]
+            refused = [r for r in refused if r not in regions]
             if refused and not why:
                 made_rel = dict(made_rel, relations_refused=len(refused),
                                 relations_refused_first=refused[0])
+            if regions and not why:
+                made_rel = dict(made_rel, relations_regions=regions[0])
         except Exception as e:
             # the relations are an extra: a fault in them must not cost the sketch itself
             made_rel, why = {}, "{}: {}".format(type(e).__name__, e)[:200]
@@ -561,7 +565,61 @@ def relations_hold(ctx, sketch_cmds, rel, refused=None):
                 return "{}{} moved: {} {} instead of {}".format(kind, seq[kind], key, v, w)
         if kind == "c" and abs((g.get("radius") or 0) - (p.get("radius") or 0)) > 1e-6 * max(1.0, p.get("radius") or 0):
             return "c{} changed its radius".format(seq[kind])
+    # 16 Dec: the curves can stay where they are and the regions still change: SolidCraft
+    # finds the profiles from how the curves are tied together, and one design's first sketch
+    # had 23 regions without its relations and 22 with them (two merged), so the extrude took
+    # the wrong ones and came out 5 % short. The regions must be the ones the curves alone make;
+    # where they are not, the kind of relation that changes them is left out, else all of them.
+    plain = _regions(cli, list(sketch_cmds))
+    if plain is not None and not _same_regions(_regions_of(res[-1]), plain):
+        kinds = []
+        for c in rel:
+            k = c.get("command")
+            if k not in kinds:
+                kinds.append(k)
+        best = None
+        for k in kinds:
+            rest = [c for c in rel if c.get("command") != k]
+            if rest and _same_regions(_regions(cli, head + rest), plain) and \
+                    (best is None or len(rest) > len(best[1])):
+                best = (k, rest)
+        if best is None:
+            return "the relations change the sketch's regions"
+        n = len(rel) - len(best[1])
+        rel[:] = best[1]
+        if refused is not None:
+            refused.append("{} x{} left out: they change the sketch's regions".format(best[0], n))
     return None
+
+
+def _regions_of(inspect):
+    """The regions of a sketch.inspect answer, as sorted areas (to 1e-6 mm2), or None."""
+    profs = (inspect or {}).get("profiles") if isinstance(inspect, dict) else None
+    if profs is None:
+        return None
+    return sorted(q.get("area_mm2") or 0.0 for q in profs)
+
+
+def _same_regions(a, b):
+    """True when two region lists (see _regions_of) have as many regions of the same areas."""
+    if a is None or b is None or len(a) != len(b):
+        return False
+    return all(abs(x - y) <= 1e-6 * max(1.0, abs(x), abs(y)) for x, y in zip(a, b))
+
+
+def _regions(cli, cmds):
+    """The regions SolidCraft finds in these sketch commands (see _regions_of), or None."""
+    res, err = _cli_json(cli, ["run", "--results"], list(cmds) + [{"command": "sketch.inspect", "params": {}}])
+    if err or not isinstance(res, (dict, list)):
+        return None
+    if isinstance(res, dict):
+        if isinstance(res.get("error"), dict):
+            return None
+        res = res.get("results")
+    if not isinstance(res, list) or not res:
+        return None
+    last = res[-1]
+    return _regions_of(last.get("result", last) if isinstance(last, dict) and "result" in last else last)
 
 
 # ---------------------------------------------------------------------------

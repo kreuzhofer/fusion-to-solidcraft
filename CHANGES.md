@@ -240,3 +240,10 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
 - When every way of such a step fails and the last one built something else, the frozen state takes over from the
   bodies as they stood before the step (as after a step that did not build). Paired after the wrong build, the body
   the state replaces was not always found, and it stayed twice.
+
+- A sketch's relations are kept only where SolidCraft finds the same regions with them as
+  without (16 Dec). The curves can stay where they are and the regions still change: one
+  design's first sketch had 23 regions without its relations and 22 with them, so its extrude
+  took the wrong ones and came out 5 % short, and every later step was frozen. The kind of
+  relation that changes the regions is left out (`relations_regions` in the report), else all of
+  them. A step that picks profiles by number may also be retried without earlier relations.
