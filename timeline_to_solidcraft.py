@@ -3174,6 +3174,24 @@ def emit_combine(step, out, ctx):
     op = {"0": "join", "1": "cut", "2": "intersect"}.get(str(step.get("operation")))
     if not op:
         raise Skip("combine operation {} unknown".format(step.get("operation")))
+    kept = _tools_kept_apart(step, ctx) if op == "join" and not (
+        x.get("props") or {}).get("isNewComponent") else []
+    apart = [t for t, _ in kept]
+    if apart:
+        by_shape = None     # the tools by shape would hold the ones kept apart
+        # Crosslink 16 Dec (c-diff): a tool that does not touch the target stays a body of its
+        # own in Fusion (under a new name); SolidCraft's join keeps it in the target as a
+        # separate lump, so the target came out with the tool's volume in it (+42 %). The tool
+        # takes Fusion's new name, where no other body has it (and the step is checked).
+        tools = [n for n in tools if n not in apart]
+        taken = {b.get("name") for b in ctx.get("built") or []}
+        for t, new in kept:
+            sc = sc_bodies(t, ctx)
+            if len(sc) == 1 and new not in taken:
+                out.append({"command": "body.rename", "params": {"body": sc[0], "name": new}})
+                taken.add(new)
+        if not tools:
+            return {"target": target[0], "tools": [], "operation": op, "tools_kept_apart": apart}
     if (x.get("props") or {}).get("isNewComponent"):
         raise Skip("combine into a new component")
     detail = {"target": target[0], "tools": tools, "operation": op}
@@ -3201,7 +3219,35 @@ def emit_combine(step, out, ctx):
             detail["fallback"] = [{"command": "solid.combine", "params": params}]
         return detail
     out.append({"command": "solid.combine", "params": params})
+    if apart:
+        detail["tools_kept_apart"] = apart
     return detail
+
+
+def _tools_kept_apart(step, ctx):
+    """The tools of a join that Fusion left a body of their own: after the step there is a body
+    of a name that was not there before, with the tool's volume and box.
+    -> [(tool name, its name after the step)]"""
+    after = step.get("bodies_after")
+    if not isinstance(after, list):
+        return []
+    before = {b.get("name") for b in ctx.get("fusion_bodies") or []}
+    new = [b for b in after if b.get("name") not in before and b.get("volume_mm3")
+           and b.get("bbox_mm")]
+    items = (((_x(step).get("inputs") or {}).get("toolBodies") or {}).get("items")) or []
+    out = []
+    for it in items:
+        tb = (it or {}).get("body") or {}
+        v, bb = tb.get("volume_mm3"), tb.get("bbox_mm")
+        if not v or not bb or not tb.get("name"):
+            continue
+        for b in new:
+            if abs(b["volume_mm3"] - v) <= 1e-6 * abs(v) + 1e-6 and all(
+                    abs(b["bbox_mm"][i][k] - bb[i][k]) <= 1e-4 for i in range(2) for k in range(3)):
+                out.append((tb["name"], b["name"]))
+                new.remove(b)
+                break
+    return out
 
 
 def emit_hole(step, out, ctx):
@@ -3233,14 +3279,14 @@ def emit_hole(step, out, ctx):
         des = (ti.get("threadDesignation") or "").strip()
         if des:
             params["thread"] = des
-            # Fusion drills a tapped hole at the middle of the class's minor diameter (M12 6H:
-            # 10.274 mm); SolidCraft takes such a drill only with the class, which bounds it.
-            cls = (ti.get("threadClass") or "").strip()
-            th = p.get("thread") if isinstance(p.get("thread"), dict) else {}
-            if cls and not des.upper().endswith("-" + cls.upper()):
-                tapped = {"thread_class": cls}
-                if th.get("isModeled") and th.get("isFullLength") is not False:
-                    tapped["modeled"] = True
+            # Crosslink 16 Dec (c-diff): Fusion drills a tapped hole at the middle of the class's
+            # minor diameter (M12 6H: 10.274 mm), which SolidCraft refuses for a bare thread (its
+            # drills run from the basic minor diameter to the standard drill, 10.106 to 10.2 mm);
+            # with the class it takes the class's limits. An H or B class only, whose limits
+            # hold every drill the bare thread takes; the hole without it stays the fallback.
+            cls = str((p.get("tappedHoleInfo") or {}).get("threadClass") or "").strip()
+            if cls[-1:] in ("H", "B"):
+                params["thread_class"] = cls
     elif tap not in (0, 1):
         raise Skip("taper tapped holes are not translated yet")
     direction = _unwrap(p.get("direction"))
@@ -3259,13 +3305,55 @@ def emit_hole(step, out, ctx):
             params["type"] = "drilled"
         params["tip_angle"] = tip
     detail = {"diameter": d, "type": params["type"], "thread": params.get("thread")}
+    modeled = _modeled_tap_way(step, params, ctx, out)
     # Fusion keeps a hole on its face when a parameter moves the face (a plate made thicker).
     # SolidCraft drills from a fixed point, which is then inside the part or above it, and a point
     # on no face is refused. Started above the part instead, the hole runs along its direction to
     # the first face it meets, which is the hole's face as long as nothing stands above it. Where
     # something does, the step no longer matches Fusion, and the plain hole is used (fallback).
     # Only where the step can be checked against Fusion's bodies.
+    # Crosslink 16 Dec (c-diff): a hole on several sketch points is one hole per point; only the
+    # first (`position`) was made, and the others were missing (3 of 4 screw holes).
+    hp = p.get("holePositionDefinition") or {}
+    sp = hp.get("sketchPoints") or {} if isinstance(hp, dict) else {}
+    more = [it.get("world") for it in sp.get("items") or []] \
+        if hp.get("type") == "SketchPointsHolePositionDefinition" else []
+    if len(more) > 1 and sp.get("count") == len(more) and all(
+            isinstance(w, list) and len(w) == 3 for w in more):
+        # The sketch points are in their component's frame where `position` (the first point)
+        # is in the assembly's: the others are moved as the first one is.
+        try:
+            at0 = [float(v) for v in pos]
+            off = [at0[i] - float(more[0][i]) for i in range(3)]
+            ats = [at0] + [[round(float(w[i]) + off[i], 9) for i in range(3)] for w in more[1:]]
+        except (TypeError, ValueError, IndexError):
+            ats = []
+        if ats:
+            lift = _hole_lift(step, pos, direction, ctx)
+            lifts = [_hole_lift(step, a, direction, ctx) for a in ats]
+            starts = [lifts, ats] if depth and all(lifts) else [ats]
+            ways = [[{"command": "solid.hole", "params": dict(pr, position=a)} for a in at]
+                    for pr in _hole_class_ways(params) for at in starts]
+            # the one hole at `position`, as before, last
+            ways += [[{"command": "solid.hole", "params": dict(pr, position=a)}]
+                     for pr in _hole_class_ways(params)
+                     for a in ([lift, pos] if lift and depth else [pos])]
+            out.extend(ways[0])
+            detail["fallbacks"] = ways[1:]
+            detail["holes"] = len(ats)
+            return detail
     lift = _hole_lift(step, pos, direction, ctx)
+    if params.get("thread_class") or modeled:
+        starts = [lift, pos] if lift and depth else [pos]
+        ways = [[{"command": "solid.hole", "params": dict(pr, position=a)}]
+                for pr in _hole_class_ways(params) for a in starts]
+        if modeled:
+            ways.insert(0, modeled)
+            detail["modeled_thread"] = "Fusion's groove"
+            detail["strict_ways"] = [0]      # the groove must take what Fusion's took
+        out.extend(ways[0])
+        detail["fallbacks"] = ways[1:]
+        return detail
     ways = [dict(params)]
     if lift and depth:
         ways.insert(0, dict(params, position=lift))
@@ -3286,6 +3374,60 @@ def emit_hole(step, out, ctx):
     elif len(ways) > 1:
         detail["fallback"] = [{"command": "solid.hole", "params": ways[1]}]
     return detail
+
+
+def _modeled_tap_way(step, params, ctx, out):
+    """A tapped hole whose thread Fusion modelled, as Fusion made it: the hole drilled plain at
+    its diameter into the body Fusion drilled, then Fusion's groove (_thread_exact_way) over the
+    stretch its flanks cover. -> [commands] or None.
+
+    Crosslink 16 Dec (c-diff). The hole was made with a cosmetic thread (no groove), and the
+    body standing in the hole (a bolt modelled in place) was drilled as well."""
+    x = _x(step)
+    p = x.get("props") or {}
+    th = p.get("thread") or {}
+    ti = p.get("tappedHoleInfo") or {}
+    if p.get("holeTapType") != 2 or not th.get("isModeled") or not ti.get("isInternal") \
+            or ti.get("isTapered") or not params.get("depth"):
+        return None
+    body = _only_body(step, ctx)
+    faces = x.get("faces") or []
+    flanks = [f for f in faces if (f.get("surface") or {}).get("type") == "NurbsSurface"
+              and f.get("bbox_mm")]
+    try:
+        rmaj = float(ti["majorDiameter"]) * 5.0
+        rhole = float(str(_unwrap(p.get("holeDiameter"))).split()[0]) / 2.0
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+    roots = [f for f in faces if (f.get("surface") or {}).get("type") == "Cylinder"
+             and f.get("bbox_mm") and abs((f["surface"].get("radius_mm") or 0) - rmaj) < 1e-6]
+    if not body or not flanks or len(roots) != 1:
+        return None
+    ax = _unit(roots[0]["surface"]["axis"])
+    k = max(range(3), key=lambda i: abs(ax[i]))
+    if abs(abs(ax[k]) - 1.0) > 1e-9:
+        return None
+    lo = min(f["bbox_mm"][0][k] for f in flanks)
+    hi = max(f["bbox_mm"][1][k] for f in flanks)
+    o = roots[0]["surface"]["origin"]
+    pt = list(o)
+    pt[(k + 1) % 3] += rhole
+    pt[k] = 0.5 * (lo + hi)
+    groove = _thread_exact_way(step, ctx, roots[0], ti, {"isRightHanded": ti.get("isRightHanded")},
+                               ([round(v, 9) for v in pt], (lo, hi)), k, lo, hi, body,
+                               sum(1 for c in out if c.get("command") == "sketch.create"))
+    if not groove:
+        return None
+    hole = {k2: v for k2, v in params.items() if k2 not in ("thread", "thread_class")}
+    hole["targets"] = [body]
+    return [{"command": "solid.hole", "params": hole}] + groove
+
+
+def _hole_class_ways(params):
+    """A tapped hole's params with its thread class, then without it (as before 16 Dec)."""
+    if not params.get("thread_class"):
+        return [params]
+    return [params, {k: v for k, v in params.items() if k != "thread_class"}]
 
 
 def _hole_lift(step, pos, direction, ctx):
@@ -4101,6 +4243,136 @@ def _thread_face_ways(step, cyl, lo, hi, ctx, internal=None):
     return ways
 
 
+def _thread_exact_way(step, ctx, cyl, ti, pr, way, k, lo, hi, body, sketches):
+    """Fusion's modelled thread as Fusion makes it, as commands, or None.
+
+    Crosslink 16 Dec (c-diff). Fusion cuts a trapezoid: the crest at the major diameter (a
+    hole's at the minor), the root flat at the minor (a hole's at the major), the flanks at the
+    thread angle through the pitch diameter, where the groove is half a pitch wide; all three
+    diameters are in the timeline (threadInfo, at the middle of the class). Over the threaded
+    stretch the groove is cut between two planes square to the axis, also where the stretch
+    ends inside the face. SolidCraft's thread cuts the basic profile, its root P/4 wide, which
+    is 0.05 to 0.3 mm shallower than Fusion's: 2 to 4 % less groove, so the step did not match.
+    Here the face is moved to the crest as both do, the trapezoid is swept round the axis
+    (solid.coil of a sketched section, a pitch beyond each end), kept to the stretch by a
+    cylinder and cut from the body. The groove's phase is read from Fusion's flank faces where
+    they tell it, so a bolt and its nut still fit."""
+    if not body:
+        return None
+    try:
+        P = float(ti["threadPitch"]) * 10.0
+        dmaj, dmin = float(ti["majorDiameter"]) * 10.0, float(ti["minorDiameter"]) * 10.0
+        dp = float(ti["pitchDiameter"]) * 10.0
+        ang = float(ti.get("threadAngle") or 60.0)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (P > 0 and dmaj > dp > dmin > 0 and 0 < ang < 180) or hi - lo < 1e-6:
+        return None
+    internal = bool(ti.get("isInternal"))
+    t = math.tan(math.radians(ang / 2.0))
+    rmaj, rmin, rp = dmaj / 2.0, dmin / 2.0, dp / 2.0
+    if internal:
+        r_root, r_crest = rmaj, rmin
+
+        def w(r):
+            return P / 2.0 + 2.0 * (rp - r) * t
+    else:
+        r_root, r_crest = rmin, rmaj
+
+        def w(r):
+            return P / 2.0 + 2.0 * (r - rp) * t
+    if w(r_root) < 1e-4 or P - w(r_crest) < 1e-4:
+        return None       # no flat root or crest: not the trapezoid read here
+    # the section runs a little past the crest into the air, still narrower than a pitch
+    ext = 0.4 * (P - w(r_crest)) / (2.0 * t)
+    r_e = r_crest - ext if internal else r_crest + ext
+    if r_e <= 0:
+        return None
+    sf = cyl["surface"]
+    ek = [0.0, 0.0, 0.0]
+    ek[k] = 1.0
+    er = [0.0, 0.0, 0.0]
+    er[(k + 1) % 3] = 1.0
+    et = [ek[1] * er[2] - ek[2] * er[1], ek[2] * er[0] - ek[0] * er[2], ek[0] * er[1] - ek[1] * er[0]]
+    c = list(sf["origin"])
+    c[k] = 0.0
+    hand = -1.0 if pr.get("isRightHanded") is False else 1.0
+    # where the face stands now: an earlier modelled thread on it moved it to that one's crest
+    pt, (a, b) = way
+    r_now = math.sqrt(sum((pt[i] - c[i]) ** 2 for i in range(3) if i != k))
+    for prev in reversed([p for p in ctx.get("timeline") or []
+                          if (p.get("index") or 0) < (step.get("index") or 0)]):
+        px = prev.get("x") or {}
+        pfaces = px.get("faces") or []
+        if any((f.get("surface") or {}).get("type") == "Cylinder"
+               and abs(((f.get("surface") or {}).get("radius_mm") or 0) - r_now) < 1e-6
+               and f.get("body") == cyl.get("body") for f in pfaces):
+            break         # the step that made the face as found
+        pti = (px.get("props") or {}).get("threadInfo") or {}
+        if prev.get("entity") != "ThreadFeature" or not (px.get("props") or {}).get("isModeled"):
+            continue
+        pc = [f for f in pfaces if (f.get("surface") or {}).get("type") == "Cylinder"
+              and f.get("body") == cyl.get("body") and f.get("bbox_mm")]
+        if len(pc) != 1 or bool(pti.get("isInternal")) != internal:
+            continue
+        g = pc[0]["surface"]
+        off = [g["origin"][i] - sf["origin"][i] for i in range(3) if i != k]
+        if abs(abs(_unit(g["axis"])[k]) - 1.0) > 1e-6 or sum(v * v for v in off) > 1e-6:
+            continue
+        if pc[0]["bbox_mm"][1][k] < a + 1e-3 or pc[0]["bbox_mm"][0][k] > b - 1e-3:
+            continue
+        try:
+            r_now = float(pti["minorDiameter" if internal else "majorDiameter"]) * 5.0
+        except (KeyError, TypeError, ValueError):
+            return None
+        break
+    # the phase: the groove's middle at angle 0 (along er), from a point on each flank
+    v0, cands = None, []
+    for f in _x(step).get("faces") or []:
+        if (f.get("surface") or {}).get("type") != "NurbsSurface" or not f.get("point"):
+            continue
+        p = [f["point"][i] - c[i] for i in range(3)]
+        r = math.hypot(_dot(p, er), _dot(p, et))
+        if not (min(r_root, r_crest) - 1e-3 <= r <= max(r_root, r_crest) + 1e-3):
+            continue
+        th = math.atan2(_dot(p, et), _dot(p, er))
+        cands.append([(p[k] + s * w(r) / 2.0 - hand * P * th / (2 * math.pi)) % P for s in (1, -1)])
+    if len(cands) >= 2:
+        for u in cands[0]:
+            if all(any(min(abs(u - v) % P, P - abs(u - v) % P) < 1e-3 for v in cs) for cs in cands[1:]):
+                v0 = u
+                break
+    if v0 is None:
+        v0 = lo % P
+    start = v0 + math.floor((lo - P - v0) / P) * P
+    turns = math.ceil((hi + P - start) / P)
+    sec = [[r_root, start - w(r_root) / 2.0], [r_e, start - w(r_e) / 2.0],
+           [r_e, start + w(r_e) / 2.0], [r_root, start + w(r_root) / 2.0]]
+    sec.append(sec[0])
+    name = "thread groove {}".format(step.get("index"))
+    cmds = []
+    d = (r_now - r_crest) if internal else (r_crest - r_now)
+    if abs(d) > 1e-6:
+        cmds.append({"command": "solid.offset_face", "params": {
+            "faces": [[round(v, 9) for v in pt]], "distance": round(d, 9), "body": body}})
+    cmds += [
+        {"command": "sketch.create", "params": {"plane": {
+            "origin": [round(v, 9) for v in c], "x_dir": er, "y_dir": ek}}},
+        {"command": "sketch.line", "params": {"points": [[round(u, 9), round(v, 9)] for u, v in sec]}},
+        {"command": "solid.coil", "params": {
+            "sketch": "Sketch{}".format(sketches + 1),
+            "axis": ek, "base": [round(v, 9) for v in c], "pitch": round(P, 9),
+            "height": round(turns * P, 9), "clockwise": hand < 0,
+            "operation": "new", "body_name": name}},
+        {"command": "solid.cylinder", "params": {
+            "radius": round(max(r_root, r_e, r_crest, r_now) + 1.0, 6), "height": round(hi - lo, 9),
+            "base": [round(c[i] + (lo if i == k else 0.0), 9) for i in range(3)], "axis": ek,
+            "operation": "intersect", "targets": [name]}},
+        {"command": "solid.combine", "params": {"target": body, "tools": [name], "operation": "cut"}},
+    ]
+    return cmds
+
+
 def emit_thread(step, out, ctx):
     """A modelled (or cosmetic) ISO metric thread: solid.thread with Fusion's designation and
     class, on the cylinder it was put on. SolidCraft cuts the thread service's profile at the
@@ -4161,8 +4433,17 @@ def emit_thread(step, out, ctx):
         cmds.append({"command": "solid.thread", "params": params})
     out.append(cmds[0])
     detail = {"designation": ti["threadDesignation"], "modeled": base["modeled"]}
-    if len(cmds) > 1:
-        detail["fallbacks"] = [[c] for c in cmds[1:]]
+    ways_cmds = [[c] for c in cmds]
+    if base["modeled"]:
+        # Fusion's own groove, built from its diameters, after SolidCraft's thread (whose
+        # groove is shallower: it matches only where that hides in a large change)
+        exact = _thread_exact_way(step, ctx, cyls[0], ti, pr, ways[0], k, lo, hi, body,
+                                  sum(1 for c in out[:-1] if c.get("command") == "sketch.create"))
+        if exact:
+            ways_cmds.append(exact)
+            cmds.append(exact)
+    if len(ways_cmds) > 1:
+        detail["fallbacks"] = ways_cmds[1:]
     if base["modeled"]:
         # SolidCraft's groove (flat root P/4 wide) takes 2 to 3 % less than Fusion's rounded
         # one: on a large body that hides in the body's volume, and a design with several

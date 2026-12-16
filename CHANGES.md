@@ -541,3 +541,44 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
 - A pattern of faces that are exactly the faces one earlier feature made (a hole's wall) is
   translated as a pattern of that feature: SolidCraft patterns features, bodies or components,
   not faces. Other face patterns stay frozen. Golden case FacePattern.
+- A modelled thread is also built as Fusion makes it (16 Dec), where SolidCraft's thread does
+  not match: Fusion's groove is a trapezoid from the three diameters threadInfo records (major,
+  minor and pitch, at the middle of the class), its root flat at the minor diameter (a hole's at
+  the major), its flanks at the thread angle through the pitch diameter. SolidCraft's thread
+  service cuts the basic profile, whose root is P/4 wide and 0.05 to 0.3 mm shallower: 2 to 4 %
+  less groove, so every modelled thread on a small body stayed frozen. The face is moved to the
+  crest (`solid.offset_face`, where it is not there yet; an earlier thread on the same face
+  already moved it), the trapezoid is drawn on a plane through the axis and swept round it a
+  pitch beyond each end (`solid.coil` of the sketch, right- or left-handed), kept to the threaded
+  stretch by a cylinder (Fusion ends a thread square to the axis, also inside its face) and cut
+  from the body. The groove's phase is read from Fusion's flank faces, so a bolt and its nut still
+  fit. On a test the groove is within 0.08 % of Fusion's. SolidCraft's thread stays the first
+  way tried, this one after it. All 10 such steps of the test designs (4 designs) rebuild, and a
+  fillet and a combine after them that failed on Fusion's imported state; on a large design not
+  built whole, 4 thread steps checked alone on Fusion's state before them match too (within
+  0.2 mm3). Golden case
+  PartialThreadAndNut (an M12 shaft threaded over half its length and an M12 nut, against the
+  trapezoid worked out by hand).
+- A hole on several sketch points makes a hole at each of them (16 Dec), not only at the first
+  (`position`): one step in one test design had 3 of 4 screw holes missing. The points are
+  moved as the first one is to `position` (a sketch in a placed component), and the one hole
+  as before stays the last fallback. Golden case HolesOnSketchPoints.
+- A tapped hole gives SolidCraft its thread class too (`thread_class`, 16 Dec): Fusion drills it
+  at the middle of the class's minor diameter (M12 6H: 10.274 mm), which SolidCraft refuses for a
+  bare M12 (its drills run from the basic minor diameter to the standard drill, 10.106 to 10.2
+  mm) and takes within the class's limits. An H or B class only, whose limits hold every drill
+  the bare thread takes; the hole without the class stays the fallback. One step rebuilds; the
+  other refused one is a modelled tapped thread (Fusion's groove in the wall), still frozen.
+  Golden case TappedHoleClass.
+- A tool of a Combine join that touches no other body stays a body of its own in Fusion, under
+  a new name (16 Dec); SolidCraft's join keeps it in the target as a separate lump, and the
+  target came out with the tool's volume in it (+42 %). Such a tool (a body after the step that
+  was not there before, with the tool's volume and box) is left out of the join and takes its
+  new name, where no other body has it. 3 steps in one design rebuild (a fourth is a combine
+  into a new component, still frozen). Golden case CombineKeepsApart.
+- A tapped hole whose thread Fusion modelled (`thread.isModeled` in the hole's props) is drilled
+  plain at its diameter into the body Fusion drilled (`targets`), then Fusion's groove is cut as
+  for a modelled thread (see above) over the stretch its flanks cover (16 Dec). It was made with a
+  cosmetic thread, and a bolt modelled in place inside the hole was drilled too. The tapped hole
+  as before stays the fallback; the groove must change the body's volume as Fusion's did
+  (`strict_ways`). One step in one test design. Golden case ModelledTappedHole.
