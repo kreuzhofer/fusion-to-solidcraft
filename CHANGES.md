@@ -427,7 +427,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   from the body. The groove's phase is read from Fusion's flank faces, so a bolt and its nut still
   fit. On a test the groove is within 0.08 % of Fusion's. SolidCraft's thread stays the first
   way tried, this one after it. All 10 such steps of the test designs (4 designs) rebuild, and a
-  fillet and a combine after them that failed on Fusion's imported state. Golden case
+  fillet and a combine after them that failed on Fusion's imported state; on a large design not
+  built whole, 4 thread steps checked alone on Fusion's state before them match too (within
+  0.2 mm3). Golden case
   PartialThreadAndNut (an M12 shaft threaded over half its length and an M12 nut, against the
   trapezoid worked out by hand).
 - A hole on several sketch points makes a hole at each of them (16 Dec), not only at the first
@@ -451,4 +453,5 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   plain at its diameter into the body Fusion drilled (`targets`), then Fusion's groove is cut as
   for a modelled thread (see above) over the stretch its flanks cover (16 Dec). It was made with a
   cosmetic thread, and a bolt modelled in place inside the hole was drilled too. The tapped hole
-  as before stays the fallback. One step in one test design. Golden case ModelledTappedHole.
+  as before stays the fallback; the groove must change the body's volume as Fusion's did
+  (`strict_ways`). One step in one test design. Golden case ModelledTappedHole.

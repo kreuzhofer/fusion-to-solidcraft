@@ -2983,6 +2983,7 @@ def emit_hole(step, out, ctx):
         if modeled:
             ways.insert(0, modeled)
             detail["modeled_thread"] = "Fusion's groove"
+            detail["strict_ways"] = [0]      # the groove must take what Fusion's took
         out.extend(ways[0])
         detail["fallbacks"] = ways[1:]
         return detail
