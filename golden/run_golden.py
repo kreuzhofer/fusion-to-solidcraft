@@ -757,6 +757,71 @@ def case_chamfer_at_angle():
     return doc, W * D * H - cut, 3
 
 
+def round_disc_top_volume(R, H, r):
+    """A disc whose top rim is rounded: the corner region left of a square r x r, turned about
+    the axis (Pappus; its centroid lies 2r / (3 (4 - pi)) out from the round's centre)."""
+    area = r * r * (1 - math.pi / 4)
+    return math.pi * R * R * H - 2 * math.pi * (R - r + 2 * r / (3 * (4 - math.pi))) * area
+
+
+def case_fillet_of_a_face():
+    """A fillet given the top face of a disc rounds its rim. The extractor recorded the face's
+    origin as the edge pick (on no edge); the round face it made says where the rim was."""
+    R, H, r = 15.0, 10.0, 3.0
+    disc = solid("Body1", (-R, -R, 0), (R, R, H), math.pi * R * R * H, faces=3)
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "curves": [{"type": "circle", "construction": False, "center": [0.0, 0.0],
+                      "radius_mm": R}],
+          "constraints": [], "dimensions": [], "profile_count": 1}
+    s = math.sqrt(0.5)
+    torus = {"surface": {"type": "Torus", "origin": [0.0, 0.0, H - r], "axis": [0.0, 0.0, 1.0],
+                         "major_radius_mm": R - r, "minor_radius_mm": r},
+             "point": [R - r + r * s, 0.0, H - r + r * s], "body": "Body1",
+             "bbox_mm": [[-R, -R, H - r], [R, R, H]]}
+    doc = design("FilletOfAFace", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": H}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [0.0, 0.0], "area_mm2": math.pi * R * R}],
+         "bodies_after": [disc]},
+        {"index": 2, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "edge_sets": [{"edge_points": [[0.0, 0.0, H]], "kind": "ConstantRadiusFilletEdgeSet",
+                        "radius": {"expression": "3 mm", "value_mm": r}}],
+         "edge_count": 1, "edge_points": [[0.0, 0.0, H]],
+         "bodies_after": [dict(disc, faces=4, volume_mm3=round_disc_top_volume(R, H, r))],
+         "x": {"props": {"type": "FilletFeature", "name": "Fillet1"}, "face_count": 1,
+               "faces": [torus]}}])
+    return doc, round_disc_top_volume(R, H, r), 3
+
+
+def case_tube_corner_rounds():
+    """The outside and inside corner of a thin square tube rounded in one fillet, 6 mm outside and
+    4.5 mm inside. Rounded outside first, the round breaks through the wall; inside first, both
+    build."""
+    S, t, H, ro, ri = 30.0, 1.5, 10.0, 6.0, 4.5
+    sk = sketch_rect(S, S)
+    inner = sketch_rect(S - 2 * t, S - 2 * t, x0=t, y0=t)
+    sk["curves"] += inner["curves"]
+    spandrel = 1 - math.pi / 4
+    vol = (S * S - (S - 2 * t) ** 2) * H - spandrel * (ro * ro - ri * ri) * H
+    tube = solid("Body1", (0, 0, 0), (S, S, H), (S * S - (S - 2 * t) ** 2) * H, faces=10)
+    doc = design("TubeCornerRounds", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": H}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [t / 2, S / 2],
+                       "area_mm2": S * S - (S - 2 * t) ** 2}],
+         "bodies_after": [tube]},
+        {"index": 2, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "edge_sets": [{"edge_points": [[0.0, 0.0, H / 2]], "kind": "ConstantRadiusFilletEdgeSet",
+                        "radius": {"expression": "6 mm", "value_mm": ro}},
+                       {"edge_points": [[t, t, H / 2]], "kind": "ConstantRadiusFilletEdgeSet",
+                        "radius": {"expression": "4.5 mm", "value_mm": ri}}],
+         "edge_count": 2, "edge_points": [[0.0, 0.0, H / 2], [t, t, H / 2]],
+         "bodies_after": [dict(tube, faces=12, volume_mm3=vol)]}])
+    return doc, vol, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -766,7 +831,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
          case_moved_occurrence, case_captured_position,
-         case_chamfer_at_angle]
+         case_chamfer_at_angle, case_fillet_of_a_face, case_tube_corner_rounds]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

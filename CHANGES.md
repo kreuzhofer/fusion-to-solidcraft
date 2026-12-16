@@ -275,3 +275,16 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   (+16 % and +33 % on two designs). Which of the two faces Fusion measures from does not map onto
   SolidCraft's choice (the face facing up most): both are tried, then the equal-distance chamfer as
   before. Golden case ChamferAtAngle.
+- A fillet whose recorded edge pick lies on no edge is rebuilt from the round faces Fusion made
+  (16 Dec). Where the fillet was given a face (all its edges are rounded) or an edge it consumed
+  had no start and end, the extractor recorded the face's origin, a circle's centre or the middle
+  of an arc's chord ("no edge at [0, 0, 5]: the nearest edge is 15 mm away", or a pick where
+  earlier rounds meet). A cylinder of the round stands for a straight edge, a torus for a circular
+  one; the edge lies beyond the face's point seen from the round's centre. Picks on those edges
+  stay, the others are replaced; the picks as recorded are tried first. A fillet without any edge
+  picks is built from its round faces the same way. On 10 small test designs this rebuilds 6 more
+  fillet steps in 3 designs. Golden case FilletOfAFace.
+- A fillet whose edges SolidCraft refuses to round together ("the blend would break through a
+  wall into the hollow behind it": the inside and outside corner of a thin wall) is tried one edge
+  at a time, in reverse order and then in the order given (2 more steps in one test design).
+  Golden case TubeCornerRounds.

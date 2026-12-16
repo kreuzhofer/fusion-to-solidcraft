@@ -908,12 +908,115 @@ def _only_body(step, ctx):
     return (ctx.get("names") or {}).get(name)
 
 
+def _round_face_edges(step):
+    """The edges a fillet rounded, read from the faces it made: [(radius_mm, point, edge)].
+
+    Crosslink 16 Dec. Where Fusion's fillet was given a face (all its edges are rounded), or an
+    edge it consumed had no start and end, the extractor recorded the face's or the circle's
+    origin, which lies on no edge ("no edge at [0, 0, 5]: the nearest edge is 15 mm away"), and
+    some steps have no edge picks at all. The round faces are recorded: a cylinder for a straight
+    edge, a torus for a circular one. The face's point lies on the arc of the round; the edge it
+    replaced lies beyond it seen from the arc's centre, at the radius times the square root of 2
+    where the faces met square (the engine snaps a pick to the nearest edge, so another angle is
+    near enough). `edge` is (kind, centre, axis, radius) of the line or circle that point is on.
+    """
+    out = []
+    for f in (step.get("x") or {}).get("faces") or []:
+        s = f.get("surface") or {}
+        p = f.get("point")
+        if not p or s.get("type") not in ("Cylinder", "Torus"):
+            continue
+        o, a = s.get("origin"), _unit(s.get("axis") or [0, 0, 0])
+        if not o or not a:
+            continue
+        v = [p[i] - o[i] for i in range(3)]
+        h = _dot(v, a)
+        if s["type"] == "Cylinder":
+            r = s.get("radius_mm")
+            c = [o[i] + a[i] * h for i in range(3)]
+        else:
+            r, big = s.get("minor_radius_mm"), s.get("major_radius_mm")
+            rad = _unit([v[i] - a[i] * h for i in range(3)])
+            if not big or not rad:
+                continue
+            c = [o[i] + rad[i] * big for i in range(3)]
+        if not r:
+            continue
+        u = [p[i] - c[i] for i in range(3)]
+        if abs(_dot(u, u) ** 0.5 - r) > 1e-3 * r + 1e-6:
+            continue
+        q = [round(c[i] + u[i] * 2 ** 0.5, 9) for i in range(3)]
+        if s["type"] == "Cylinder":
+            edge = ("line", q, a, 0.0)
+        else:
+            off = _dot([q[i] - o[i] for i in range(3)], a)
+            ctr = [o[i] + a[i] * off for i in range(3)]
+            rr = _dot([q[i] - ctr[i] for i in range(3)], [q[i] - ctr[i] for i in range(3)]) ** 0.5
+            edge = ("circle", ctr, a, rr)
+        out.append((r, q, edge))
+    return out
+
+
+def _off_edge(pt, edge):
+    """How far a point is from a line or circle of `_round_face_edges`."""
+    kind, c, a, rr = edge
+    v = [pt[i] - c[i] for i in range(3)]
+    h = _dot(v, a)
+    w = [v[i] - a[i] * h for i in range(3)]
+    radial = _dot(w, w) ** 0.5
+    if kind == "line":
+        return radial
+    return (h * h + (radial - rr) ** 2) ** 0.5
+
+
+def _same_radius(a, b):
+    return a is not None and b is not None and abs(a - b) <= 1e-6 * max(1.0, abs(a))
+
+
+def _fillet_radii(step):
+    """The radius in mm of each edge set, in the order of `_sets_of` (None where unknown)."""
+    raw = [s for s in step.get("edge_sets") or [] if s.get("edge_points")]
+    if raw:
+        return [(s.get("radius") or {}).get("value_mm") for s in raw]
+    return [(step.get("radius") or {}).get("value_mm")] if step.get("edge_points") else []
+
+
+def _fillets_from_faces(step, body):
+    """Commands for a fillet whose edges were not recorded, from the round faces it made."""
+    items = ((((step.get("x") or {}).get("props") or {}).get("edgeSets") or {}).get("items")
+             or [])
+    found = _round_face_edges(step)
+    cmds, used = [], set()
+    for it in items:
+        rad = it.get("radius") or {}
+        size, val = rad.get("expression"), rad.get("value")
+        if not size or val is None or it.get("type") != "ConstantRadiusFilletEdgeSet":
+            return []
+        pts = [q for k, (r, q, _) in enumerate(found)
+               if k not in used and _same_radius(r, val * 10.0)]
+        used.update(k for k, (r, q, _) in enumerate(found) if _same_radius(r, val * 10.0))
+        if not pts:
+            continue
+        params = {"edges": pts, "radius": size}
+        if body:
+            params["body"] = body
+        cmds.append({"command": "solid.fillet", "params": params})
+    return cmds if cmds and len(used) == len(found) else []
+
+
 def emit_fillet(step, out, ctx):
     sets = _sets_of(step, ("radius",))
     if not sets:
-        raise Skip("no edge geometry captured ({} edges referenced)".format(
-            step.get("edge_count", "?")))
+        # Crosslink 16 Dec: no edge was recorded, but the round faces were (see _round_face_edges)
+        made = _fillets_from_faces(step, _only_body(step, ctx))
+        if not made:
+            raise Skip("no edge geometry captured ({} edges referenced)".format(
+                step.get("edge_count", "?")))
+        out.extend(made)
+        return {"edge_sets": len(made), "edges": sum(len(c["params"]["edges"]) for c in made),
+                "edges_from_faces": True}
     made = 0
+    mark = len(out)
     for pts, size in sets:
         size = size or expr(step.get("radius"))
         if not size:
@@ -925,7 +1028,45 @@ def emit_fillet(step, out, ctx):
         made += 1
     if not made:
         raise Skip("no radius expression on any edge set")
-    return {"edge_sets": made, "edges": sum(len(p) for p, _ in sets)}
+    detail = {"edge_sets": made, "edges": sum(len(p) for p, _ in sets)}
+    if made != len(sets):
+        return detail
+    plain = list(out[mark:])
+    ways = []
+    # Crosslink 16 Dec. A pick off every edge Fusion rounded (the origin of a face Fusion was
+    # given, see _round_face_edges) is replaced by points on the edges the round faces were made
+    # from; picks on those edges stay as they are.
+    found = _round_face_edges(step)
+    radii = _fillet_radii(step)
+    if found and len(radii) == len(plain):
+        fixed, changed, taken = [], False, set()
+        for c, r in zip(plain, radii):
+            mine = [(k, q, e) for k, (rr, q, e) in enumerate(found)
+                    if _same_radius(rr, r) and k not in taken]
+            tol = max(0.5 * (r or 0.0), 0.05)
+            keep = [p for p in c["params"]["edges"] if any(_off_edge(p, e) <= tol for _, _, e in mine)]
+            if len(keep) < len(c["params"]["edges"]) and mine:
+                add = [q for _, q, e in mine if not any(_off_edge(p, e) <= tol for p in keep)]
+                taken.update(k for k, _, _ in mine)
+                c = dict(c, params=dict(c["params"], edges=keep + add))
+                changed = True
+            fixed.append(c)
+        if changed:
+            ways.append(fixed)
+            detail["edges_from_faces"] = True
+    # Crosslink 16 Dec. SolidCraft rounds the edges of one command together and refuses where the
+    # round of one edge would break through a wall that the round of another edge fills (an
+    # inside and an outside corner of a thin wall, both at the wall's own radius: "the blend would
+    # break through a wall into the hollow behind it"). Rounded one edge at a time in the right
+    # order, it builds. Which edge goes first is not recorded: the reverse order is tried first,
+    # then the order given.
+    picks = [(c, p) for c in plain for p in c["params"]["edges"]]
+    if 1 < len(picks) <= 12:
+        one = [dict(c, params=dict(c["params"], edges=[p])) for c, p in picks]
+        ways += [one[::-1], one]
+    if ways:
+        detail["fallbacks"] = ways
+    return detail
 
 
 def _chamfer_shapes(step):
