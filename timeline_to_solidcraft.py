@@ -1459,7 +1459,7 @@ def _with_targets(step, made, ctx):
     c = made[at[0]]
     p = c.get("params") or {}
     if str(p.get("operation") or "").lower() not in ("join", "cut", "intersect") or any(
-            k in p for k in ("targets", "participants", "faces", "face", "face_body", "all_bodies_touched")):
+            k in p for k in ("targets", "participants", "face", "all_bodies_touched")):
         return None
     after = step.get("bodies_after")
     if not isinstance(after, list):
@@ -1467,13 +1467,20 @@ def _with_targets(step, made, ctx):
     before = [b for b in ctx.get("fusion_bodies") or [] if b.get("name")]
     after = [b for b in after if b.get("name") and b.get("solid") is not False]
     bn, an = [b["name"] for b in before], [b["name"] for b in after]
-    if len(set(bn)) != len(bn) or len(set(an)) != len(an) or set(bn) - set(an):
-        return None                      # names not unique, or a body was swallowed
+    if len(set(bn)) != len(bn) or len(set(an)) != len(an):
+        return None                      # names not unique
+    # A body that is gone after a join was joined into another one (Fusion joins every body the
+    # extrude reaches; SolidCraft only its targets, or for an extrude of a face only that face's
+    # body); after a cut it was cut away. It is a target too.
+    gone = [n for n in bn if n not in set(an)]
+    if ("faces" in p or "face_body" in p) and not gone:
+        return None                      # a face's own body is the default target already
     old = {b["name"]: b.get("volume_mm3") or 0.0 for b in before}
     changed = [b["name"] for b in after if b["name"] in old and
                abs((b.get("volume_mm3") or 0.0) - old[b["name"]]) > max(1e-6, 1e-9 * old[b["name"]])]
-    if not changed:
+    if not changed and not gone:
         return None
+    changed += gone
     try:
         names = [x for n in changed for x in sc_bodies(n, ctx)]
     except Skip:

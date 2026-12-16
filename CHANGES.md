@@ -287,3 +287,8 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
     when the first does not match (a rib that ran 10 mm the wrong way).
   The extrude as written before is always among the ways tried (`extent_ways`). Golden case
   PocketStartOffset.
+- A join or cut that took a body into another one (Fusion joins every body the extrude reaches,
+  and the body is gone after the step) names that body among its targets too, also for an
+  extrude of a body's face. Without it SolidCraft joined only the face's own body and the other
+  stayed a body of its own ("2 rebuilt bodies have no Fusion partner"). Golden case
+  FaceJoinsNeighbour.

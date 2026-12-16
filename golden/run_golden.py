@@ -829,6 +829,37 @@ def case_pocket_start_offset():
     return doc, slot["volume_mm3"], 6
 
 
+def case_face_joins_neighbour():
+    """The end face of one plate is pulled out (an extrude of a body's face, Join) into the plate
+    beside it: Fusion joins both plates into one body, the second one is gone. SolidCraft joins an
+    extrude of a face only into that face's body unless the other is named as a target too."""
+    def plate(name, x0, x1):
+        return {"name": name, "solid": True, "visible": True,
+                "bbox_mm": [[x0, 0.0, 0.0], [x1, 20.0, 10.0]], "volume_mm3": (x1 - x0) * 200.0}
+    one, two = plate("Body1", 0.0, 40.0), plate("Body2", 50.0, 90.0)
+    both = plate("Body1", 0.0, 90.0)
+    doc = design("FaceJoinsNeighbour", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0, name="Sketch2", x0=50.0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [70.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one, two]},
+        {"index": 4, "name": "Extrude3", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "15 mm", "value_mm": 15.0}, "operation": "0",
+         "profile_count": 1,
+         "profile_faces": [{"point": [40.0, 10.0, 5.0], "body": "Body1", "area_mm2": 200.0,
+                            "surface": "Plane", "normal": [1.0, 0.0, 0.0]}],
+         "bodies_after": [both]}])
+    return doc, 18000.0, 5
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -837,7 +868,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_step_takes_body_away,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
-         case_moved_occurrence, case_captured_position, case_spline_jaw, case_pocket_start_offset]
+         case_moved_occurrence, case_captured_position, case_spline_jaw, case_pocket_start_offset,
+         case_face_joins_neighbour]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
