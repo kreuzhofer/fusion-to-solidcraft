@@ -28,7 +28,7 @@ SKETCH_GEOMETRY = True   # curve-by-curve sketch contents (the bulk of the outpu
 
 # Bumped whenever the captured shape changes, so re-running upgrades older files in place
 # instead of skipping them -- a resumable run should not also mean a stale one.
-SCHEMA = 27   # 27 = 26 with before-step inputs resumed on the next visit (inputs_pending) # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
+SCHEMA = 28   # 28 = 27 plus what the rebuild of 16 Dec found missing: each step's health (healthState, its message), why an input did not read (input_errors), Delete Face's deleted faces, loft end conditions with angle and weight, mirror and pattern elements (transform, suppressed), what a fillet or chamfer edge set was given (faces, features), sketch curves off their sketch's plane (z, normal), split tools that are sketch curves or bodies, sketch texts used as profiles found by place (see still_current for which designs are read again) # 27 = 26 with before-step inputs resumed on the next visit (inputs_pending) # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
 
 # Crosslink 2026-11-15 (schema 22): steps whose result the rebuild could not reproduce. The
 # translator writes this list after a run ({"<path under OUT_DIR without suffix>": [step, ...]});
@@ -412,6 +412,41 @@ def rolled_back_to(index, fn):  # noqa: C901 - guarded by ROLLBACK_FOR_EDGES bel
         adsk.doEvents()
 
 
+def edge_set_given(coll):
+    """Schema 28: what a fillet or chamfer edge set was given, where it is not edges alone.
+
+    A set can hold faces (every edge of the face is rounded) and features (every edge the
+    feature made). `edge_points` then holds, for a face, the origin of its surface, which lies on
+    no edge. Each face is written with its surface and points on each of its edges, so the
+    rebuild can pick the face's edges, and pick them again when the face moves with a parameter.
+    None when the set holds edges only."""
+    out, other = [], False
+    for it in as_items(coll):
+        t = type(it).__name__
+        if t == "BRepEdge":
+            out.append({"kind": "edge"})
+            continue
+        other = True
+        if t == "BRepFace":
+            r = {"kind": "face", "face": face_ref(it)}
+            try:
+                r["edge_points"] = picks([it.edges.item(k) for k in range(min(it.edges.count, 200))],
+                                         "pointOnEdge")
+            except Exception:
+                pass
+            out.append(r)
+        elif t.endswith("Feature"):
+            r = {"kind": "feature", "type": t, "name": get(it, "name")}
+            try:
+                r["timeline_index"] = it.timelineObject.index
+            except Exception:
+                pass
+            out.append(r)
+        else:
+            out.append({"kind": t})
+    return out if other else None
+
+
 def edge_sets(ent):
     """Edge picks for fillets and chamfers, which do not keep their edges where you'd expect.
 
@@ -430,6 +465,12 @@ def edge_sets(ent):
             if not pts:
                 continue
             rec = {"edge_points": pts, "kind": type(s).__name__}
+            try:
+                given = edge_set_given(get(s, "edges"))
+                if given:
+                    rec["given"] = given
+            except Exception as e:
+                rec["given_error"] = str(e)[:120]
             for key, names in (("radius", ("radius", "radiusOne")),
                                ("radius2", ("radiusTwo",)),
                                ("distance", ("distance", "distanceOne")),
@@ -619,8 +660,21 @@ def profile_picks(prof):
             if type(p).__name__ == "SketchText":
                 # Crosslink: a text used as a profile. It has no area properties; name it so the
                 # sketch's `texts` entry (same token) can stand in.
-                out.append({"sketch": get(sk, "name"), "kind": "text",
-                            "text_token": token_of(p), "text": get(p, "text")})
+                tr = {"sketch": get(sk, "name"), "kind": "text",
+                      "text_token": token_of(p), "text": get(p, "text")}
+                # Schema 28: tokens are not stable, so a text is also found by its place in
+                # the sketch's list and by its extent (the same two the sketch's `texts` carry).
+                tr["bbox_mm"] = bbox_of(p)
+                try:
+                    texts = sk.sketchTexts
+                    for k in range(min(texts.count, 200)):
+                        o = texts.item(k)
+                        if o == p or (get(o, "text") == tr["text"] and bbox_of(o) == tr["bbox_mm"]):
+                            tr["text_index"] = k
+                            break
+                except Exception:
+                    pass
+                out.append(tr)
                 continue
             centroid = p.areaProperties().centroid
             local = sk.modelToSketchSpace(centroid)
@@ -876,6 +930,19 @@ def describe_any(v, depth=2):  # noqa: C901
                 pass
             if t == "SketchText":
                 r["text"] = get(v, "text")
+                # Schema 28: an entity token is not stable (the API reference: compare the
+                # entities, never the tokens), so four text extrudes named a text the sketch's
+                # own list did not hold. Where it stands finds it.
+                r["bbox_mm"] = bbox_of(v)
+            elif t != "SketchPoint":
+                # Schema 28: a sketch curve used as an input (a split tool, a path) as the
+                # curve it is in the model, so it needs no sketch to be found by.
+                try:
+                    g = get(v, "worldGeometry")
+                    if g is not None:
+                        r["world"] = geometry_curve(g)
+                except Exception:
+                    pass
             return r
         if t in ("Occurrence", "Component"):
             return {"_": t.lower(), "name": get(v, "name"), "full_path": get(v, "fullPathName")}
@@ -972,7 +1039,49 @@ def feature_extra(ent):
                 x["faces"] = [face_ref(faces.item(k)) for k in range(min(n, X_CAP))]
     except Exception as e:
         x["error"] = "{}: {}".format(type(e).__name__, str(e)[:120])
+    if "Pattern" in kind or "Mirror" in kind:
+        try:
+            els = pattern_elements(ent)
+            if els:
+                x["elements"] = els
+        except Exception as e:
+            x["elements_error"] = str(e)[:120]
     return x
+
+
+ELEMENT_CAP = 500   # pattern elements listed per step (schema 28)
+# adsk.fusion.FeatureHealthStates (schema 28); 0 (healthy) is not written
+HEALTH_NAMES = {1: "warning", 2: "error", 3: "suppressed", 4: "rolled_back", 5: "unknown"}
+
+
+def pattern_elements(ent):
+    """Schema 28: the copies a pattern or mirror made: id, whether the user switched it off,
+    and where it stands (its transform from the original; the first is the identity).
+
+    A mirror's copy carries the mirror itself in its transform, so a mirror whose plane would
+    not read still says where it mirrored; a pattern says which copies were left out instead
+    of the rebuild guessing it from the faces it made."""
+    pe = get(ent, "patternElements")
+    if pe is None:
+        return None
+    n = count_of(pe)
+    out = {"count": n, "items": []}
+    for k in range(min(n, ELEMENT_CAP)):
+        try:
+            e = pe.item(k)
+        except Exception:
+            break
+        r = {"id": get(e, "id")}
+        try:
+            r["suppressed"] = bool(e.isSuppressed)
+        except Exception:
+            pass
+        try:
+            r["transform"] = {"_": "matrix", "row_major_cm": [round(q, 12) for q in e.transform.asArray()]}
+        except Exception:
+            pass
+        out["items"].append(r)
+    return out
 
 
 # Kinds whose inputs are still there after the step, so the read above already has them.
@@ -988,7 +1097,42 @@ X_INPUT_NAMES = ("targetBody", "toolBodies", "splitBodies", "splittingTool", "in
                  "directionTwoEntity", "surfaces", "tools", "entities", "path", "profile",
                  "stitchSurfaces", "facesToDelete", "sourceFaces", "targetFaces", "trimTool",
                  "inputSurfaces", "boundaryCurves", "definition", "plane", "holePositionDefinition",
-                 "loftSections", "sections", "itemsToRemove", "bodiesToRemove", "removeBodies")
+                 "loftSections", "sections", "itemsToRemove", "bodiesToRemove", "removeBodies",
+                 # Crosslink 16 Dec (schema 28): Delete Face keeps its faces here (the API reference:
+                 # read with the marker just before the feature); `facesToDelete` is only its input's name
+                 "deletedFaces")
+
+
+def loft_ends(ent):
+    """Schema 28: each loft section's end condition with its numbers.
+
+    The sections were described one level deep, so an end condition came out as its type alone
+    ("LoftDirectionEndCondition") and the rebuild could not say at which angle and with which
+    weight the loft leaves that section. Direction conditions keep `angle` and `weight`, tangent
+    and smooth ones `weight`, as parameters of the feature."""
+    out = []
+    try:
+        secs = ent.loftSections
+        n = secs.count
+    except Exception:
+        return out
+    for k in range(min(n, X_CAP)):
+        try:
+            s = secs.item(k)
+            ec = get(s, "endCondition")
+        except Exception:
+            continue
+        r = {"index": get(s, "index"), "type": type(ec).__name__ if ec is not None else None}
+        if ec is not None:
+            for attr in ("angle", "weight", "tangencyWeight"):
+                try:
+                    v = getattr(ec, attr)
+                except Exception:
+                    continue
+                if v is not None and not callable(v):
+                    r[attr] = describe_any(v, 0)
+        out.append(r)
+    return out
 
 
 def feature_inputs(ent):
@@ -1002,14 +1146,38 @@ def feature_inputs(ent):
     for name in X_INPUT_NAMES:
         try:
             v = getattr(ent, name)
-        except Exception:
+        except Exception as e:
+            # Schema 28: an input the feature has but would not give (a split tool or a mirror
+            # plane that raises) says why; one the feature does not have stays silent.
+            if hasattr(type(ent), name):
+                out.setdefault("input_errors", {})[name] = "{}: {}".format(
+                    type(e).__name__, str(e)[:160])
             continue
+        if v is None and name in ("mirrorPlane", "splittingTool", "deletedFaces"):
+            out.setdefault("input_errors", {})[name] = "None"
         if v is None or callable(v):
             continue
         try:
             out[name] = describe_any(v, 1)
         except Exception as e:
             out[name] = {"_": "unreadable", "why": str(e)[:80]}
+    if (out.get("splittingTool") or {}).get("_") == "body":
+        # Schema 28: a solid body as the splitting tool cuts along its faces; SolidCraft takes
+        # such a tool as its faces (tool_sheet "faces"), so each one is written with a point.
+        try:
+            fs = ent.splittingTool.faces
+            out["splitting_tool_faces"] = [face_ref(fs.item(k)) for k in range(min(fs.count, X_CAP))]
+            if fs.count > X_CAP:
+                out["splitting_tool_face_count"] = fs.count
+        except Exception as e:
+            out["splitting_tool_faces_error"] = str(e)[:120]
+    if "loftSections" in out:
+        try:
+            ends = loft_ends(ent)
+            if any(e.get("type") not in (None, "LoftFreeEndCondition") for e in ends):
+                out["loft_ends"] = ends
+        except Exception as e:
+            out["loft_ends_error"] = str(e)[:120]
     return out
 
 
@@ -1180,6 +1348,8 @@ def old_inputs(dest):
         if d.get("schema", 0) < 25:
             return got
         for r in d.get("timeline") or []:
+            if d.get("schema", 0) < 28 and r.get("entity") in INPUTS_CHANGED_28:
+                continue      # schema 28 reads more of these before the step: read them again
             ins = (r.get("x") or {}).get("inputs") if isinstance(r.get("x"), dict) else None
             if ins:
                 got[r.get("index")] = (r.get("name"), ins)
@@ -1233,6 +1403,7 @@ def still_current(seen):
       24, 25  body lists past the old cap of 200 bodies (big assemblies)
       26      mesh bases (designs modelled after their last mesh step)
       27      before-step inputs that the old wall-clock budget cut off (inputs_lost)
+      28      the data the rebuild of 16 Dec missed (concerns_28)
     """
     schema = seen.get("schema", 0)
     if schema >= SCHEMA:
@@ -1251,7 +1422,85 @@ def still_current(seen):
             return False
     if schema < 27 and inputs_lost(seen):
         return False
+    if schema < 28 and concerns_28(seen):
+        return False
     return True
+
+
+# Schema 28: kinds whose before-step inputs a schema 28 read writes differently (deleted faces,
+# why an input would not read, loft end conditions); an older read's inputs of these are not reused.
+INPUTS_CHANGED_28 = ("DeleteFaceFeature", "SplitBodyFeature", "MirrorFeature", "LoftFeature")
+_FREE_ENDS = (None, "LoftFreeEndCondition")
+# A design of more steps is not read again for schema 28 alone: on the reference library the two
+# such designs (about 500 steps and 670 bodies each, hours per read) qualified for a Delete Face,
+# which matters little among their hundreds of other steps. Raise this to read them too; they are
+# also read when anything else asks for it (a new version, wanted states).
+CONCERNS_28_MAX_STEPS = 300
+
+
+def _off_plane(c, tol=1e-3):
+    """True if a profile's centroid as Fusion gives it (areaProperties().centroid, which is in
+    the sketch's own coordinates: z = 0 on its plane, whatever the plane) lies off the plane."""
+    return bool(c) and len(c) >= 3 and abs(c[2]) > tol
+
+
+def concerns_28(seen):
+    """True if a schema 28 read would give this design's rebuild something it lacks.
+
+    Only designs whose timeline can be rolled back (the new data is read with the marker before
+    a step); a design that is never rolled back gains nothing but the steps' health, and
+    neither is one of more than CONCERNS_28_MAX_STEPS steps. On the reference library of 16 Dec
+    this asks for 17 of 215 designs.
+      - a fillet or chamfer without any edge read (lost edges: its health says so)
+      - a Delete Face (its deleted faces)
+      - a mirror without its plane, a pattern without its inputs (elements, why it did not read)
+      - a split without its tool, or with a sketch curve (the curve in the model) or a solid
+        body (its faces) as its tool
+      - a loft with an end condition other than free (angle, weight), or with a section off
+        its sketch's plane (the curves' height above the plane)
+      - an extrude or revolve whose profile lies off its sketch's plane (the same)
+    """
+    if seen.get("rollback_skipped"):
+        return False
+    if len(seen.get("timeline") or []) > CONCERNS_28_MAX_STEPS:
+        return False
+    for r in seen.get("timeline") or []:
+        e = r.get("entity") or ""
+        x = r.get("x") if isinstance(r.get("x"), dict) else {}
+        ins = x.get("inputs") if isinstance(x.get("inputs"), dict) else {}
+        pr = x.get("props") if isinstance(x.get("props"), dict) else {}
+        if r.get("suppressed"):
+            continue
+        if e in ("FilletFeature", "ChamferFeature") and r.get("edge_points_missing"):
+            return True
+        if e == "DeleteFaceFeature":
+            return True
+        if e == "MirrorFeature" and not (ins.get("mirrorPlane") or pr.get("mirrorPlane")):
+            return True
+        if "PatternFeature" in e and not (ins.get("inputEntities") or pr.get("inputEntities")
+                                          or ins.get("patternEntities")):
+            return True
+        if e == "SplitBodyFeature":
+            tool = ins.get("splittingTool")
+            if not tool or (isinstance(tool, dict) and tool.get("_") in ("sketch_entity", "body")):
+                return True
+        if e == "LoftFeature":
+            secs = (ins.get("loftSections") or pr.get("loftSections") or {}).get("items") or []
+            if any((s.get("endCondition") or {}).get("type") not in _FREE_ENDS for s in secs
+                   if isinstance(s, dict)):
+                return True
+            for s in secs:
+                ent = (s or {}).get("entity") or {}
+                profs = ent.get("items") if ent.get("_") == "list" else [ent]
+                for p in profs or []:
+                    if isinstance(p, dict) and p.get("_") == "profile" and _off_plane(
+                            p.get("centroid_raw")):
+                        return True
+        if e in ("ExtrudeFeature", "RevolveFeature"):
+            for p in r.get("profiles") or []:
+                if isinstance(p, dict) and _off_plane(p.get("centroid_model")):
+                    return True
+    return False
 
 
 def inputs_lost(seen):
@@ -1889,7 +2138,8 @@ def sketch_texts(sk):
             t = texts.item(i)
         except Exception:
             continue
-        r = {"token": token_of(t), "text": get(t, "text"), "font": get(t, "fontName")}
+        r = {"token": token_of(t), "text": get(t, "text"), "font": get(t, "fontName"),
+             "index": i}   # schema 28: what a text profile's `text_index` names
         try:
             r["height_mm"] = round(t.height * MM, 9)
         except Exception:
@@ -1947,6 +2197,22 @@ def sketch_curves(sk):
             tok = token_of(c)
             if tok:
                 rec["token"] = tok
+            # Schema 28: a projected (reference) curve follows the edge it was projected from;
+            # drawn as a plain curve it stays where it was when the design was read.
+            try:
+                if c.isReference:
+                    rec["reference"] = True
+            except Exception:
+                pass
+            if kind in ("circle", "arc"):
+                # Schema 28: a circle or arc not parallel to the sketch plane (a 3D sketch curve)
+                # is not a circle of the plane; its normal in sketch space says so.
+                try:
+                    nv = c.geometry.normal
+                    if abs(nv.x) > 1e-9 or abs(nv.y) > 1e-9:
+                        rec["normal"] = vec(nv)
+                except Exception:
+                    pass
             def pt_tok(rec, c, attr, key):
                 """Record a defining point's position AND its token.
 
@@ -1960,6 +2226,13 @@ def sketch_curves(sk):
                     return
                 try:
                     rec[key] = pt2(p.geometry)
+                    # Schema 28: a sketch can hold curves off its own plane (projected or
+                    # intersected from elsewhere, drawn in 3D). x and y alone drew a circle that
+                    # lies 300 mm above the plane on the plane, and a loft through it came out
+                    # flat. The height above the plane, where there is one.
+                    z = p.geometry.z
+                    if abs(z) > 1e-9:
+                        rec.setdefault("z_mm", {})[key] = round(z * MM, 9)
                 except Exception:
                     pass
                 t = token_of(p)
@@ -2198,6 +2471,8 @@ def sketch_points(sk):
             rec["token"] = t
         try:
             rec["at"] = pt2(p.geometry)
+            if abs(p.geometry.z) > 1e-9:            # schema 28: off the sketch's plane
+                rec["z_mm"] = round(p.geometry.z * MM, 9)
         except Exception:
             pass
         try:
@@ -3012,6 +3287,19 @@ def describe_design(design, data_file, parts):
                 pass
             try:
                 rec["rolled_back"] = not tobj.isSnapshot and False
+            except Exception:
+                pass
+            # Schema 28: Fusion's own verdict on the step, as the timeline shows it (a yellow or
+            # red step). A fillet whose edges were lost rounds nothing and leaves the bodies as
+            # they were; without this the rebuild could not tell such a step from one whose
+            # edges the extractor failed to read. Read with the marker where the design left it.
+            try:
+                hs = int(tobj.healthState)
+                if hs:
+                    rec["health"] = HEALTH_NAMES.get(hs, hs)
+                    msg = get(tobj, "errorOrWarningMessage")
+                    if msg:
+                        rec["health_message"] = str(msg)[:300]
             except Exception:
                 pass
             ent = None

@@ -1488,6 +1488,129 @@ def case_joint_moves_block():
         joint(3, body(12.0, 4.0)), joint(4, body(12.0, 4.0))])
     doc["components"] = [{"name": "JointMovesBlock"}, {"name": "Block"}]
     return doc, 3000.0, 5
+def case_text_token_changed():
+    """A sketch that holds one text, extruded 5 mm. The text's outline (an invented letter "I", a
+    10 x 20 bar) is recorded with the sketch; the extrude names the text by a different token,
+    as Fusion's unstable entity tokens do, and is found by its words."""
+    W, H, T = 10.0, 20.0, 5.0
+    c = [[2.0, 3.0], [2.0 + W, 3.0], [2.0 + W, 3.0 + H], [2.0, 3.0 + H]]
+    outline = [{"type": "Line3D", "start": c[i] + [0.0], "end": c[(i + 1) % 4] + [0.0]}
+               for i in range(4)]
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "curves": [], "points": [{"token": "o1", "at": [0.0, 0.0]}], "constraints": [],
+          "dimensions": [], "profile_count": 1,
+          "texts": [{"token": "text-token-at-sketch-read", "text": "I", "index": 0,
+                     "outline_count": 4, "outline": outline}]}
+    doc = design("TextTokenChanged", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "kind": "text",
+                       "text_token": "text-token-at-feature-read", "text": "I"}]}])
+    return doc, W * H * T, 2
+
+
+def case_split_tool_unread():
+    """A 40 x 20 x 10 block split in two at x = 15. Fusion would not give the splitting tool
+    (it reads None), but the two faces the split made lie in one plane: the block is split
+    along it into a 15 mm and a 25 mm piece."""
+    blk = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    left, right = solid("Body1", (0, 0, 0), (15, 20, 10), 3000.0), \
+        solid("Body2", (15, 0, 0), (40, 20, 10), 5000.0)
+    cut = [{"surface": {"type": "Plane", "origin": [15.0, 10.0, 5.0], "normal": [s, 0.0, 0.0]},
+            "point": [15.0, 10.0, 5.0], "area_mm2": 200.0, "body": b,
+            "bbox_mm": [[15.0, 0.0, 0.0], [15.0, 20.0, 10.0]]} for s, b in ((1.0, "Body1"),
+                                                                            (-1.0, "Body2"))]
+    doc = design("SplitToolUnread", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [blk]),
+        {"index": 1, "name": "Split1", "entity": "SplitBodyFeature", "suppressed": False,
+         "bodies_after": [left, right],
+         "x": {"props": {"type": "SplitBodyFeature", "isSplittingToolExtended": True},
+               "inputs": {"splitBodies": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                          "items": [{"_": "body", "body": blk}]},
+                          "input_errors": {"splittingTool": "None"}},
+               "body_count": 2, "face_count": 2, "faces": cut}}])
+    return doc, 8000.0, 2
+
+
+def case_delete_round_face():
+    """A 40 x 20 x 10 block with its top front edge rounded (r 3 mm), then Delete Face on that
+    round: Fusion heals the body and the sharp edge is back, so the block is whole again. The
+    deleted face is recorded before the step (schema 28) by a point on it."""
+    R = 3.0
+    lost = (R * R - math.pi * R * R / 4.0) * 40.0
+    blk = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    rounded = dict(blk, faces=7, volume_mm3=8000.0 - lost)
+    on_round = [20.0, R - R / math.sqrt(2.0), 10.0 - R + R / math.sqrt(2.0)]
+    face = {"surface": {"type": "Cylinder", "origin": [0.0, R, 10.0 - R], "axis": [1.0, 0.0, 0.0],
+                        "radius_mm": R},
+            "point": on_round, "area_mm2": math.pi * R / 2.0 * 40.0, "body": "Body1",
+            "bbox_mm": [[0.0, 0.0, 10.0 - R], [40.0, R, 10.0]]}
+    doc = design("DeleteRoundFace", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [blk]),
+        {"index": 1, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "radius": {"expression": "3 mm", "value_mm": R}, "edge_count": 1,
+         "edge_points": [[20.0, 0.0, 10.0]], "bodies_after": [rounded]},
+        {"index": 2, "name": "DeleteFace1", "entity": "DeleteFaceFeature", "suppressed": False,
+         "bodies_after": [blk],
+         "x": {"props": {"type": "DeleteFaceFeature"}, "body_count": 1,
+               "inputs": {"deletedFaces": {"_": "list", "type": "BRepFaces", "count": 1,
+                                           "items": [{"_": "face", "face": face}]}}}}])
+    return doc, 8000.0, 3
+
+
+def case_mirrored_boss():
+    """A 40 x 20 x 10 block with a 5 x 5 x 5 boss joined on top near one end, and a mirror of
+    the boss's extrude (a mirror of features, not of bodies) about the block's middle (x = 20):
+    the second boss joins the block too, one body of 8250 mm3."""
+    blk = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    one = dict(solid("Body1", (0, 0, 0), (40, 20, 15), 8125.0), faces=11)
+    two = dict(solid("Body1", (0, 0, 0), (40, 20, 15), 8250.0), faces=16)
+    doc = design("MirroredBoss", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [blk]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": dict(sketch_rect(5.0, 5.0, name="Sketch2", x0=5.0, y0=5.0),
+                        plane={"name": "XY", "kind": "ConstructionPlane"})},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "15 mm", "value_mm": 15.0}, "operation": "0",
+         "profiles": [{"sketch": "Sketch2", "point": [7.5, 7.5], "area_mm2": 25.0}],
+         "bodies_after": [one]},
+        {"index": 4, "name": "Mirror1", "entity": "MirrorFeature", "suppressed": False,
+         "bodies_after": [two],
+         "x": {"props": {"type": "MirrorFeature", "isCombine": False,
+                         "mirrorPlane": {"_": "construction_plane", "name": "Plane1",
+                                         "origin": [20.0, 0.0, 0.0], "normal": [1.0, 0.0, 0.0]}},
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [{"_": "object", "type": "ExtrudeFeature",
+                                                       "name": "Extrude2", "timeline_index": 3}]}}}}])
+    return doc, 8250.0, 5
+
+
+def case_mirror_plane_from_copy():
+    """A 10 x 10 x 10 cube at x 0..10 mirrored as a body about x = 20, the mirror plane not
+    readable (as one Fusion mirror's plane raised): the plane comes from the copy's transform,
+    a reflection x -> 40 - x (row-major, centimetres). Two cubes, 2000 mm3."""
+    cube = solid("Body1", (0, 0, 0), (10, 10, 10), 1000.0)
+    copy = solid("Body2", (30, 0, 0), (40, 10, 10), 1000.0)
+    ident = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    refl = [-1.0, 0.0, 0.0, 4.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    doc = design("MirrorPlaneFromCopy", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (10.0, 10.0, 10.0), [cube]),
+        {"index": 1, "name": "Mirror1", "entity": "MirrorFeature", "suppressed": False,
+         "bodies_after": [cube, copy],
+         "x": {"props": {"type": "MirrorFeature", "isCombine": False},
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [{"_": "body", "body": cube}]},
+                          "input_errors": {"mirrorPlane": "RuntimeError: (invented)"}},
+               "elements": {"count": 2, "items": [
+                   {"id": 1, "suppressed": False, "transform": {"_": "matrix", "row_major_cm": ident}},
+                   {"id": 2, "suppressed": False, "transform": {"_": "matrix", "row_major_cm": refl}}]}}}])
+    return doc, 2000.0, 2
 
 
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
@@ -1506,7 +1629,9 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
          case_swept_edge_bead, case_path_pattern_slots, case_contour_flange_ring,
-         case_joint_moves_block]
+         case_joint_moves_block,
+         case_text_token_changed, case_split_tool_unread, case_delete_round_face,
+         case_mirrored_boss, case_mirror_plane_from_copy]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

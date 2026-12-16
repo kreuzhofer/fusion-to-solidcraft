@@ -447,3 +447,25 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
 - Joints and motion links are translated like a Snapshot (16 Dec): a joint that moves no body
   is carried (the model is the same; the joint itself is not rebuilt), one that moves the bodies
   of a component moves them by the one rigid motion that fits. Golden case JointMovesBlock.
+- ExtractTimeline schema 28 (16 Dec) records what the rebuild found missing: each step's health
+  (`health`, `health_message`: a fillet whose edges were lost rounds nothing), why an input would
+  not read (`input_errors`), Delete Face's `deletedFaces`, loft end conditions with their angle and
+  weight (`loft_ends`), the copies of mirrors and patterns (`elements`: transform, suppressed), what
+  a fillet or chamfer edge set was given where it is not edges (`given`: faces with points on their
+  edges, features), sketch curves and points off their sketch's plane (`z_mm`, `normal`) and
+  projected ones (`reference`), sketch curves used as inputs as model geometry (`world`), the faces
+  of a body used as a splitting tool, and sketch texts used as profiles with their extent and place
+  in the sketch's list. A profile's centroid (`centroid_model`, `centroid_raw`) is in the sketch's
+  own coordinates, not the model's: z is 0 on the plane. `still_current` reads a schema 27 file
+  again only where this gives its rebuild something (`concerns_28`): 17 of 215 designs on the
+  reference library (never a design that is not rolled back, or one of more than 300 steps).
+- A sketch text used as a profile is found by its token, then by its place in the sketch's list,
+  then by its words where one text of the sketch has them: tokens are not stable, and four text
+  extrudes named a token their sketch did not hold. Golden case TextTokenChanged.
+- A split whose tool would not read, made faces that all lie in one plane, and whose tool was
+  extended, is a split along that plane. Golden case SplitToolUnread.
+- Delete Face is translated as `face.delete` with heal, from the faces schema 28 reads before the
+  step. Golden case DeleteRoundFace.
+- A mirror of features (an extrude, a hole) is `solid.mirror` of the rebuild's features, combined
+  first, as a new body as the fallback; a mirror whose plane would not read takes it from its
+  copy's transform (schema 28 `elements`). Golden cases MirroredBoss, MirrorPlaneFromCopy.
