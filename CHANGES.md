@@ -190,3 +190,12 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   after the step has its partner and the rebuild's leftovers are the partners of bodies Fusion
   had before the step and not after it, they are removed (the step counts as frozen, "takes
   bodies away only"). Golden case StepTakesBodyAway.
+- A body brought in from a Fusion state by the cadmpeg reader can pair with Fusion's body and
+  still fail SolidCraft's check, so every later hole or extrude on it was refused ("SMLib's
+  check fails it as it was before this feature"; seen on mesh bases converted in Fusion). When a
+  step is refused that way, the state that body came from is read with the default reader and
+  the step is built again (`state_reread`); once per state file. The bodies a state brought in
+  are told by their pairing with Fusion's, as an imported body often takes the name of the one
+  it replaced. On SolidCraft 0.66 this gives back 2 holes on a converted mesh and 3 extrudes and 2
+  holes on an assembly that the cadmpeg change had frozen. No golden case: the failing bodies
+  come from converted meshes and have not been reproduced with an invented shape.

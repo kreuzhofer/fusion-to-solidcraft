@@ -2664,6 +2664,15 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
       if ok:
           if reader:
               rec["step_reader"] = reader
+              # which bodies this reader brought in (see _reread_failed_body)
+              # (a body that came in may carry the name of the one it replaced: not in `fresh`)
+              fast = ctx.setdefault("fast_imports", {})
+              came, state_bodies = set(fresh), set(st.get("bodies") or [])
+              for fb_, pair in zip(after, names2.pairs or []):
+                  if pair and fb_.get("name") in state_bodies:
+                      came.update(pair)
+              for nm in came:
+                  fast[nm] = inserts
           break
       if reader:
           rec["step_reader_failed"] = err or "bodies do not pair up"
@@ -2709,6 +2718,26 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
     ctx["built"], ctx["names"], ctx["groups"] = built, names2, groups2
     ctx["sc_tl_len"] = len(lockstep_timeline.get(threading.get_ident()) or [])
     return True
+
+
+def _reread_failed_body(err, cmds, ctx):
+    """A feature refused because SolidCraft's check fails the body it works on, where that body
+    came from a Fusion state read by the fast STEP reader: the commands with that state read by
+    the default reader instead, or None. The two readers give the same bodies by Fusion's
+    measure, but a body cadmpeg read can still fail SMLib's check, and then every later hole or
+    extrude on it is refused (seen on mesh bases converted in Fusion). Tried once per import."""
+    m = re.search(r"body `([^`]+)` \(SMLib's check fails it as it was before this feature\)",
+                  err or "")
+    fast = ctx.get("fast_imports") or {}
+    if not m or m.group(1) not in fast:
+        return None
+    old = fast[m.group(1)]
+    for nm in [k for k, v in fast.items() if v is old]:
+        del fast[nm]
+    ids = {id(c) for c in old}
+    if not any(id(c) in ids for c in cmds):
+        return None
+    return [_with_reader([c], None)[0] if id(c) in ids else c for c in cmds]
 
 
 def _created_component_ids(cli, cmds):
@@ -3136,6 +3165,13 @@ def translate(doc, with_constraints=True, cli=None):
             tried = list(cmds[mark:])
             if cli and rec.get("status") == "translated" and len(cmds) > mark:
                 built, err = lockstep(cli, cmds)
+                again = _reread_failed_body(err, cmds, ctx) if err else None
+                if again is not None:
+                    built2, err2 = lockstep(cli, again)
+                    if not err2:
+                        cmds[:] = again
+                        built, err = built2, None
+                        rec["state_reread"] = "default STEP reader"
                 if err:
                     del cmds[mark:]
                     rec.update(status="build-failed", reason=err)
