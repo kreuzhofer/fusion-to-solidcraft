@@ -299,3 +299,11 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   tangent chain setting, or for a closed shell the body it hollowed; the faces worked out from
   the cavity stay as the fallback. A closed shell used to pick the walls of its own void ("no
   face at"), and an opening on a slanted face was missed. Golden case ClosedShell.
+
+- A rectangular pattern of features leaves out the copies Fusion switched off. The timeline does
+  not list them (`suppressedElementsIds` is not read), but the faces the pattern made show where
+  copies stand: a copy whose patterned faces, moved by its offset, are not among them is left out
+  (`skip`). A symmetric pattern measured by extent counts the distance from the original to the
+  last copy on each side (a die's pips at -40, 0 and 40 mm for 3 over 40 mm), not over both. The
+  pattern as written before stays as the fallback. One die design rebuilds all 5 of its patterns
+  (now exact). Golden case PatternLeftOut.

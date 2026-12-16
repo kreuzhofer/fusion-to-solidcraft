@@ -880,6 +880,58 @@ def case_modelled_thread():
     return doc, vol, 3
 
 
+def case_pattern_left_out():
+    """A 100 x 20 x 10 plate with a 4 x 10 slot cut 3 mm into its underside at its middle, and a
+    pattern of that cut: symmetric, 5 over 40 mm, so slots at 10, 30, 50, 70 and 90 mm. The
+    copy at 90 mm is switched off in Fusion, which the timeline does not list: the faces the
+    pattern made show which copies are there."""
+    W, H, T = 100.0, 20.0, 10.0
+    slot = 4.0 * 10.0 * 3.0
+
+    def body(v, faces):
+        return {"name": "Body1", "solid": True, "visible": True, "volume_mm3": v,
+                "faces": faces, "bbox_mm": [[0.0, 0.0, 0.0], [W, H, T]]}
+
+    def walls(dx):
+        return [{"surface": {"type": "Plane"}, "point": [q[0] + dx, q[1], q[2]], "body": "Body1"}
+                for q in ([48.0, 10.0, 1.5], [52.0, 10.0, 1.5], [50.0, 5.0, 1.5],
+                          [50.0, 15.0, 1.5], [50.0, 10.0, 3.0])]
+    copies = [f for dx in (20.0, -20.0, -40.0) for f in walls(dx)]
+    doc = design("PatternLeftOut", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}],
+         "bodies_after": [body(W * H * T, 6)]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(4.0, 10.0, name="Sketch2", x0=48.0, y0=5.0),
+         "bodies_after": [body(W * H * T, 6)]},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "3 mm", "value_mm": 3.0}, "operation": "1",
+         "profiles": [{"sketch": "Sketch2", "point": [50.0, 10.0], "area_mm2": 40.0}],
+         "bodies_after": [body(W * H * T - slot, 11)],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude2"}, "body_count": 1,
+               "face_count": 5, "faces": walls(0.0)}},
+        {"index": 4, "name": "R-Pattern1", "entity": "RectangularPatternFeature",
+         "suppressed": False, "bodies_after": [body(W * H * T - 4 * slot, 26)],
+         "x": {"props": {"type": "RectangularPatternFeature", "name": "R-Pattern1",
+                         "directionOne": {"_": "vector", "v": [1.0, 0.0, 0.0]},
+                         "directionTwo": {"_": "vector", "v": [0.0, 1.0, 0.0]},
+                         "distanceOne": {"_": "parameter", "expression": "40 mm", "value": 4.0},
+                         "distanceTwo": {"_": "parameter", "expression": "0 mm", "value": 0.0},
+                         "quantityOne": {"_": "parameter", "expression": "5", "value": 5.0},
+                         "quantityTwo": {"_": "parameter", "expression": "1", "value": 1.0},
+                         "isSymmetricInDirectionOne": True, "isSymmetricInDirectionTwo": False,
+                         "patternDistanceType": 0,
+                         "suppressedElementsIds": {"_": "object", "type": "tuple"}},
+               "body_count": 1, "face_count": len(copies), "faces": copies,
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [{"_": "object", "type": "ExtrudeFeature",
+                                                       "name": "Extrude2"}]}}}}])
+    return doc, W * H * T - 4 * slot, 5
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -889,7 +941,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
          case_moved_occurrence, case_captured_position,
-         case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread, case_closed_shell]
+         case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread, case_closed_shell, case_pattern_left_out]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

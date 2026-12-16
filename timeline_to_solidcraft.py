@@ -2762,6 +2762,7 @@ def emit_rect_pattern(step, out, ctx):
     pr = x.get("props") or {}
     params = _pattern_subject(x, ctx)
     extent = pr.get("patternDistanceType") == 0      # 0: distance is first to last, 1: spacing
+    orig = {}
     for n, (dk, qk, sk, sym) in enumerate((
             ("directionOne", "quantityOne", "distanceOne", "isSymmetricInDirectionOne"),
             ("directionTwo", "quantityTwo", "distanceTwo", "isSymmetricInDirectionTwo")), 1):
@@ -2779,8 +2780,81 @@ def emit_rect_pattern(step, out, ctx):
         params["spacing{}".format(n)] = "({}) / (({}) - 1)".format(dist, count) if extent else dist
         if pr.get(sym):
             params["alignment" + tag] = "center"
-    out.append({"command": "solid.pattern.rectangular", "params": params})
-    return {"pattern": sorted(k for k in params if k in ("features", "bodies"))[0]}
+            if extent and (q.get("value") or 0) % 2 == 1:
+                # Symmetric, the distance runs from the original to the last copy on each
+                # side (a die's pips: 3 over 40 mm stand at -40, 0 and 40).
+                orig["spacing{}".format(n)] = params["spacing{}".format(n)]
+                params["spacing{}".format(n)] = "({}) / ((({}) - 1) / 2)".format(dist, count)
+    plain = dict(params, **orig) if orig else None     # as written before (16 Dec)
+    ways = [params]
+    skip = _pattern_left_out(step, pr, params, extent, ctx) if "features" in params else None
+    if skip:
+        ways.insert(0, dict(params, skip=skip))
+    if plain is not None and plain != params:
+        ways.append(plain)
+    detail = {"pattern": sorted(k for k in params if k in ("features", "bodies"))[0]}
+    if skip:
+        detail["instances_left_out"] = len(skip)
+    out.append({"command": "solid.pattern.rectangular", "params": ways[0]})
+    if len(ways) > 1:
+        detail["fallbacks"] = [[{"command": "solid.pattern.rectangular", "params": w}]
+                               for w in ways[1:]]
+    return detail
+
+
+def _pattern_left_out(step, pr, params, extent, ctx):
+    """The copies of a feature pattern that Fusion did not make, as SolidCraft numbers them.
+
+    Fusion lets single instances be switched off, and the timeline does not say which (its
+    list of them is not read). The faces the pattern made say where copies are: a copy of the
+    patterned features stands where their faces, moved by its offset, are among them. -> the
+    copy numbers to leave out (`skip`), or None when every copy is there or it cannot be told."""
+    made = [f.get("point") for f in (step.get("x") or {}).get("faces") or [] if f.get("point")]
+    if not made or len(made) != (step.get("x") or {}).get("face_count"):
+        return None
+    names = [it.get("name") for it in (((step.get("x") or {}).get("inputs") or {}).get(
+        "inputEntities") or {}).get("items") or []]
+    seeds = [s for s in ctx.get("timeline") or [] if s.get("name") in names
+             and (s.get("index") or 0) < (step.get("index") or 0)]
+    if len(seeds) != len(names):
+        return None
+    pts = [f.get("point") for s in seeds for f in (s.get("x") or {}).get("faces") or []
+           if f.get("point")]
+    if not pts:
+        return None
+    axes = []
+    for n, (qk, sk) in enumerate((("quantityOne", "distanceOne"), ("quantityTwo", "distanceTwo")), 1):
+        if "dir{}".format(n) not in params:
+            axes.append([(0, [0.0, 0.0, 0.0])])
+            continue
+        count = int(round(float(((pr.get(qk) or {}).get("value")) or 0)))
+        dist = ((pr.get(sk) or {}).get("value"))
+        if count < 2 or dist is None:
+            return None
+        step_mm = dist * 10.0 / (count - 1) if extent else dist * 10.0
+        if params.get("alignment" + ("" if n == 1 else "2")) == "center":
+            if count % 2 == 0:
+                return None
+            if extent:
+                step_mm *= 2.0     # see emit_rect_pattern: the distance is per side
+            order = [0] + [k * sgn for k in range(1, count // 2 + 1) for sgn in (1, -1)]
+        else:
+            order = list(range(count))
+        d = _unit(params["dir{}".format(n)])
+        axes.append([(k, [k * step_mm * c for c in d]) for k in order])
+    skip, total = [], 0
+    for i, (_, o1) in enumerate(axes[0]):
+        for j, (_, o2) in enumerate(axes[1]):
+            num = i * len(axes[1]) + j + 1
+            if num == 1:
+                continue
+            total += 1
+            off = [o1[k] + o2[k] for k in range(3)]
+            here = any(max(abs(p[k] + off[k] - q[k]) for k in range(3)) < 1e-3
+                       for p in pts for q in made)
+            if not here:
+                skip.append(num)
+    return skip if skip and len(skip) < total else None
 
 
 def emit_circ_pattern(step, out, ctx):
