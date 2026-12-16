@@ -1748,6 +1748,231 @@ def case_mirror_plane_from_copy():
                    {"id": 1, "suppressed": False, "transform": {"_": "matrix", "row_major_cm": ident}},
                    {"id": 2, "suppressed": False, "transform": {"_": "matrix", "row_major_cm": refl}}]}}}])
     return doc, 2000.0, 2
+def case_divide_by_length():
+    """A 30 x 20 plate whose thickness is "(12 / 2 mm) * 1 mm * 1 mm": Fusion reads "2 mm" as
+    one quantity, 12 / (2 mm), so the thickness is 6 mm (a length, not a volume)."""
+    W, H, T = 30.0, 20.0, 6.0
+    plate = solid("Body1", (0, 0, 0), (W, H, T), W * H * T)
+    doc = design("DivideByLength", [
+        {"name": "thk", "expression": "( 12 / 2 mm ) * 1 mm * 1 mm", "unit": "mm",
+         "value": 0.6, "comment": ""}], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "( 12 / 2 mm ) * 1 mm * 1 mm", "value_mm": T},
+         "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}],
+         "bodies_after": [plate]}])
+    return doc, W * H * T, 2
+
+
+
+def case_turned_box():
+    """A 3 x 7 x 8 box primitive turned 30 degrees about X, centred at (10, 20, 30)."""
+    c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+    axes = [[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]]
+    size, ctr = [3.0, 7.0, 8.0], [10.0, 20.0, 30.0]
+    corners = [[ctr[k] + sum(sx * size[i] / 2 * axes[i][k] for i, sx in enumerate(sg))
+                for k in range(3)]
+               for sg in [(a, b, d) for a in (-1, 1) for b in (-1, 1) for d in (-1, 1)]]
+    faces = []
+    for i in range(3):
+        for sign in (-1.0, 1.0):
+            n = [sign * v for v in axes[i]]
+            o = [ctr[k] + n[k] * size[i] / 2 for k in range(3)]
+            pts = [q for q in corners
+                   if abs(sum((q[k] - o[k]) * n[k] for k in range(3))) < 1e-9]
+            j, m = [t for t in range(3) if t != i]
+            faces.append({"surface": {"type": "Plane", "origin": o, "normal": n}, "point": o,
+                          "area_mm2": size[j] * size[m], "body": "Body1",
+                          "bbox_mm": [[min(q[k] for q in pts) for k in range(3)],
+                                      [max(q[k] for q in pts) for k in range(3)]]})
+    box = solid("Body1", [min(q[k] for q in corners) for k in range(3)],
+                [max(q[k] for q in corners) for k in range(3)], 168.0)
+    doc = design("TurnedBox", [], [
+        {"index": 0, "name": "Box1", "entity": "BoxFeature", "suppressed": False,
+         "bodies_after": [box],
+         "x": {"props": {"type": "BoxFeature", "name": "Box1"}, "face_count": 6, "faces": faces}}])
+    return doc, 168.0, 1
+
+
+def case_cylinder_merges_tubes():
+    """Two rods (radius 2, along X, from 0 to 12 and from 28 to 40) joined by a cylinder of
+    radius 5 from 10 to 30 into one body. Fusion lists the rods' faces among the cylinder's:
+    the cylinder is read from its own wall and the caps within it."""
+    def rod(x0, x1, name):
+        return {"surface": {"type": "Cylinder", "origin": [x0, 0.0, 0.0], "axis": [1.0, 0.0, 0.0],
+                            "radius_mm": 2.0},
+                "point": [(x0 + x1) / 2, 0.0, 2.0], "area_mm2": 4 * math.pi * (x1 - x0),
+                "body": name, "bbox_mm": [[x0, -2.0, -2.0], [x1, 2.0, 2.0]]}
+
+    def disc(x, sign, r, name, hole=0.0):
+        return {"surface": {"type": "Plane", "origin": [x, 0.0, 0.0], "normal": [sign, 0.0, 0.0]},
+                "point": [x, 0.0, r - 0.1], "area_mm2": math.pi * (r * r - hole * hole),
+                "body": name, "bbox_mm": [[x, -r, -r], [x, r, r]]}
+
+    def rod_step(i, x0, x1, name, before):
+        b = solid(name, (x0, -2, -2), (x1, 2, 2), 4 * math.pi * (x1 - x0), faces=3)
+        return {"index": i, "name": "Rod{}".format(i + 1), "entity": "CylinderFeature",
+                "suppressed": False, "bodies_after": before + [b],
+                "x": {"props": {"type": "CylinderFeature"}, "face_count": 3,
+                      "faces": [rod(x0, x1, name), disc(x0, -1.0, 2.0, name),
+                                disc(x1, 1.0, 2.0, name)]}}, b
+    s0, a = rod_step(0, 0.0, 12.0, "Body1", [])
+    s1, b = rod_step(1, 28.0, 40.0, "Body2", [a])
+    vol = 4 * math.pi * 20.0 + 25 * math.pi * 20.0
+    joined = solid("Body1", (0, -5, -5), (40, 5, 5), vol, faces=9)
+    big = {"surface": {"type": "Cylinder", "origin": [20.0, 0.0, 0.0], "axis": [1.0, 0.0, 0.0],
+                       "radius_mm": 5.0},
+           "point": [20.0, 0.0, 5.0], "area_mm2": 10 * math.pi * 20.0, "body": "Body1",
+           "bbox_mm": [[10.0, -5.0, -5.0], [30.0, 5.0, 5.0]]}
+    faces = [big, disc(10.0, -1.0, 5.0, "Body1", 2.0), disc(30.0, 1.0, 5.0, "Body1", 2.0),
+             rod(0.0, 10.0, "Body1"), rod(30.0, 40.0, "Body1"),
+             disc(0.0, -1.0, 2.0, "Body1"), disc(40.0, 1.0, 2.0, "Body1")]
+    doc = design("CylinderMergesTubes", [], [s0, s1, {
+        "index": 2, "name": "CylinderPrimitive3", "entity": "CylinderFeature", "suppressed": False,
+        "bodies_after": [joined],
+        "x": {"props": {"type": "CylinderFeature"}, "face_count": len(faces), "faces": faces}}])
+    return doc, vol, 3
+
+
+def case_cut_two_overlapping():
+    """A pocket 20 x 4 x 6 cut by a box through a 40 x 20 x 10 block and a 10 x 10 x 20 post
+    that stands through it as a body of its own: both lose the space they share, so together they
+    lose more than the box holds."""
+    a = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    b = solid("Body2", (15, 5, -5), (25, 15, 15), 2000.0)
+    lo, hi = (10.0, 8.0, 2.0), (30.0, 12.0, 8.0)
+    faces = [dict(f, body="Body1") for f in box_step(0, "x", lo, hi, [])["x"]["faces"]]
+    for k, at in ((1, 8.0), (1, 12.0), (2, 2.0), (2, 8.0)):
+        bb = [[15.0, 8.0, 2.0], [25.0, 12.0, 8.0]]
+        bb[0][k] = bb[1][k] = at
+        faces.append(dict(plane_face(k, at, bb, body="Body2")))
+    a_cut, b_cut = dict(a, faces=12, volume_mm3=8000.0 - 480.0), \
+        dict(b, faces=10, volume_mm3=2000.0 - 240.0)
+    doc = design("CutTwoOverlapping", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [a]),
+        box_step(1, "Box2", (15.0, 5.0, -5.0), (25.0, 15.0, 15.0), [a, b], body="Body2"),
+        {"index": 2, "name": "Box3", "entity": "BoxFeature", "suppressed": False,
+         "bodies_after": [a_cut, b_cut],
+         "x": {"props": {"type": "BoxFeature", "name": "Box3"}, "face_count": len(faces),
+               "faces": faces}}])
+    return doc, 8000.0 - 480.0 + 2000.0 - 240.0, 3
+
+
+def body_rec(b, component="Part"):
+    return {"_": "body", "body": dict(b, component=component)}
+
+
+def case_same_name_join():
+    """Two blocks of one name in one component (as a split leaves its halves), 40 x 20 x 10 and
+    20 x 20 x 10 side by side, joined: the target and the tool are told apart by shape."""
+    left = solid("Body1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), 8000.0)
+    right = solid("Body1", (40.0, 0.0, 0.0), (60.0, 20.0, 10.0), 4000.0)
+    whole = solid("Body1", (0.0, 0.0, 0.0), (60.0, 20.0, 10.0), 12000.0)
+    doc = design("SameNameJoin", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [left]),
+        box_step(1, "Box2", (40.0, 0.0, 0.0), (60.0, 20.0, 10.0), [left, right]),
+        {"index": 2, "name": "Combine1", "entity": "CombineFeature", "suppressed": False,
+         "operation": "0", "bodies_after": [whole],
+         "x": {"props": {"type": "CombineFeature", "name": "Combine1", "operation": 0,
+                         "isKeepToolBodies": False, "isNewComponent": False},
+               "inputs": {"targetBody": body_rec(right),
+                          "toolBodies": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                         "items": [body_rec(left)]}}}}])
+    return doc, 12000.0, 3
+
+
+def case_tapped_hole_class():
+    """A 40 x 40 x 20 block with an M12x1.75 6H tapped hole 6.1 mm deep, flat bottomed, its thread
+    cosmetic. Fusion drills it at the middle of the class's minor diameter, 10.274 mm; SolidCraft
+    takes that drill only with the class (without, M12 allows 10.106 to 10.2 mm)."""
+    D, depth = 10.274, 6.1
+    block = solid("Body1", (0.0, 0.0, 0.0), (40.0, 40.0, 20.0), 32000.0)
+    tapped = dict(block, faces=8, volume_mm3=32000.0 - math.pi * (D / 2) ** 2 * depth)
+    info = {"_": "object", "type": "ThreadInfo", "isInternal": True, "isRightHanded": True,
+            "isTapered": False, "majorDiameter": 1.22265, "minorDiameter": D / 10,
+            "threadClass": "6H", "threadDesignation": "M12x1.75", "threadPitch": 0.175,
+            "threadType": "ISO Metric profile"}
+    doc = design("TappedHoleClass", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 40.0, 20.0), [block]),
+        {"index": 1, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "bodies_after": [tapped],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 2,
+             "position": {"_": "point", "mm": [20.0, 20.0, 20.0]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, -1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "10.274 mm",
+                              "value": D / 10, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "6.1 mm", "value": 0.61,
+                                               "unit": "mm"}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "180 deg",
+                          "value": 3.14159265, "unit": "deg"},
+             "tappedHoleInfo": info,
+             "thread": {"_": "object", "type": "ThreadFeature", "name": "Hole1-Thread1",
+                        "isFullLength": True, "isModeled": False}}}}])
+    return doc, tapped["volume_mm3"], 2
+
+
+def case_scale_at_sketch_point():
+    """A 20 x 20 x 10 block scaled by 0.5 across X and Y about a sketch point at its corner."""
+    block = solid("Body1", (0.0, 0.0, 0.0), (20.0, 20.0, 10.0), 4000.0)
+    small = solid("Body1", (0.0, 0.0, 0.0), (10.0, 10.0, 10.0), 1000.0)
+
+    def factor(name, v):
+        return {"_": "parameter", "name": name, "expression": str(v), "value": v, "unit": ""}
+    doc = design("ScaleAtSketchPoint", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (20.0, 20.0, 10.0), [block]),
+        {"index": 1, "name": "Scale1", "entity": "ScaleFeature", "suppressed": False,
+         "bodies_after": [small],
+         "x": {"props": {"type": "ScaleFeature", "name": "Scale1", "isUniform": False,
+                         "xScale": factor("d1", 0.5), "yScale": factor("d2", 0.5),
+                         "zScale": factor("d3", 1)},
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [body_rec(block)]},
+                          "point": {"_": "sketch_point", "at": [0.0, 0.0],
+                                    "world": [0.0, 0.0, 0.0], "sketch": "Sketch1"}}}}])
+    return doc, 1000.0, 2
+
+
+def case_face_pattern():
+    """A 60 x 20 x 10 plate with a 6 mm hole drilled through at (10, 10), and a pattern of the
+    hole's wall (a pattern of faces), 3 along X 20 mm apart: SolidCraft patterns the hole."""
+    plate = solid("Body1", (0, 0, 0), (60, 20, 10), 12000.0)
+    hole = math.pi * 9.0 * 10.0
+    wall = {"surface": {"type": "Cylinder", "origin": [10.0, 10.0, 0.0], "axis": [0.0, 0.0, 1.0],
+                        "radius_mm": 3.0},
+            "point": [13.0, 10.0, 5.0], "area_mm2": 60 * math.pi, "body": "Body1",
+            "bbox_mm": [[7.0, 7.0, 0.0], [13.0, 13.0, 10.0]]}
+    doc = design("FacePattern", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (60.0, 20.0, 10.0), [plate]),
+        {"index": 1, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "bodies_after": [dict(plate, faces=7, volume_mm3=12000.0 - hole)],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 0,
+             "position": {"_": "point", "mm": [10.0, 10.0, 10.0]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, -1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "6 mm",
+                              "value": 0.6, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "ThroughAllExtentDefinition"}},
+               "face_count": 1, "faces": [wall]}},
+        {"index": 2, "name": "R-Pattern1", "entity": "RectangularPatternFeature",
+         "suppressed": False,
+         "bodies_after": [dict(plate, faces=9, volume_mm3=12000.0 - 3 * hole)],
+         "x": {"props": {"type": "RectangularPatternFeature", "name": "R-Pattern1",
+                         "directionOne": {"_": "vector", "v": [1.0, 0.0, 0.0]},
+                         "directionTwo": {"_": "vector", "v": [0.0, 1.0, 0.0]},
+                         "distanceOne": {"_": "parameter", "expression": "20 mm", "value": 2.0},
+                         "distanceTwo": {"_": "parameter", "expression": "0 mm", "value": 0.0},
+                         "quantityOne": {"_": "parameter", "expression": "3", "value": 3.0},
+                         "quantityTwo": {"_": "parameter", "expression": "1", "value": 1.0},
+                         "isSymmetricInDirectionOne": False, "isSymmetricInDirectionTwo": False,
+                         "patternDistanceType": 1, "patternEntityType": 0},
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [{"_": "face", "face": wall}]}}}}])
+    return doc, 12000.0 - 3 * hole, 3
 
 
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
@@ -1770,7 +1995,10 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_swept_edge_bead, case_path_pattern_slots, case_contour_flange_ring,
          case_joint_moves_block,
          case_text_token_changed, case_split_tool_unread, case_delete_round_face,
-         case_mirrored_boss, case_mirror_plane_from_copy]
+         case_mirrored_boss, case_mirror_plane_from_copy,
+         case_divide_by_length, case_turned_box, case_cylinder_merges_tubes,
+         case_cut_two_overlapping, case_same_name_join, case_tapped_hole_class,
+         case_scale_at_sketch_point, case_face_pattern]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

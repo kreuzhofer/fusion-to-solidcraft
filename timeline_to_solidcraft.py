@@ -135,12 +135,23 @@ class Skip(Exception):
     """This step cannot be rebuilt faithfully; say why rather than emit something wrong."""
 
 
+_DIV_UNIT = re.compile(r"/\s*((?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(mm|cm|m|in|ft|deg|rad)\b")
+
+
+def fusion_units(e):
+    """Fusion reads a number with its unit as one quantity: "0.9 / 2 mm" divides by 2 mm.
+    SolidCraft puts the unit on what comes before it, (0.9 / 2) mm, so an expression Fusion
+    reads as a length came out a volume ("cannot subtract a length and a volume") or, in inches,
+    another number. Such a divisor is put in brackets."""
+    return _DIV_UNIT.sub(r"/ (\1 \2)", e) if isinstance(e, str) and "/" in e else e
+
+
 def expr(v, default=None):
     """Prefer Fusion's expression over its number: the expression is what stays parametric."""
     if isinstance(v, dict):
         e = v.get("expression")
         if e:
-            return e
+            return fusion_units(e)
         mm = v.get("value_mm")
         if mm is not None:
             return "{} mm".format(round(mm, 9))
@@ -1815,7 +1826,7 @@ def _unwrap(v):
     if isinstance(v, dict):
         k = v.get("_")
         if k == "parameter":
-            return v.get("expression")
+            return fusion_units(v.get("expression"))
         if k in ("point", "vertex", "construction_point"):
             return v.get("mm")
         if k == "vector":
@@ -1994,7 +2005,62 @@ def _box_from_faces(step, ctx, op):
 
 
 def emit_box(step, out, ctx):
-    return _read_primitive(step, out, ctx, _emit_box_old, _box_command)
+    try:
+        return _read_primitive(step, out, ctx, _emit_box_old, _box_command)
+    except Skip as e:
+        if "turned" not in str(e):
+            raise
+        turned = _turned_box(step, ctx)
+        if not turned:
+            raise
+        out.extend(turned[0])
+        return turned[1]
+
+
+def _turned_box(step, ctx):
+    """A new box turned against the world axes, whole (its six faces): SolidCraft's box stands
+    along the world axes, so it is made at the origin and moved into place (turned about its
+    centre). -> (commands, detail) or None"""
+    x = _x(step)
+    recs = x.get("faces") or []
+    if len(recs) != 6 or x.get("face_count") != 6 or _new_or_join(step, ctx) != "new" or \
+            any(f["surface"].get("type") != "Plane" or not f["surface"].get("normal") for f in recs):
+        return None
+    axes, spans = [], []
+    for f in recs:
+        n, o = _unit(f["surface"]["normal"]), f["surface"]["origin"]
+        if not n:
+            return None
+        for i, a in enumerate(axes):
+            if abs(abs(_dot(a, n)) - 1.0) <= 1e-9:
+                spans[i].append(_dot(o, a))
+                break
+        else:
+            axes.append(n)
+            spans.append([_dot(o, n)])
+    if len(axes) != 3 or any(len(s) != 2 for s in spans) or \
+            any(abs(_dot(axes[i], axes[j])) > 1e-9 for i in range(3) for j in range(i + 1, 3)):
+        return None
+    u, v = axes[0], axes[1]
+    w = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    if _dot(w, axes[2]) < 0:
+        spans[2] = [-s for s in spans[2]]
+    size = [round(abs(s[1] - s[0]), 9) for s in spans]
+    if min(size) < 1e-9:
+        return None
+    mid = [(s[0] + s[1]) / 2 for s in spans]
+    c = [mid[0] * u[k] + mid[1] * v[k] + mid[2] * w[k] for k in range(3)]
+    _too_small(step, ctx, size[0] * size[1] * size[2], "box")
+    body = "{} box".format(step.get("name") or "turned")
+    m = []
+    for k in range(3):
+        m += [round(u[k], 12), round(v[k], 12), round(w[k], 12), round(c[k], 9)]
+    cmds = [{"command": "solid.box", "params": {
+                "length": "{} mm".format(size[0]), "width": "{} mm".format(size[1]),
+                "height": "{} mm".format(size[2]), "center": [0.0, 0.0, 0.0],
+                "operation": "new", "body_name": body}},
+            {"command": "solid.move", "params": {"bodies": [body], "matrix": m + [0.0, 0.0, 0.0, 1.0]}}]
+    return cmds, {"size_mm": size, "operation": "new", "turned": True}
 
 
 def _box_command(step, ctx):
@@ -2152,8 +2218,72 @@ def emit_cylinder(step, out, ctx):
     return _read_primitive(step, out, ctx, _emit_cylinder_old, _cylinder_command)
 
 
+def _cylinder_own_faces(x):
+    """The faces of a cylinder primitive among those Fusion lists for it, where they are mixed
+    with others: a join that merges two bodies lists the faces of the bodies it merged too (cones,
+    walls of other radii, their end faces). Its own are the walls of one radius and axis, with
+    the planes across that axis within the stretch those walls span (caps or the faces they meet).
+    -> [x with only those faces], walls of the larger radius first"""
+    recs = x.get("faces") or []
+    if not recs or len(recs) != x.get("face_count"):
+        return []
+    groups = []
+    for f in recs:
+        s = f["surface"]
+        if s.get("type") != "Cylinder" or not s.get("axis") or not s.get("radius_mm"):
+            continue
+        a = _unit(s["axis"])
+        for g in groups:
+            g0 = g[0]["surface"]
+            ga = _unit(g0["axis"])
+            d = [p - q for p, q in zip(s["origin"], g0["origin"])]
+            off = [d[k] - _dot(d, ga) * ga[k] for k in range(3)]
+            if abs(s["radius_mm"] - g0["radius_mm"]) <= 1e-6 and abs(abs(_dot(a, ga)) - 1.0) <= 1e-9 \
+                    and _dot(off, off) ** 0.5 <= 1e-6:
+                g.append(f)
+                break
+        else:
+            groups.append([f])
+    if len(groups) < 2 and all(f["surface"].get("type") in ("Cylinder", "Plane") for f in recs):
+        return []                         # nothing mixed in: the reading as it is
+    out = []
+    for g in sorted(groups, key=lambda g: -g[0]["surface"]["radius_mm"]):
+        s0 = g[0]["surface"]
+        o, a = s0["origin"], _unit(s0["axis"])
+        if any(not w.get("bbox_mm") for w in g):
+            continue
+        k = max(range(3), key=lambda i: abs(a[i]))
+        if abs(abs(a[k]) - 1.0) > 1e-9:
+            continue                      # turned: the walls' stretch is not their extent
+        ts = [(w["bbox_mm"][j][k] - o[k]) * a[k] for w in g for j in range(2)]
+        lo, hi = min(ts), max(ts)
+        caps = []
+        for f in recs:
+            n = _unit(f["surface"].get("normal") or []) if f["surface"].get("type") == "Plane" else None
+            if not n or abs(abs(_dot(n, a)) - 1.0) > 1e-9:
+                continue
+            t = _dot([p - q for p, q in zip(f["surface"]["origin"], o)], a)
+            if lo - 1e-6 <= t <= hi + 1e-6:
+                caps.append(f)
+        out.append(dict(x, faces=g + caps, face_count=len(g) + len(caps)))
+    return out
+
+
 def _cylinder_command(step, ctx):
-    o, a, r, t0, t1 = _cylinder_from_faces(_x(step))
+    try:
+        o, a, r, t0, t1 = _cylinder_from_faces(_x(step))
+    except Skip as e:
+        # Faces of other bodies mixed in (a join that merged them): read the cylinder from its
+        # own faces. The reading as it is stays the first; the step is checked against Fusion.
+        for sub in _cylinder_own_faces(_x(step)):
+            try:
+                o, a, r, t0, t1 = _cylinder_from_faces(sub)
+                _too_small(step, ctx, math.pi * r * r * (t1 - t0), "cylinder")
+                break
+            except Skip:
+                continue
+        else:
+            raise e
     height = t1 - t0
     base = [round(o[k] + t0 * a[k], 9) for k in range(3)]
     op = _new_or_join(step, ctx)
@@ -2178,10 +2308,28 @@ def _volume_change(step, ctx):
     return sum(b.get("volume_mm3") or 0 for b in after) - sum(b.get("volume_mm3") or 0 for b in before)
 
 
+def _boxes_overlap(boxes):
+    """Do two of these extents overlap with some volume (not only touch)?"""
+    boxes = [b for b in boxes if b]
+    return any(all(min(p[1][k], q[1][k]) - max(p[0][k], q[0][k]) > 1e-6 for k in range(3))
+               for i, p in enumerate(boxes) for q in boxes[i + 1:])
+
+
 def _too_small(step, ctx, volume, what):
     """A primitive cannot add or remove more than its own volume: a reading that would have to
     is wrong."""
     dv = _volume_change(step, ctx)
+    if dv is not None and abs(dv) > volume * (1 + 1e-6) + 1e-6:
+        # Bodies that overlap each other (each standing in the other's space) both lose what a
+        # cut takes from the space they share: their sum counts it twice. Then each body's own
+        # change is what the primitive bounds.
+        before = {b.get("name"): b for b in ctx.get("fusion_bodies") or []}
+        changed = [(before[b.get("name")], b) for b in step.get("bodies_after") or []
+                   if b.get("name") in before and abs((b.get("volume_mm3") or 0.0)
+                                                      - (before[b["name"]].get("volume_mm3") or 0.0)) > 1e-6]
+        if _boxes_overlap([b0.get("bbox_mm") for b0, _ in changed]):
+            dv = max(((b1.get("volume_mm3") or 0.0) - (b0.get("volume_mm3") or 0.0)
+                      for b0, b1 in changed), key=abs)
     if dv is not None and abs(dv) > volume * (1 + 1e-6) + 1e-6:
         raise Skip("{} read from its faces ({:.3f} mm3) is smaller than the {:.3f} mm3 Fusion "
                    "{}".format(what, volume, abs(dv), "added" if dv > 0 else "removed"))
@@ -2966,26 +3114,94 @@ def emit_move(step, out, ctx):
     return {"bodies": names}
 
 
+def _body_records(v):
+    """The recorded body dicts of a described body or list of bodies (name, bbox_mm, volume_mm3)."""
+    if isinstance(v, dict) and v.get("_") == "body":
+        return [v.get("body") or {}]
+    if isinstance(v, dict) and v.get("_") == "list":
+        return [(it or {}).get("body") or {} for it in v.get("items") or []]
+    return []
+
+
+def _sc_bodies_by_shape(recs, ctx):
+    """The rebuilt bodies of recorded Fusion bodies, found by shape where names are not unique
+    (a split leaves "Body1" and "Body1"; a name then stands for one of them only). Each record is
+    the body among Fusion's bodies before the step with its name, extent and volume; its partner
+    in the rebuild is the one match_bodies pairs with it. -> [[names] per record] or None"""
+    before, built = ctx.get("fusion_bodies") or [], ctx.get("built")
+    if not before or built is None or not recs:
+        return None
+    pairs = match_bodies(before, built)[0].pairs or []
+    got, used = [], set()
+    for r in recs:
+        bb, vol = r.get("bbox_mm"), r.get("volume_mm3")
+        if not bb or vol is None:
+            return None
+        size = max(max(bb[1][k] - bb[0][k] for k in range(3)), 1e-6)
+        hits = []
+        for i, b in enumerate(before):
+            fbb, fv = b.get("bbox_mm"), b.get("volume_mm3")
+            if i in used or b.get("name") != r.get("name") or not fbb or fv is None:
+                continue
+            d = max(abs(fbb[j][k] - bb[j][k]) for j in range(2) for k in range(3))
+            if d <= 1e-4 * size + 1e-5 and abs(fv - vol) <= 1e-5 * max(abs(vol), 1.0):
+                hits.append(i)
+        if len(hits) != 1 or not (pairs[hits[0]] if hits[0] < len(pairs) else None):
+            return None
+        used.add(hits[0])
+        got.append(list(pairs[hits[0]]))
+    return got
+
+
 def emit_combine(step, out, ctx):
     x = _x(step)
     ins = x.get("inputs") or {}
     target = _body_names(ins.get("targetBody"))
     tools = _body_names(ins.get("toolBodies"))
+    # Two bodies of one name (the target and a tool both "Body1" after a split): the name stands
+    # for one of them only, and the combine was written against itself. Such bodies are found by
+    # their shape; the combine by names stays as the fallback.
+    by_shape = None
+    seen = [b.get("name") for b in ctx.get("fusion_bodies") or []]
+    if len(target) == 1 and tools and any(seen.count(n) > 1 for n in target + tools):
+        by_shape = _sc_bodies_by_shape(_body_records(ins.get("targetBody"))
+                                       + _body_records(ins.get("toolBodies")), ctx)
+        if by_shape and (len(by_shape[0]) != 1 or
+                         set(by_shape[0]) & {b for g in by_shape[1:] for b in g}):
+            by_shape = None
     if len(target) != 1 or not tools:
         raise Skip("combine has no recorded target and tools")
     op = {"0": "join", "1": "cut", "2": "intersect"}.get(str(step.get("operation")))
     if not op:
         raise Skip("combine operation {} unknown".format(step.get("operation")))
-    if len(sc_bodies(target[0], ctx)) > 1:
-        raise Skip("combine target {} is several separate lumps in the rebuild".format(target[0]))
-    params = {"target": sc_body(target[0], ctx),
-              "tools": [b for n in tools for b in sc_bodies(n, ctx)], "operation": op}
-    if step.get("keep_tools"):
-        params["keep_tools"] = True
     if (x.get("props") or {}).get("isNewComponent"):
         raise Skip("combine into a new component")
+    detail = {"target": target[0], "tools": tools, "operation": op}
+    shaped = None
+    if by_shape:
+        shaped = {"target": by_shape[0][0], "tools": [b for g in by_shape[1:] for b in g],
+                  "operation": op}
+        if step.get("keep_tools"):
+            shaped["keep_tools"] = True
+    try:
+        if len(sc_bodies(target[0], ctx)) > 1:
+            raise Skip("combine target {} is several separate lumps in the rebuild".format(target[0]))
+        params = {"target": sc_body(target[0], ctx),
+                  "tools": [b for n in tools for b in sc_bodies(n, ctx)], "operation": op}
+    except Skip:
+        if not shaped:
+            raise
+        params = None
+    if params and step.get("keep_tools"):
+        params["keep_tools"] = True
+    if shaped and shaped != params:
+        out.append({"command": "solid.combine", "params": shaped})
+        detail["found_by"] = "shape"
+        if params:
+            detail["fallback"] = [{"command": "solid.combine", "params": params}]
+        return detail
     out.append({"command": "solid.combine", "params": params})
-    return {"target": target[0], "tools": tools, "operation": op}
+    return detail
 
 
 def emit_hole(step, out, ctx):
@@ -3011,10 +3227,20 @@ def emit_hole(step, out, ctx):
         raise Skip("hole type {} unknown".format(kind))
     # Tap types: 0 none, 1 clearance (a plain hole of that diameter), 2 tapped, 3 taper tapped.
     tap = p.get("holeTapType") or 0
+    tapped = None     # the tapped hole as Fusion has it: its class, and modelled or cosmetic
     if tap == 2:
-        des = ((p.get("tappedHoleInfo") or {}).get("threadDesignation") or "").strip()
+        ti = p.get("tappedHoleInfo") or {}
+        des = (ti.get("threadDesignation") or "").strip()
         if des:
             params["thread"] = des
+            # Fusion drills a tapped hole at the middle of the class's minor diameter (M12 6H:
+            # 10.274 mm); SolidCraft takes such a drill only with the class, which bounds it.
+            cls = (ti.get("threadClass") or "").strip()
+            th = p.get("thread") if isinstance(p.get("thread"), dict) else {}
+            if cls and not des.upper().endswith("-" + cls.upper()):
+                tapped = {"thread_class": cls}
+                if th.get("isModeled") and th.get("isFullLength") is not False:
+                    tapped["modeled"] = True
     elif tap not in (0, 1):
         raise Skip("taper tapped holes are not translated yet")
     direction = _unwrap(p.get("direction"))
@@ -3040,11 +3266,25 @@ def emit_hole(step, out, ctx):
     # something does, the step no longer matches Fusion, and the plain hole is used (fallback).
     # Only where the step can be checked against Fusion's bodies.
     lift = _hole_lift(step, pos, direction, ctx)
+    ways = [dict(params)]
     if lift and depth:
-        plain = {"command": "solid.hole", "params": dict(params)}
-        params["position"] = lift
-        detail["fallback"] = [plain]
-    out.append({"command": "solid.hole", "params": params})
+        ways.insert(0, dict(params, position=lift))
+    if tapped:
+        # The tapped hole with Fusion's class (and modelled where Fusion models the thread) is
+        # tried first; the hole as written before stays as the fallback. A modelled thread's
+        # groove is cut with SolidCraft's profile, not Fusion's rounded root, so that way must
+        # also change the body's volume as Fusion's did (strict_ways, as for emit_thread).
+        ways = [dict(w, **tapped) for w in ways] + ways
+        detail["thread_class"] = tapped["thread_class"]
+        if tapped.get("modeled"):
+            detail["modeled"] = True
+            detail["strict_ways"] = list(range(len(ways) // 2))
+    out.append({"command": "solid.hole", "params": ways[0]})
+    if tapped:
+        detail["fallbacks"] = [[{"command": "solid.hole", "params": w}] for w in ways[1:]]
+        detail["fallback"] = detail["fallbacks"][0]
+    elif len(ways) > 1:
+        detail["fallback"] = [{"command": "solid.hole", "params": ways[1]}]
     return detail
 
 
@@ -3136,8 +3376,11 @@ def emit_scale(step, out, ctx):
     names = _body_names(ins.get("inputEntities"))
     if not names:
         raise Skip("scale has no recorded bodies")
-    origin = _unwrap(ins.get("point"))
-    if not origin:
+    pt = ins.get("point")
+    # a sketch point is recorded in its sketch and in the world: the scale takes the world one
+    origin = pt.get("world") if isinstance(pt, dict) and pt.get("_") == "sketch_point" \
+        else _unwrap(pt)
+    if not (isinstance(origin, list) and len(origin) == 3):
         raise Skip("scale has no recorded base point")
     params = {"bodies": [b for n in names for b in sc_bodies(n, ctx)], "origin": origin}
     if p.get("scaleFactor"):
@@ -3575,8 +3818,36 @@ def _pattern_subject(x, ctx):
                 raise Skip("pattern repeats {}, which is not in the rebuild".format(nm))
             feats.extend(got)
         return {"features": feats}
+    if kinds == {"face"}:
+        # SolidCraft patterns features, bodies or components, not faces. Faces that are all the
+        # faces one earlier feature made, and only those, are that feature's: it is patterned.
+        got = _faces_feature(ie["items"], x, ctx)
+        if got:
+            return {"features": got}
     raise Skip("pattern of {} is not translated yet".format(
         "/".join(sorted(str(k) for k in kinds))))
+
+
+def _faces_feature(items, x, ctx):
+    """The rebuild's features of the one earlier step whose recorded faces are exactly these
+    (by point), or None. -> [feature names]"""
+    pts = [((it.get("face") or {}).get("point")) for it in items]
+    if not pts or any(not p or len(p) != 3 for p in pts):
+        return None
+
+    def near(p, q):
+        return q and len(q) == 3 and max(abs(a - b) for a, b in zip(p, q)) < 1e-6
+    hits = []
+    for st in ctx.get("timeline") or []:
+        if st.get("x") is x:
+            break               # the pattern itself: only steps before it
+        made = [f.get("point") for f in ((st.get("x") or {}).get("faces") or [])]
+        if made and len(made) == len(pts) and all(any(near(p, q) for q in made) for p in pts) \
+                and all(any(near(q, p) for p in pts) for q in made):
+            hits.append(st)
+    if len(hits) != 1:
+        return None
+    return (ctx.get("sc_features") or {}).get(hits[0].get("name")) or None
 
 
 def _count_of(v):
@@ -5548,7 +5819,7 @@ def translate(doc, with_constraints=True, cli=None):
                                     "mm" if unit in CM_UNITS else unit).rstrip() \
                 if unit else "({})".format(round(val, 9))
 
-        return re.sub(r"\b[A-Za-z_]\w*\b", sub, expression), used
+        return re.sub(r"\b[A-Za-z_]\w*\b", sub, fusion_units(expression)), used
 
     for p in order_parameters(doc.get("parameters", [])):
         expression, used = resolve(p["expression"])

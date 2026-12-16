@@ -494,3 +494,50 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   - On the test designs (SolidCraft 0.66): one design now exact (2 frozen fillets fewer), one
     with a frozen fillet fewer; in a third the chamfer rebuilds but a mirror after it is now
     frozen instead (SMLib's check refuses the rebuilt body there), so its counts stay the same.
+- Fusion reads a number with its unit as one quantity: "0.9 / 2 mm" divides by 2 mm. SolidCraft
+  puts the unit on what stands before it, (0.9 / 2) mm, so an expression Fusion reads as a length
+  came out a volume ("spacing1: expression: cannot subtract a length and a volume") or, in
+  inches, another number. A unit divisor is now put in brackets in every expression taken from
+  Fusion (parameters and feature fields). Golden case DivideByLength.
+
+- A box primitive turned against the world axes, new and whole (six faces), is made at the origin
+  from the distances between its three pairs of faces and moved into place (`solid.box` stands
+  along the world axes). Golden case TurnedBox.
+
+- A cylinder primitive that joins bodies into one: Fusion lists the faces of the bodies it merged
+  among the cylinder's own (cones, walls of other radii, their ends), and no cylinder could be
+  read. Where the reading of all faces fails, the cylinder is read from the walls of one radius
+  and axis (the larger first) and the planes across that axis within their stretch. Golden
+  case CylinderMergesTubes.
+
+- A box or cylinder reading was refused as smaller than the volume Fusion removed where the cut
+  bodies overlap each other (a post standing through a plate as a body of its own): both lose
+  the space they share, so their sum counts it twice. Where the changed bodies' extents overlap,
+  each body's own change is what the primitive bounds. Golden case CutTwoOverlapping.
+
+- A combine whose target and tool have one name (a split leaves "Body1" and "Body1" in one
+  component) was written against itself ("a body cannot be combined with itself"): the name
+  stands for one of them only. Where names among the bodies are not unique, the target and the
+  tools are found by their recorded extent and volume among Fusion's bodies before the step, and
+  their partners in the rebuild by shape; the combine by names stays as the fallback. On the
+  test designs 3 combines in 3 designs rebuild (two of them now exact). Golden case
+  SameNameJoin.
+
+- Tapped holes take Fusion's thread class (`thread_class`). Fusion drills a tapped hole at the
+  middle of the class's minor diameter (M12 6H: 10.274 mm, M4 6H: 3.332 mm); SolidCraft takes a
+  drill that size only with the class, and refused the hole without it ("a M12 tapped hole takes a
+  drill from 10.106 to 10.2 mm"). A thread Fusion models is made modelled too (`modeled`), and
+  like a modelled thread that way must also change the body's volume as Fusion's did
+  (`strict_ways`). The hole as written before stays as the fallback. One cosmetic M4 hole
+  rebuilds; a modelled M12 one is still taken from Fusion (without targets the hole drills a
+  body standing in the same place, with them SMLib refuses the boolean). Golden case
+  TappedHoleClass.
+
+- A scale about a sketch point takes the point's world position (it was given the sketch point's
+  record: "origin must be a point"). In the one test design that has it, the scale now
+  rebuilds, but the combine after it takes the scaled body, which SMLib's check fails, and is
+  taken from Fusion instead (same count of rebuilt steps). Golden case ScaleAtSketchPoint.
+
+- A pattern of faces that are exactly the faces one earlier feature made (a hole's wall) is
+  translated as a pattern of that feature: SolidCraft patterns features, bodies or components,
+  not faces. Other face patterns stay frozen. Golden case FacePattern.
