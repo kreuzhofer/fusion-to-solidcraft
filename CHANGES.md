@@ -183,3 +183,19 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   body, SolidCraft refused faces of two bodies in one command ("no face at" the second body's point), and a point
   on the faces where two bodies touch (the halves of a split, a body and the copy it was cut from) went to the wrong
   body or was refused ("on Body1 and Body1 (1) at once"). Golden case OffsetFacesTwoBodies.
+
+- A handler may give several other ways to write its step (`fallbacks`), tried in turn while the last did not
+  build or did not match Fusion; the report says which was used (`fallback_used`). A way the handler marks strict
+  (`strict_ways`) is one written with another command than Fusion's: it must also change each body's volume by what
+  Fusion's step did (within 1 % of that change plus the measuring floor), as a few per mille of a whole body can
+  hide a face extended differently.
+- Where SolidCraft refuses the offset of flat faces ("the local operation's body fails its check", "its offset's
+  loops cross", "a vertex tolerance over 1 mm"), the faces are moved with `solid.transform_face` by the same
+  distance along their normal (an expression, so it follows the parameter), and then pushed or pulled as an extrude
+  of each face (a cut inward, a join outward). The side a face moves to is read from where Fusion had it after the
+  step; where that is not recorded both sides are tried. The plain offset as written before comes last. On 18 test
+  designs this rebuilds 9 more Press Pull steps in 3 designs. Golden case PressPullThroughHole: the top of a cube
+  pushed down through a cross hole, which only the extrude builds.
+- When every way of such a step fails and the last one built something else, the frozen state takes over from the
+  bodies as they stood before the step (as after a step that did not build). Paired after the wrong build, the body
+  the state replaces was not always found, and it stayed twice.

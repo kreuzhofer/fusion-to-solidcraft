@@ -1041,15 +1041,37 @@ def emit_offset_faces(step, out, ctx):
         raise Skip("no offset distance expression")
     plain = [{"command": "solid.offset_face", "params": {"faces": pts, "distance": d}}]
     aimed = _offset_by_body(ins, pts, d, ctx) if read_before else None
-    if not aimed or aimed == plain:
-        out.extend(plain)
-        return {"faces": len(pts)}
     # 16 Dec: the faces are picked on the bodies Fusion moved them on. Without `body` a point on
     # two bodies at once (the faces where two halves of a split touch, a body and the copy it was
     # cut from) went to the wrong one or was refused ("on Body1 and Body1 (1) at once"), and the
     # faces of two bodies in one command were refused ("no face at" the second body's point).
-    out.extend(aimed)
-    return {"faces": len(pts), "face_bodies": len(aimed), "fallback": plain}
+    ways = [aimed] if aimed and aimed != plain else [plain]
+    # A flat face that is offset moves along its normal. Where SolidCraft refuses the offset
+    # ("the face may move in too far: no room could be shown"), it often moves the same face
+    # with solid.transform_face, by the same distance, which stays an expression. Another
+    # command may extend the faces around differently, so such a move must also change the
+    # body's volume by what Fusion's offset did (strict_ways). Then a flat face is pushed or
+    # pulled as an extrude of the face by the distance (a cut inward, a join outward): where
+    # the face's neighbours stand square to it that is the same solid, and a boolean goes
+    # through where the local operation is refused (a face pushed down through a cross hole).
+    moves = _offset_as_moves(step, ins, d, aimed) if read_before else []
+    if moves:
+        moves.append(_offset_as_extrudes(step, ins, d, aimed))
+    strict = list(range(len(ways), len(ways) + len(moves)))
+    ways += moves
+    # The command as it was written before comes last: where nothing else matches, the step
+    # ends as it did then (a frozen state takes over from that build, as before).
+    if len(ways) > 1 or ways[0] is not plain:
+        ways.append(plain)
+    out.extend(ways[0])
+    detail = {"faces": len(pts)}
+    if aimed and ways[0] is aimed:
+        detail["face_bodies"] = len(aimed)
+    if len(ways) > 1:
+        detail["fallbacks"] = ways[1:]
+    if strict:
+        detail["strict_ways"] = strict
+    return detail
 
 
 def _offset_by_body(ins, pts, d, ctx):
@@ -1070,6 +1092,97 @@ def _offset_by_body(ins, pts, d, ctx):
             by.append((got, [p]))
     return [{"command": "solid.offset_face", "params": {"faces": faces, "distance": d, "body": b}}
             for b, faces in by]
+
+
+def _scaled(c, d):
+    """The length c * (d) as an expression: the move follows d when its parameter changes."""
+    if abs(c) < 1e-12:
+        return "0 mm"
+    if abs(c - 1) < 1e-12:
+        return "({})".format(d)
+    if abs(c + 1) < 1e-12:
+        return "-({})".format(d)
+    return "{} * ({})".format(repr(round(c, 12)), d)
+
+
+def _offset_as_moves(step, ins, d, aimed):
+    """The offset of flat faces written as solid.transform_face moves, or [] when a face is not
+    flat. -> a list of ways to write it: one when the side every face moves to is known, else two.
+
+    An offset moves a face outward of the body by a positive distance. Fusion's plane normal is
+    the surface's, which may point into the body, so the side is read from where the face was
+    after the step (`x.faces`); where that is not recorded, both sides are offered and the step's
+    check against Fusion's bodies keeps the one that matches."""
+    dv = (step.get("distance") or {}).get("value_mm")
+    if not isinstance(dv, (int, float)) or abs(dv) < 1e-9:
+        return []
+    body_at = {}
+    for c in aimed or []:
+        for p in c["params"]["faces"]:
+            body_at[tuple(p)] = c["params"]["body"]
+    after = [f for f in ((step.get("x") or {}).get("faces") or [])
+             if isinstance(f, dict) and (f.get("surface") or {}).get("type") == "Plane"]
+    faces, signs = [], []
+    for it in ins["items"]:
+        f = it["face"]
+        sf = f.get("surface") or {}
+        n, o = sf.get("normal"), sf.get("origin")
+        if sf.get("type") != "Plane" or not n or not o or not f.get("point"):
+            return []
+        ln = sum(c * c for c in n) ** 0.5
+        n = [c / ln for c in n]
+        sides = set()
+        for g in after:
+            sg = g["surface"]
+            n2, o2 = sg.get("normal"), sg.get("origin")
+            if not n2 or not o2 or g.get("body") != f.get("body"):
+                continue
+            ln2 = sum(c * c for c in n2) ** 0.5
+            if abs(abs(sum(n[k] * n2[k] / ln2 for k in range(3))) - 1) > 1e-9:
+                continue
+            gap = sum((o2[k] - o[k]) * n[k] for k in range(3))
+            for s in (1, -1):
+                if abs(gap - s * dv) <= 1e-4 * max(1.0, abs(dv)):
+                    # the face it became lies over the face it was (moved back by the offset)
+                    q = [g["point"][k] - s * dv * n[k] for k in range(3)]
+                    lo, hi = (f.get("bbox_mm") or [None, None])
+                    if lo and hi and all(lo[k] - abs(dv) - 1e-3 <= q[k] <= hi[k] + abs(dv) + 1e-3
+                                         for k in range(3)):
+                        sides.add(s)
+        faces.append((f["point"], n, body_at.get(tuple(f["point"]))))
+        signs.append(sides.pop() if len(sides) == 1 else None)
+
+    def write(guess):
+        cmds = []
+        for (p, n, body), s in zip(faces, signs):
+            s = s or guess
+            par = {"face": p, "translate": [_scaled(s * c, d) for c in n]}
+            if body:
+                par["body"] = body
+            cmds.append({"command": "solid.transform_face", "params": par})
+        return cmds
+    if all(signs):
+        return [write(1)]
+    return [write(1), write(-1)]
+
+
+def _offset_as_extrudes(step, ins, d, aimed):
+    """The offset of flat faces as extrudes of the faces: positive distances go outward of
+    the body, as an offset's, so the distance stays the same expression."""
+    body_at = {}
+    for c in aimed or []:
+        for p in c["params"]["faces"]:
+            body_at[tuple(p)] = c["params"]["body"]
+    op = "join" if (step.get("distance") or {}).get("value_mm", 0) > 0 else "cut"
+    cmds = []
+    for it in ins["items"]:
+        p = it["face"]["point"]
+        par = {"face": p, "distance": d, "operation": op}
+        body = body_at.get(tuple(p))
+        if body:
+            par.update(face_body=body, targets=[body])
+        cmds.append({"command": "solid.extrude", "params": par})
+    return cmds
 
 
 # ---------------------------------------------------------------------------
@@ -1631,6 +1744,38 @@ def match_bodies(fusion, built, fresh=()):
             used.update(members)
     ok = names.matched == len(fusion) and len(used) == len(built)
     return names, ok, groups
+
+
+def change_differs(fusion_before, fusion_after, built_before, names_before, groups_before,
+                   built, names, groups):
+    """-> why the volume this step added or took away differs from Fusion's, or None.
+
+    For a step written with another command than Fusion's: the bodies may pass the check
+    against Fusion's (a few per mille of volume) and still not be what Fusion made, when the
+    other command extends the faces around differently (a face moved next to a curved one).
+    What the step changed is compared instead, which a small change does not hide in."""
+    vol_b = {b.get("name"): b.get("volume_mm3") for b in built_before or []}
+    vol_a = {b.get("name"): b.get("volume_mm3") for b in built or []}
+    before = {b.get("name"): b.get("volume_mm3") for b in fusion_before or []}
+    for fb in fusion_after:
+        n, va = fb.get("name"), fb.get("volume_mm3")
+        if va is None:
+            continue
+        vb = before.get(n)
+        if vb is None:
+            return "{}: no body of that name before the step".format(n)
+        try:
+            ra = sum(vol_a[x] for x in (groups or {}).get(n) or [names[n]])
+            rb = sum(vol_b[x] for x in (groups_before or {}).get(n) or [names_before[n]])
+        except (KeyError, TypeError):
+            if va == vb:
+                continue      # a body the step left alone (the check against Fusion's saw it)
+            return "{}: no counterpart before and after the step".format(n)
+        want, got = va - vb, ra - rb
+        if abs(got - want) > 1e-2 * abs(want) + 2e-4 * abs(va) + BODY_VOLUME_FLOOR_MM3:
+            return "{}: the step changed its volume by {:.3f} mm3, Fusion by {:.3f} mm3".format(
+                n, got, want)
+    return None
 
 
 def explain_mismatch(fusion, built, names, groups):
@@ -3078,7 +3223,7 @@ def translate(doc, with_constraints=True, cli=None):
             detail = handler(step, cmds, ctx) or {}
             rec.update(status="carried" if detail.get("carried") else "translated",
                        commands=len(cmds) - mark,
-                       **{k: v for k, v in detail.items() if k != "fallback"})
+                       **{k: v for k, v in detail.items() if k not in ("fallback", "fallbacks", "strict_ways")})
             if cli and not detail.get("fallback") and not detail.get("carried"):
                 aimed = _with_targets(step, cmds[mark:], ctx)
                 if aimed:
@@ -3100,7 +3245,8 @@ def translate(doc, with_constraints=True, cli=None):
         # the script as a whole still builds.
         # A handler may offer a second way to write its step ("fallback"): the first one follows
         # the parameters further, the second is the plain one. The second is taken when the
-        # first does not build or does not match Fusion here.
+        # first does not build or does not match Fusion here. A handler with more than one other
+        # way gives them in order as "fallbacks"; each is tried in turn while the last did not.
         saved = (ctx.get("sc_tl_len", 0), ctx.get("built"), ctx.get("names"), ctx.get("groups"))
         # A step that does not match may still be right: a sketch dimension can change which of
         # two faces in one plane the engine resolves a later pick to (a Press Pull then pulls the
@@ -3131,7 +3277,7 @@ def translate(doc, with_constraints=True, cli=None):
         rel_queue = rel_current = rel_good = rel_failed = rel_winner = rel_queue_all = None
         rel_singles = []
         step_cmds = None
-        fb_done = False
+        fb_next = 0
         while True:
             tried = list(cmds[mark:])
             if cli and rec.get("status") == "translated" and len(cmds) > mark:
@@ -3199,13 +3345,22 @@ def translate(doc, with_constraints=True, cli=None):
                                 rec["pattern_instances_removed"] = len(extra)
                         ctx["names"] = names
                         ctx["groups"] = groups
+                        strict = None
+                        if ok and fb_next in (detail.get("strict_ways") or ()):
+                            strict = change_differs(ctx.get("fusion_bodies"), fb, saved[1],
+                                                    saved[2] or {}, saved[3], built, names, groups)
+                            ok = not strict
                         rec["lockstep"] = {"fusion_bodies": len(fb), "built_bodies": len(built),
                                            "matched": names.matched, "ok": ok}
-                        if not ok:
+                        if strict:
+                            rec["lockstep"]["why"] = [strict]
+                        elif not ok:
                             rec["lockstep"]["why"] = explain_mismatch(fb, built, names, groups)
             failed = rec.get("status") == "build-failed" or bool(
                 rec.get("lockstep") and not rec["lockstep"]["ok"])
-            alt = detail.get("fallback") if not fb_done and rel_queue is None else None
+            alts = detail.get("fallbacks") or (
+                [detail["fallback"]] if detail.get("fallback") is not None else [])
+            alt = alts[fb_next] if fb_next < len(alts) and rel_queue is None else None
             if not (cli and alt is not None and failed):
                 # ---- the relations retry (see above) ----
                 if rel_queue is None:
@@ -3255,11 +3410,14 @@ def translate(doc, with_constraints=True, cli=None):
                 rec["status"] = "translated"
                 checked_now = False
                 continue
-            fb_done = True
-            rec["fallback_because"] = (rec.get("reason") or (rec.get("lockstep") or {}).get("why")
-                                       or "the bodies differ from Fusion's")
-            if not isinstance(rec["fallback_because"], str):
-                rec["fallback_because"] = json.dumps(rec["fallback_because"])[:300]
+            fb_next += 1
+            if fb_next == 1:
+                rec["fallback_because"] = (rec.get("reason") or (rec.get("lockstep") or {}).get("why")
+                                           or "the bodies differ from Fusion's")
+                if not isinstance(rec["fallback_because"], str):
+                    rec["fallback_because"] = json.dumps(rec["fallback_because"])[:300]
+            if len(alts) > 1:
+                rec["fallback_used"] = fb_next
             del cmds[mark:]
             cmds.extend(alt)
             ctx["sc_tl_len"], ctx["built"], ctx["names"], ctx["groups"] = saved
@@ -3279,8 +3437,18 @@ def translate(doc, with_constraints=True, cli=None):
                     r["relations_removed_for_step"] = rec.get("index")
         if cli and (rec.get("status") in ("untranslated", "build-failed", "error")
                     or (rec.get("lockstep") and not rec["lockstep"]["ok"])):
+            undone = None
+            if len(alts) > 1 and rec.get("lockstep") and not rec["lockstep"]["ok"]:
+                # 16 Dec: several ways were tried and the last one built something else. Its
+                # bodies were paired after it was built, so the bodies the frozen state replaces
+                # were not all found (one stayed twice). The state takes over from the bodies as
+                # they stood before the step, as after a step that did not build.
+                undone = (ctx.get("sc_tl_len", 0), ctx.get("built"), ctx.get("names"), ctx.get("groups"))
+                ctx["sc_tl_len"], ctx["built"], ctx["names"], ctx["groups"] = saved
             if use_frozen_state(step, cmds, mark, ctx, cli, rec):
                 checked_now = True
+            elif undone:
+                ctx["sc_tl_len"], ctx["built"], ctx["names"], ctx["groups"] = undone
         if isinstance(step.get("bodies_after"), list):
             ctx["fusion_bodies"] = _without_lost([b for b in step["bodies_after"] if b.get("solid") is not False])
             if not checked_now and ctx.get("built") is not None:
