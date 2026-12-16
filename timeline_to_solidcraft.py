@@ -1155,7 +1155,114 @@ def _new_or_join(step, ctx):
 AXES = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0])
 
 
+def _box_from_faces(step, ctx, op):
+    """Corner and size of a box primitive, read from the faces it left.
+
+    A joined box keeps only the faces outside the body it joins, and a face that lies in one plane
+    with a face of that body is merged into it (it reaches beyond the box). A cut box keeps only
+    the faces inside the body. Across an axis with a face at both ends, those faces are the ends.
+    An end without a face: for a join it is where the box's other faces end first (the merged ones
+    reach further); for a cut, where they end last, and where the box left one face only across
+    that axis, the body it cut lost what lay beyond it up to where that body reached before."""
+    x = _x(step)
+    recs = x.get("faces") or []
+    if not recs or len(recs) != x.get("face_count"):
+        raise Skip("box faces were not all recorded")
+    if any(f["surface"].get("type") != "Plane" for f in recs):
+        raise Skip("box made faces that are not planes")
+    pos, ext = [[], [], []], [[], [], []]
+    for f in recs:
+        n, bb = f["surface"].get("normal") or [], f.get("bbox_mm")
+        if not bb or len(n) != 3:
+            raise Skip("box face has no extent recorded")
+        k = max(range(3), key=lambda i: abs(n[i]))
+        if abs(abs(n[k]) - 1.0) > 1e-9:
+            raise Skip("box is turned against the world axes")
+        v = f["surface"]["origin"][k]
+        if not any(abs(v - p) < 1e-6 for p in pos[k]):
+            pos[k].append(v)
+        for i in range(3):
+            if i != k:
+                ext[i].append((bb[0][i], bb[1][i]))
+    lo, hi = [None] * 3, [None] * 3
+    before = {b.get("name"): b for b in ctx.get("fusion_bodies") or [] if b.get("name")}
+    after = [b for b in step.get("bodies_after") or [] if b.get("solid") is not False]
+    changed = [(before[b["name"]], b) for b in after if b.get("name") in before and
+               abs((b.get("volume_mm3") or 0) - (before[b["name"]].get("volume_mm3") or 0)) > 1e-6]
+    for k in range(3):
+        if len(pos[k]) > 2:
+            raise Skip("box faces lie in more than two planes across one axis")
+        if len(pos[k]) == 2:
+            lo[k], hi[k] = min(pos[k]), max(pos[k])
+            continue
+        if not ext[k]:
+            if op != "cut" or len(pos[k]) != 1 or not changed:
+                raise Skip("box extent cannot be read from its faces")
+            p = pos[k][0]
+            # the side the cut body lost: its extent shrank there
+            lost_hi = [b0["bbox_mm"][1][k] for b0, b1 in changed
+                       if b0.get("bbox_mm") and b1.get("bbox_mm") and
+                       b1["bbox_mm"][1][k] < b0["bbox_mm"][1][k] - 1e-6 and abs(b1["bbox_mm"][1][k] - p) < 1e-6]
+            lost_lo = [b0["bbox_mm"][0][k] for b0, b1 in changed
+                       if b0.get("bbox_mm") and b1.get("bbox_mm") and
+                       b1["bbox_mm"][0][k] > b0["bbox_mm"][0][k] + 1e-6 and abs(b1["bbox_mm"][0][k] - p) < 1e-6]
+            if bool(lost_hi) == bool(lost_lo):
+                raise Skip("box extent cannot be read from its faces")
+            lo[k], hi[k] = (p, max(lost_hi)) if lost_hi else (min(lost_lo), p)
+            continue
+        lows, highs = [e[0] for e in ext[k]], [e[1] for e in ext[k]]
+        if op == "cut":
+            a, b = min(lows), max(highs)
+        else:
+            a, b = max(lows), min(highs)
+        if pos[k]:
+            p = pos[k][0]
+            if abs(p - a) < 1e-6 or abs(p - min(lows)) < 1e-6:
+                a = p
+            elif abs(p - b) < 1e-6 or abs(p - max(highs)) < 1e-6:
+                b = p
+            else:
+                raise Skip("box face lies off the extent of its other faces")
+        lo[k], hi[k] = a, b
+    if any(hi[k] - lo[k] < 1e-9 for k in range(3)):
+        raise Skip("box has no extent across an axis")
+    return lo, hi
+
+
 def emit_box(step, out, ctx):
+    return _read_primitive(step, out, ctx, _emit_box_old, _box_command)
+
+
+def _box_command(step, ctx):
+    op = _new_or_join(step, ctx)
+    lo, hi = _box_from_faces(step, ctx, op)
+    size = [round(hi[k] - lo[k], 9) for k in range(3)]
+    _too_small(step, ctx, size[0] * size[1] * size[2], "box")
+    return {"command": "solid.box", "params": {
+        "length": "{} mm".format(size[0]), "width": "{} mm".format(size[1]),
+        "height": "{} mm".format(size[2]), "corner": [round(v, 9) for v in lo],
+        "operation": op}}, {"size_mm": size, "operation": op}
+
+
+def _read_primitive(step, out, ctx, emit_old, read_new):
+    """The primitive as read from its faces now; where that reading differs from the one
+    before, the one before stays as the fallback, and where nothing can be read now, it is used."""
+    old, old_detail = [], None
+    try:
+        old_detail = emit_old(step, old, ctx)
+    except Skip:
+        old = None
+    try:
+        cmd, detail = read_new(step, ctx)
+    except Skip:
+        if old is None:
+            raise
+        out.extend(old)
+        return old_detail
+    return _primitive_out(step, ctx, out, cmd, old, detail)
+
+
+def _emit_box_old(step, out, ctx):
     x = _x(step)
     planes = [f["surface"] for f in x.get("faces") or [] if f["surface"].get("type") == "Plane"]
     if len(planes) != len(x.get("faces") or []) or x.get("face_count") not in (5, 6) or \
@@ -1278,23 +1385,49 @@ def _cylinder_from_faces(x):
 
 
 def emit_cylinder(step, out, ctx):
-    x = _x(step)
-    old = []
-    try:
-        old_detail = _emit_cylinder_old(step, old, ctx)
-    except Skip:
-        old = None
-    o, a, r, t0, t1 = _cylinder_from_faces(x)
+    return _read_primitive(step, out, ctx, _emit_cylinder_old, _cylinder_command)
+
+
+def _cylinder_command(step, ctx):
+    o, a, r, t0, t1 = _cylinder_from_faces(_x(step))
     height = t1 - t0
     base = [round(o[k] + t0 * a[k], 9) for k in range(3)]
     op = _new_or_join(step, ctx)
+    _too_small(step, ctx, math.pi * r * r * height, "cylinder")
     cmd = {"command": "solid.cylinder", "params": {
         "radius": "{} mm".format(round(r, 9)), "height": "{} mm".format(round(height, 9)),
         "base": base, "axis": [round(v, 9) for v in a], "operation": op}}
-    detail = {"radius_mm": round(r, 9), "height_mm": round(height, 9), "operation": op}
-    if old and not _same_cylinder(old[0], cmd):
-        # Read differently from before: the old reading stays as the fallback, each aimed at
-        # the bodies Fusion changed where it can be (the step loop does that only without one).
+    return cmd, {"radius_mm": round(r, 9), "height_mm": round(height, 9), "operation": op}
+
+
+def _volume_change(step, ctx):
+    """The volume Fusion added (+) or removed (-) at this step, when the same bodies stand
+    before and after it; else None."""
+    before = [b for b in ctx.get("fusion_bodies") or []]
+    after = [b for b in step.get("bodies_after") or [] if b.get("solid") is not False] \
+        if isinstance(step.get("bodies_after"), list) else None
+    if not after or not before:
+        return None
+    bn, an = [b.get("name") for b in before], [b.get("name") for b in after]
+    if None in bn or len(set(bn)) != len(bn) or sorted(bn) != sorted(an):
+        return None
+    return sum(b.get("volume_mm3") or 0 for b in after) - sum(b.get("volume_mm3") or 0 for b in before)
+
+
+def _too_small(step, ctx, volume, what):
+    """A primitive cannot add or remove more than its own volume: a reading that would have to
+    is wrong."""
+    dv = _volume_change(step, ctx)
+    if dv is not None and abs(dv) > volume * (1 + 1e-6) + 1e-6:
+        raise Skip("{} read from its faces ({:.3f} mm3) is smaller than the {:.3f} mm3 Fusion "
+                   "{}".format(what, volume, abs(dv), "added" if dv > 0 else "removed"))
+
+
+def _primitive_out(step, ctx, out, cmd, old, detail):
+    """Write a primitive read from its faces. Where the reading before (`old`) differs, it stays
+    as the fallback, each aimed at the bodies Fusion changed where it can be (the step loop does
+    that by itself only for a step without a fallback)."""
+    if old and not _same_command(old[0], cmd):
         detail["fallback"] = _with_targets(step, old, ctx) or old
         aimed = _with_targets(step, [cmd], ctx)
         if aimed:
@@ -1305,14 +1438,23 @@ def emit_cylinder(step, out, ctx):
     return detail
 
 
-def _same_cylinder(c1, c2):
+def _same_command(c1, c2):
+    if c1.get("command") != c2.get("command"):
+        return False
     p, q = c1["params"], c2["params"]
-    num = lambda s: float(str(s).split()[0])
-    return p.get("operation") == q.get("operation") and \
-        abs(num(p["radius"]) - num(q["radius"])) < 1e-6 and \
-        abs(num(p["height"]) - num(q["height"])) < 1e-6 and \
-        all(abs(u - v) < 1e-6 for u, v in zip(p["base"], q["base"])) and \
-        all(abs(u - v) < 1e-9 for u, v in zip(p["axis"], q["axis"]))
+    if set(p) != set(q):
+        return False
+    for k in p:
+        u, v = p[k], q[k]
+        if isinstance(u, list):
+            if len(u) != len(v) or any(abs(a - b) > 1e-6 for a, b in zip(u, v)):
+                return False
+        elif isinstance(u, str) and u.endswith(" mm") and isinstance(v, str) and v.endswith(" mm"):
+            if abs(float(u.split()[0]) - float(v.split()[0])) > 1e-6:
+                return False
+        elif u != v:
+            return False
+    return True
 
 
 def _emit_cylinder_old(step, out, ctx):

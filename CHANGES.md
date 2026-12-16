@@ -186,3 +186,11 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   offline check over the library (the cylinder's volume against the volume Fusion added or
   removed at that step, no build) finds 169 of 231 cylinder steps exact, before 113; 62 steps
   could not be read at all before, 2 now. Golden cases CutThroughTwoPlates, BossOnDrilledPlate.
+
+- A box primitive is read from the faces Fusion left of it as well. Across an axis with a face at
+  both ends, those are the ends. An end without a face: for a join, where the box's other faces
+  end first (a face in one plane with a face of the body it joins is merged and reaches beyond
+  the box); for a cut, where they end last, and where only one face is left across an axis, the
+  cut body lost what lay beyond it. A box or cylinder read smaller than the volume Fusion added
+  or removed at that step is not used. Offline over the library: 74 of 86 box steps exact, before
+  64; 22 could not be read before, 9 now. Golden case BlockAndSlot.

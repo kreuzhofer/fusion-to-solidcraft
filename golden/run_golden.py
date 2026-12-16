@@ -432,12 +432,48 @@ def case_boss_on_drilled_plate():
     return doc, bossed["volume_mm3"], 3
 
 
+def plane_face(k, at, bb, body="Body1"):
+    n = [0.0, 0.0, 0.0]
+    n[k] = 1.0
+    o = [(bb[0][i] + bb[1][i]) / 2 for i in range(3)]
+    o[k] = at
+    a, b = [i for i in range(3) if i != k]
+    return {"surface": {"type": "Plane", "origin": o, "normal": n}, "point": o, "body": body,
+            "area_mm2": (bb[1][a] - bb[0][a]) * (bb[1][b] - bb[0][b]), "bbox_mm": bb}
+
+
+def case_block_and_slot():
+    """A block joined onto a plate keeps only the faces outside it, three of them merged with the
+    plate's sides; a slot cut across the block keeps only its floor and walls."""
+    plate = solid("Body1", (0, 0, 0), (40, 20, 5), 4000.0)
+    block = dict(plate, faces=10, volume_mm3=6000.0, bbox_mm=[[0, 0, 0], [40, 20, 15]])
+    slot = dict(block, faces=13, volume_mm3=6000.0 - 120.0)
+    step1 = box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 5.0), [plate])
+    joined = [plane_face(0, 0.0, [[0, 0, 0], [0, 20, 15]]),
+              plane_face(0, 10.0, [[10, 0, 5], [10, 20, 15]]),
+              plane_face(1, 0.0, [[0, 0, 0], [40, 0, 15]]),
+              plane_face(1, 20.0, [[0, 20, 0], [40, 20, 15]]),
+              plane_face(2, 15.0, [[0, 0, 15], [10, 20, 15]])]
+    cut = [plane_face(2, 12.0, [[0, 8, 12], [10, 12, 12]]),
+           plane_face(1, 8.0, [[0, 8, 12], [10, 8, 15]]),
+           plane_face(1, 12.0, [[0, 12, 12], [10, 12, 15]])]
+    doc = design("BlockAndSlot", [], [
+        step1,
+        {"index": 1, "name": "Box2", "entity": "BoxFeature", "suppressed": False,
+         "bodies_after": [block],
+         "x": {"props": {"type": "BoxFeature", "name": "Box2"}, "face_count": 5, "faces": joined}},
+        {"index": 2, "name": "Box3", "entity": "BoxFeature", "suppressed": False,
+         "bodies_after": [slot],
+         "x": {"props": {"type": "BoxFeature", "name": "Box3"}, "face_count": 3, "faces": cut}}])
+    return doc, 5880.0, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
          case_hole_follows_face,
          case_sketch_after_face_extrude, case_join_apart_piece,
-         case_cut_through_two_plates, case_boss_on_drilled_plate]
+         case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
