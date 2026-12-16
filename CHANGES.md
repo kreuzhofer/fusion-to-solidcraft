@@ -429,3 +429,8 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   read. Where the reading of all faces fails, the cylinder is read from the walls of one radius
   and axis (the larger first) and the planes across that axis within their stretch. Golden
   case CylinderMergesTubes.
+
+- A box or cylinder reading was refused as smaller than the volume Fusion removed where the cut
+  bodies overlap each other (a post standing through a plate as a body of its own): both lose
+  the space they share, so their sum counts it twice. Where the changed bodies' extents overlap,
+  each body's own change is what the primitive bounds. Golden case CutTwoOverlapping.

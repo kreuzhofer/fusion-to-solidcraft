@@ -1413,6 +1413,30 @@ def case_cylinder_merges_tubes():
     return doc, vol, 3
 
 
+def case_cut_two_overlapping():
+    """A pocket 20 x 4 x 6 cut by a box through a 40 x 20 x 10 block and a 10 x 10 x 20 post
+    that stands through it as a body of its own: both lose the space they share, so together they
+    lose more than the box holds."""
+    a = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    b = solid("Body2", (15, 5, -5), (25, 15, 15), 2000.0)
+    lo, hi = (10.0, 8.0, 2.0), (30.0, 12.0, 8.0)
+    faces = [dict(f, body="Body1") for f in box_step(0, "x", lo, hi, [])["x"]["faces"]]
+    for k, at in ((1, 8.0), (1, 12.0), (2, 2.0), (2, 8.0)):
+        bb = [[15.0, 8.0, 2.0], [25.0, 12.0, 8.0]]
+        bb[0][k] = bb[1][k] = at
+        faces.append(dict(plane_face(k, at, bb, body="Body2")))
+    a_cut, b_cut = dict(a, faces=12, volume_mm3=8000.0 - 480.0), \
+        dict(b, faces=10, volume_mm3=2000.0 - 240.0)
+    doc = design("CutTwoOverlapping", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [a]),
+        box_step(1, "Box2", (15.0, 5.0, -5.0), (25.0, 15.0, 15.0), [a, b], body="Body2"),
+        {"index": 2, "name": "Box3", "entity": "BoxFeature", "suppressed": False,
+         "bodies_after": [a_cut, b_cut],
+         "x": {"props": {"type": "BoxFeature", "name": "Box3"}, "face_count": len(faces),
+               "faces": faces}}])
+    return doc, 8000.0 - 480.0 + 2000.0 - 240.0, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1428,7 +1452,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
-         case_divide_by_length, case_turned_box, case_cylinder_merges_tubes]
+         case_divide_by_length, case_turned_box, case_cylinder_merges_tubes,
+         case_cut_two_overlapping]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

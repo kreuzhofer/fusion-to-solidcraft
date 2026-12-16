@@ -2162,10 +2162,28 @@ def _volume_change(step, ctx):
     return sum(b.get("volume_mm3") or 0 for b in after) - sum(b.get("volume_mm3") or 0 for b in before)
 
 
+def _boxes_overlap(boxes):
+    """Do two of these extents overlap with some volume (not only touch)?"""
+    boxes = [b for b in boxes if b]
+    return any(all(min(p[1][k], q[1][k]) - max(p[0][k], q[0][k]) > 1e-6 for k in range(3))
+               for i, p in enumerate(boxes) for q in boxes[i + 1:])
+
+
 def _too_small(step, ctx, volume, what):
     """A primitive cannot add or remove more than its own volume: a reading that would have to
     is wrong."""
     dv = _volume_change(step, ctx)
+    if dv is not None and abs(dv) > volume * (1 + 1e-6) + 1e-6:
+        # Bodies that overlap each other (each standing in the other's space) both lose what a
+        # cut takes from the space they share: their sum counts it twice. Then each body's own
+        # change is what the primitive bounds.
+        before = {b.get("name"): b for b in ctx.get("fusion_bodies") or []}
+        changed = [(before[b.get("name")], b) for b in step.get("bodies_after") or []
+                   if b.get("name") in before and abs((b.get("volume_mm3") or 0.0)
+                                                      - (before[b["name"]].get("volume_mm3") or 0.0)) > 1e-6]
+        if _boxes_overlap([b0.get("bbox_mm") for b0, _ in changed]):
+            dv = max(((b1.get("volume_mm3") or 0.0) - (b0.get("volume_mm3") or 0.0)
+                      for b0, b1 in changed), key=abs)
     if dv is not None and abs(dv) > volume * (1 + 1e-6) + 1e-6:
         raise Skip("{} read from its faces ({:.3f} mm3) is smaller than the {:.3f} mm3 Fusion "
                    "{}".format(what, volume, abs(dv), "added" if dv > 0 else "removed"))
