@@ -194,3 +194,5 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   cut body lost what lay beyond it. A box or cylinder read smaller than the volume Fusion added
   or removed at that step is not used. Offline over the library: 74 of 86 box steps exact, before
   64; 22 could not be read before, 9 now. Golden case BlockAndSlot.
+- `TorusFeature` is translated (`solid.torus`) when the torus is left whole: its face gives
+  centre, axis and both radii. Golden case TorusRing.

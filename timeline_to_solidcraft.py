@@ -1499,6 +1499,30 @@ def emit_sphere(step, out, ctx):
     return {"radius_mm": sph[0]["radius_mm"], "operation": op}
 
 
+def emit_torus(step, out, ctx):
+    """A torus primitive. Fusion records no size for it, only its faces: the torus face gives
+    centre, axis and both radii. Only a torus left whole is read (pieces of one cut by a body
+    would need their extent around the axis)."""
+    x = _x(step)
+    recs = x.get("faces") or []
+    if len(recs) != 1 or x.get("face_count") != 1 or recs[0]["surface"].get("type") != "Torus":
+        raise Skip("torus faces are not one whole torus")
+    t = recs[0]["surface"]
+    big, small, a = t.get("major_radius_mm"), t.get("minor_radius_mm"), _unit(t.get("axis") or [])
+    if not big or not small or not a or not t.get("origin") or small >= big:
+        raise Skip("torus radii or axis are not recorded")
+    full = 4 * math.pi ** 2 * big * small
+    if abs((recs[0].get("area_mm2") or 0) - full) > 1e-6 * full:
+        raise Skip("torus face is not whole")
+    op = _new_or_join(step, ctx)
+    _too_small(step, ctx, 2 * math.pi ** 2 * big * small ** 2, "torus")
+    out.append({"command": "solid.torus", "params": {
+        "major": "{} mm".format(round(big, 9)), "minor": "{} mm".format(round(small, 9)),
+        "center": [round(v, 9) for v in t["origin"]], "axis": [round(v, 12) for v in a],
+        "operation": op}})
+    return {"major_mm": big, "minor_mm": small, "operation": op}
+
+
 def emit_occurrence(step, out, ctx):
     """Crosslink 2026-11-15 (evening): a component placed in the design.
 
@@ -3112,6 +3136,7 @@ HANDLERS = {
     "RectangularPatternFeature": emit_rect_pattern,
     "CircularPatternFeature": emit_circ_pattern,
     "SphereFeature": emit_sphere,
+    "TorusFeature": emit_torus,
     "Feature": emit_untyped,
     "Occurrence": emit_occurrence,
     "BaseFeature": emit_state_step,

@@ -468,12 +468,30 @@ def case_block_and_slot():
     return doc, 5880.0, 3
 
 
+def case_torus_ring():
+    """A torus primitive: its one face gives centre, axis and both radii."""
+    R, r = 30.0, 5.0
+    vol = 2 * math.pi ** 2 * R * r * r
+    ring = solid("Body1", (-35, -35, 5), (35, 35, 15), vol, faces=1)
+    face = {"surface": {"type": "Torus", "origin": [0.0, 0.0, 10.0], "axis": [0.0, 0.0, 1.0],
+                        "major_radius_mm": R, "minor_radius_mm": r},
+            "point": [35.0, 0.0, 10.0], "area_mm2": 4 * math.pi ** 2 * R * r, "body": "Body1",
+            "bbox_mm": [[-35.0, -35.0, 5.0], [35.0, 35.0, 15.0]]}
+    doc = design("TorusRing", [], [
+        {"index": 0, "name": "TorusPrimitive1", "entity": "TorusFeature", "suppressed": False,
+         "bodies_after": [ring],
+         "x": {"props": {"type": "TorusFeature", "name": "TorusPrimitive1"},
+               "face_count": 1, "faces": [face]}}])
+    return doc, vol, 1
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
          case_hole_follows_face,
          case_sketch_after_face_extrude, case_join_apart_piece,
-         case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot]
+         case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
+         case_torus_ring]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
