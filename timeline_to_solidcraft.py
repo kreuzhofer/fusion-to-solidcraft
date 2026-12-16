@@ -1232,7 +1232,8 @@ def _emit_extrude_with_faces(step, faces, out, ctx):
     stayed frozen as "a profile of this feature could not be read". Built here as the extrude of
     the profiles, then the extrude of the faces with the same extent and operation. Fusion runs
     the feature one way for all its profiles; SolidCraft takes a face's own side, so the faces'
-    extrude is tried the other way too. The step check tells which matches."""
+    extrude is tried the other way too, and the profiles alone last. The step check tells
+    which matches."""
     start = len(out)
     _emit_extrude_one(dict(step, profiles=None, profiles_unmapped=None, profile_faces=faces,
                            profile_count=len(faces)), out, ctx)
@@ -1243,10 +1244,10 @@ def _emit_extrude_with_faces(step, faces, out, ctx):
     other = [dict(c, params=dict(c["params"], direction="negative"))
              if c.get("command") == "solid.extrude" and "direction" not in c.get("params", {})
              else c for c in face_cmds]
-    detail = {"faces_with_profiles": len(faces)}
-    if other != face_cmds:
-        detail["fallback"] = other + rest
-    return detail
+    # last, the profiles alone: a face that is the same region as profiles of the feature (a
+    # sketch extruded again over the face it made) adds nothing, and its point may not find it
+    chain = ([other + rest] if other != face_cmds else []) + [rest]
+    return {"faces_with_profiles": len(faces), "fallbacks": chain}
 
 
 def _emit_extrude_one(step, out, ctx):

@@ -429,8 +429,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
     and again in pieces and finds its regions as if it were drawn once; the engine lost the
     regions beside it. Golden case SideDrawnTwice.
   Each of these and their combinations is tried; the first that finds more of Fusion's regions
-  (or as many, and Fusion's count) is taken. On the test designs: 7 extrudes and revolves in
-  7 designs (two revolves that failed left their later steps without a body).
+  (or as many, and Fusion's count) is taken. With the points below, on the test designs 8
+  extrudes and revolves in 8 designs that failed on their profiles match Fusion now (5 of the
+  designs are exact now); two of them are revolves whose later steps had no body.
 - A profile far too small to count (under 1e-4 of the feature's area, such as a sliver 0.0005
   mm wide between two lines Fusion kept apart) that SolidCraft does not find is left out of
   the feature's regions; the step is still checked against Fusion's bodies. Golden case
@@ -449,7 +450,8 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   no sketch), and the step stayed frozen as "a profile of this feature could not be read in
   Fusion". The data is there (a point on the face, its body): the faces are extruded first,
   then the profiles, with the same extent and operation; the faces' extrude is tried the other
-  way too, as SolidCraft takes a face's own side. Golden case FaceAndProfile.
+  way too, as SolidCraft takes a face's own side, and the profiles alone last (a face that is
+  the same region as the feature's profiles adds nothing). Golden case FaceAndProfile.
 
 - An extrude whose profile plane (Fusion's `startExtent.profilePlane`) lies off its sketch's
   plane along the normal starts that far from the sketch (17 Dec): the timeline has a sketch as
