@@ -1505,7 +1505,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
-         case_swept_edge_bead, case_path_pattern_slots, case_contour_flange_ring, case_joint_moves_block]
+         case_swept_edge_bead, case_path_pattern_slots, case_contour_flange_ring,
+         case_joint_moves_block]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
