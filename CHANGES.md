@@ -314,3 +314,31 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   saved script did not build them. Such an attachment is now left out.
 - An import's volume offset is kept as a share of the body's volume, not in mm3 (16 Dec), so
   a body that a later step makes much smaller carries a correspondingly smaller correction.
+
+- A spline that another curve ends on (not at the spline's own end) is drawn from Fusion's
+  control points and knots (`sketch.spline.control_knots`), where SolidCraft can draw it exactly
+  (clamped, weights all 1 or degree 2). Drawn as a fit spline through 33 of Fusion's samples it
+  strays from the curve by up to a few tenths of a millimetre, the curve ending on it ends beside
+  it, and the region that closes there is lost: a jaw cut into an outline stayed part of it (one
+  region of 2,378 mm2 for Fusion's 1,971 and 408), so the extrude came out 21 % too large. The
+  sketch's report says how many (`splines_exact`). Golden case SplineJaw.
+- Extrude extents that were left out or not translated:
+  - Offset Start: the extrude starts `start_offset` from the sketch plane (a pocket started
+    above a floor cut the floor away instead, -22 % volume).
+  - Through All is translated (`through_all`); Fusion records no direction, so the sketch
+    normal's side is tried first, then the other.
+  - To Object with a second side, and To Object with an offset: Fusion counts the second side's
+    distance and the offset by its own sides, SolidCraft by the object's; the other sign is tried
+    when the first does not match (a rib that ran 10 mm the wrong way).
+  The extrude as written before is always among the ways tried (`extent_ways`). Golden case
+  PocketStartOffset.
+- A join or cut that took a body into another one (Fusion joins every body the extrude reaches,
+  and the body is gone after the step) names that body among its targets too, also for an
+  extrude of a body's face. Without it SolidCraft joined only the face's own body and the other
+  stayed a body of its own ("2 rebuilt bodies have no Fusion partner"). Golden case
+  FaceJoinsNeighbour.
+- The regions SolidCraft finds in a sketch were remembered by the sketch's Fusion name, and every
+  component has its own Sketch1: a later sketch of the same name was matched against an earlier
+  one's regions, the match failed and the profile was picked by its centroid, which for a ring or
+  an L is not inside it ("two profile points pick the same profile", or the wrong region). The
+  regions are now found again for each sketch. Golden case TwoSketchOnes.

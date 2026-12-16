@@ -927,6 +927,167 @@ def case_pasted_two_bodies():
     return doc, 2 * vol, 6
 
 
+def _bspline(cps, knots, deg, u):
+    """A point of a clamped B-spline (de Boor)."""
+    n = len(cps) - 1
+    k = deg
+    for i in range(deg, n + 1):
+        if knots[i] <= u:
+            k = i
+    d = [list(cps[j]) for j in range(k - deg, k + 1)]
+    for r in range(1, deg + 1):
+        for j in range(deg, r - 1, -1):
+            i = j + k - deg
+            den = knots[i + deg + 1 - r] - knots[i]
+            a = (u - knots[i]) / den if den else 0.0
+            d[j] = [(1 - a) * d[j - 1][x] + a * d[j][x] for x in range(2)]
+    return d[deg]
+
+
+def _shoelace(pts):
+    return abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, pts[1:] + pts[:1]))) / 2.0
+
+
+def case_spline_jaw():
+    """A plate whose lower edge is a wavy spline, split in two by a line that ends ON the spline
+    (not at its end). Drawn as a fit spline through some of Fusion's samples, the spline strays
+    from the real curve and the line ends beside it: the plate stays one region and the extrude of
+    the left part takes all of it. Drawn from its control points and knots, the line meets it."""
+    cps = [[0.0, 0.0], [8.0, -9.0], [17.0, 6.0], [26.0, -10.0], [35.0, 7.0], [44.0, -8.0],
+           [52.0, 5.0], [60.0, 0.0]]
+    deg = 3
+    knots = [0.0] * 4 + [0.2, 0.4, 0.5, 0.6] + [1.0] * 4
+    curve = lambda u: _bspline(cps, knots, deg, u)
+    samples = [[round(c, 9) for c in curve(k / 399.0)] for k in range(400)]
+    ut = 0.4321                                  # not one of the samples drawn through
+    tee = [round(c, 9) for c in curve(ut)]
+    T = 6.0
+    # the left region: the spline from its start to the tee, up the line, along the top, down
+    fine = [curve(ut * k / 4000.0) for k in range(4001)]
+    left = _shoelace(fine + [[tee[0], 30.0], [0.0, 30.0]])
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "constraints": [], "dimensions": [], "profile_count": 2,
+          "curves": [
+              {"type": "fitted_spline", "construction": False, "samples": samples,
+               "nurbs": {"control_points": [q + [0.0] for q in cps], "knots": knots,
+                         "degree": deg, "rational": False, "weights": [], "periodic": False}},
+              {"type": "line", "construction": False, "start": [60.0, 0.0], "end": [60.0, 30.0]},
+              {"type": "line", "construction": False, "start": [60.0, 30.0], "end": [0.0, 30.0]},
+              {"type": "line", "construction": False, "start": [0.0, 30.0], "end": [0.0, 0.0]},
+              {"type": "line", "construction": False, "start": tee, "end": [tee[0], 30.0]}]}
+    body = {"name": "Body1", "solid": True, "visible": True,
+            "bbox_mm": [[0.0, min(q[1] for q in fine), 0.0], [tee[0], 30.0, T]],
+            "volume_mm3": left * T}
+    doc = design("SplineJaw", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "6 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [tee[0] / 2.0, 20.0],
+                       "centroid_model": [tee[0] / 2.0, 20.0, 0.0], "area_mm2": left}],
+         "bodies_after": [body]}])
+    return doc, left * T, 2
+
+
+def case_pocket_start_offset():
+    """A block with a pocket cut To Object (its top face) from 3 mm above the sketch on its
+    floor (Offset Start), and a slot cut Through All from a sketch on its top whose normal points
+    away from the block. Without the start offset the pocket goes through the floor; the Through
+    All extrude was not translated, and its sketch's normal side cuts nothing."""
+    blk = {"name": "Body1", "solid": True, "visible": True,
+           "bbox_mm": [[0.0, 0.0, 0.0], [40.0, 40.0, 10.0]], "volume_mm3": 16000.0}
+    pocket = dict(blk, volume_mm3=16000.0 - 20.0 * 20.0 * 7.0)
+    slot = dict(pocket, volume_mm3=pocket["volume_mm3"] - 4.0 * 36.0 * 10.0)
+    top = sketch_rect(4.0, 36.0, name="Sketch3", x0=33.0, y0=2.0)
+    top["plane"] = None
+    top["transform"] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0,
+                        0.0, 0.0, 0.0, 1.0]
+    doc = design("PocketStartOffset", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 40.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 20.0], "area_mm2": 1600.0}],
+         "bodies_after": [blk]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(20.0, 20.0, name="Sketch2", x0=10.0, y0=10.0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "operation": "1", "extent_type": "0", "extent_definition": "ToEntityExtentDefinition",
+         "to_point": [20.0, 20.0, 10.0], "to_offset": {"expression": "0.00 mm", "value_mm": 0.0},
+         "start_definition": "OffsetStartDefinition",
+         "start_offset": {"expression": "3 mm", "value_mm": 3.0},
+         "profiles": [{"sketch": "Sketch2", "point": [20.0, 20.0], "area_mm2": 400.0}],
+         "bodies_after": [pocket]},
+        {"index": 4, "name": "Sketch3", "entity": "Sketch", "suppressed": False, "sketch": top},
+        {"index": 5, "name": "Extrude3", "entity": "ExtrudeFeature", "suppressed": False,
+         "operation": "1", "extent_type": "0", "extent_definition": "ThroughAllExtentDefinition",
+         "start_definition": "ProfilePlaneStartDefinition",
+         "profiles": [{"sketch": "Sketch3", "point": [35.0, 20.0], "area_mm2": 144.0}],
+         "bodies_after": [slot]}])
+    return doc, slot["volume_mm3"], 6
+
+
+def case_two_sketch_ones():
+    """Two components, each with its own Sketch1: a plate, then a ring beside it. The ring's
+    centroid is its hole's centre, so it can only be picked by its area and centroid among the
+    regions SolidCraft finds; those were remembered by name, and the second Sketch1 was matched
+    against the plate's regions, fell back to a point, and extruded the hole."""
+    ring = math.pi * (10.0 ** 2 - 6.0 ** 2)
+    plate = {"name": "Body1", "solid": True, "visible": True,
+             "bbox_mm": [[0.0, 0.0, 0.0], [40.0, 20.0, 5.0]], "volume_mm3": 4000.0}
+    tube = {"name": "Body2", "solid": True, "visible": True,
+            "bbox_mm": [[90.0, 0.0, 0.0], [110.0, 20.0, 8.0]], "volume_mm3": ring * 8.0}
+    sk2 = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+           "constraints": [], "dimensions": [], "profile_count": 2,
+           "curves": [{"type": "circle", "construction": False, "center": [100.0, 10.0],
+                       "radius_mm": r} for r in (10.0, 6.0)]}
+    doc = design("TwoSketchOnes", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0,
+                       "centroid_model": [20.0, 10.0, 0.0]}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk2},
+        {"index": 3, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "8 mm", "value_mm": 8.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [100.0, 10.0], "area_mm2": ring,
+                       "centroid_model": [100.0, 10.0, 0.0]}],
+         "bodies_after": [plate, tube]}])
+    return doc, 4000.0 + ring * 8.0, 4
+
+
+def case_face_joins_neighbour():
+    """The end face of one plate is pulled out (an extrude of a body's face, Join) into the plate
+    beside it: Fusion joins both plates into one body, the second one is gone. SolidCraft joins an
+    extrude of a face only into that face's body unless the other is named as a target too."""
+    def plate(name, x0, x1):
+        return {"name": name, "solid": True, "visible": True,
+                "bbox_mm": [[x0, 0.0, 0.0], [x1, 20.0, 10.0]], "volume_mm3": (x1 - x0) * 200.0}
+    one, two = plate("Body1", 0.0, 40.0), plate("Body2", 50.0, 90.0)
+    both = plate("Body1", 0.0, 90.0)
+    doc = design("FaceJoinsNeighbour", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0, name="Sketch2", x0=50.0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [70.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one, two]},
+        {"index": 4, "name": "Extrude3", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "15 mm", "value_mm": 15.0}, "operation": "0",
+         "profile_count": 1,
+         "profile_faces": [{"point": [40.0, 10.0, 5.0], "body": "Body1", "area_mm2": 200.0,
+                            "surface": "Plane", "normal": [1.0, 0.0, 0.0]}],
+         "bodies_after": [both]}])
+    return doc, 18000.0, 5
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -937,7 +1098,9 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
          case_moved_occurrence, case_captured_position, case_pasted_occurrence,
          case_pasted_two_bodies,
-         case_chamfer_at_angle, case_fillet_of_a_face, case_tube_corner_rounds]
+         case_chamfer_at_angle, case_fillet_of_a_face, case_tube_corner_rounds,
+         case_spline_jaw, case_pocket_start_offset, case_face_joins_neighbour,
+         case_two_sketch_ones]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
