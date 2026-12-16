@@ -291,5 +291,7 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   tried once more with that import read by the default reader (16 Dec): the body the refused
   command names (a combine's target or tools, an extrude's `targets` or `face_body`, a split's
   body). On one design a Press Pull join and a split of one body built on the default reader's
-  reading and were taken from Fusion before. No golden case: an invented STEP file reads the
-  same with both readers.
+  reading and were taken from Fusion before. On a converted mesh the default reader's reading
+  is refused just the same, at every step (each one a new frozen state), and the reads doubled
+  the time of such a design: after 3 reads that did not help, a design is not read again for a
+  refused boolean. No golden case: an invented STEP file reads the same with both readers.

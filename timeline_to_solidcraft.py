@@ -3667,6 +3667,9 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
     return True
 
 
+REREAD_MISSES = 3      # reads again for a refused boolean that did not help, per design
+
+
 def _reread_failed_body(err, cmds, ctx):
     """A feature refused because SolidCraft's check fails the body it works on, where that body
     came from a Fusion state read by the fast STEP reader: the commands with that state read by
@@ -3684,11 +3687,13 @@ def _reread_failed_body(err, cmds, ctx):
                        r"|body `([^`]+)`: the operation failed: SMLib[^:]*: SMLib's check refuses the result",
                        err or "")
     hit = next((n for grp in names for n in grp if n and n in fast), None)
-    if hit is None and "SMLib" in (err or ""):
+    if hit is None and "SMLib" in (err or "") and ctx.get("reread_misses", 0) < REREAD_MISSES:
         # 16 Dec: a boolean SolidCraft's kernel refuses on bodies cadmpeg read can build on the
         # default reader's reading of them ("a merged vertex needs tolerance ... to cover its
         # certified gaps" on a join and a split of one body). The bodies the refused command
-        # names (target, tools, targets, face_body, body).
+        # names (target, tools, targets, face_body, body). On a converted mesh the default
+        # reader's reading fails just the same, step after step (each a new frozen state):
+        # after a few reads that did not help, a design is not read again this way.
         m = re.match(r"error: step (\d+) \(", err)
         k = int(m.group(1)) - 1 if m else -1
         p = (cmds[k].get("params") or {}) if 0 <= k < len(cmds) else {}
@@ -4229,6 +4234,8 @@ def translate(doc, with_constraints=True, cli=None):
                         cmds[:] = again
                         built, err = built2, None
                         rec["state_reread"] = "default STEP reader"
+                    else:
+                        ctx["reread_misses"] = ctx.get("reread_misses", 0) + 1
                 if err:
                     del cmds[mark:]
                     rec.update(status="build-failed", reason=err)
