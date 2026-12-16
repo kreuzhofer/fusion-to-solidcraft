@@ -422,5 +422,14 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   frozen, and the lockstep check catches one that does not run the whole path. Golden case
   SweptEdgeBead.
 
+- Path patterns along one straight edge are translated as `solid.pattern.path` (16 Dec). Fusion
+  measures from the path's start (the edge's other end when the pattern is flipped): the
+  original sits at the start point, a fraction of the edge, and with an extent the last copy at
+  the pattern's distance from the start, so the copies stand (distance - start) / (count - 1)
+  apart. That reading comes from the one path pattern in the library, so it is checked against
+  the faces the copies made (each must be the original's faces moved along the edge) before the
+  pattern is written; SolidCraft is given a point on the edge near the end Fusion runs from.
+  Curved paths, chains of edges, symmetric patterns and copies switched off stay frozen. Golden
+  case PathPatternSlots.
 
 

@@ -1365,6 +1365,61 @@ def case_swept_edge_bead():
     return doc, vol, 4
 
 
+def case_path_pattern_slots():
+    """A 60 x 20 x 5 plate with a 2 x 10 slot 2 mm deep in its underside at x = 10, repeated
+    along the plate's front bottom edge (recorded from x = 60 to x = 0, the pattern flipped to run from x = 0): its
+    start point is the slot's place on the edge, and the last of 4 stands 46 mm from the start,
+    so the slots are at 10, 22, 34 and 46 mm."""
+    W, D, T = 60.0, 20.0, 5.0
+    slot = 2.0 * 10.0 * 2.0
+
+    def body(v, faces):
+        return {"name": "Body1", "solid": True, "visible": True, "volume_mm3": v,
+                "faces": faces, "bbox_mm": [[0.0, 0.0, 0.0], [W, D, T]]}
+
+    def walls(dx):
+        return [{"surface": {"type": "Plane"}, "point": [q[0] + dx, q[1], q[2]], "body": "Body1"}
+                for q in ([9.0, 10.0, 1.0], [11.0, 10.0, 1.0], [10.0, 5.0, 1.0],
+                          [10.0, 15.0, 1.0], [10.0, 10.0, 2.0])]
+    copies = [f for k in (1, 2, 3) for f in walls(12.0 * k)]
+    path = {"_": "list", "type": "Path", "count": 1, "items": [{
+        "_": "object", "type": "PathEntity", "isOpposedToEntity": False,
+        "entity": {"_": "edge", "edge": {"point": [W / 2, 0.0, 0.0], "length_mm": W,
+                                         "curve": "Line3D", "ends": [[W, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                                         "body": "Body1"}}}]}
+    doc = design("PathPatternSlots", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, D), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, D / 2], "area_mm2": W * D}],
+         "bodies_after": [body(W * D * T, 6)]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(2.0, 10.0, name="Sketch2", x0=9.0, y0=5.0),
+         "bodies_after": [body(W * D * T, 6)]},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "2 mm", "value_mm": 2.0}, "operation": "1",
+         "profiles": [{"sketch": "Sketch2", "point": [10.0, 10.0], "area_mm2": 20.0}],
+         "bodies_after": [body(W * D * T - slot, 11)],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude2"}, "body_count": 1,
+               "face_count": 5, "faces": walls(0.0)}},
+        {"index": 4, "name": "PathPattern1", "entity": "PathPatternFeature", "suppressed": False,
+         "bodies_after": [body(W * D * T - 4 * slot, 26)],
+         "x": {"props": {"type": "PathPatternFeature", "name": "PathPattern1",
+                         "distance": {"_": "parameter", "expression": "46 mm", "value": 4.6},
+                         "quantity": {"_": "parameter", "expression": "4", "value": 4.0},
+                         "isFlipDirection": True, "isOrientationAlongPath": False,
+                         "isSymmetric": False, "patternDistanceType": 0,
+                         "startPoint": 50.0 / 60.0, "path": path,
+                         "suppressedElementsIds": {"_": "object", "type": "tuple"}},
+               "body_count": 1, "face_count": len(copies), "faces": copies,
+               "inputs": {"path": path,
+                          "inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [{"_": "object", "type": "ExtrudeFeature",
+                                                       "name": "Extrude2"}]}}}}])
+    return doc, W * D * T - 4 * slot, 5
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -1380,7 +1435,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,
          case_closed_shell, case_pattern_left_out, case_hollow_pipe,
-         case_swept_edge_bead]
+         case_swept_edge_bead, case_path_pattern_slots]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

@@ -3737,6 +3737,86 @@ def emit_sweep(step, out, ctx):
     return {"path": len(params.get("path_edges") or params.get("path") or [])}
 
 
+def _seed_face_points(step, ctx):
+    """Points on the faces the features a pattern repeats made, and on the faces the pattern
+    made (its copies): (seed points, copy points), or None where they were not all recorded."""
+    x = step.get("x") or {}
+    made = [f.get("point") for f in x.get("faces") or [] if f.get("point")]
+    if not made or len(made) != x.get("face_count"):
+        return None
+    names = [it.get("name") for it in ((x.get("inputs") or {}).get("inputEntities") or {}).get(
+        "items") or []]
+    seeds = [s for s in ctx.get("timeline") or [] if s.get("name") in names
+             and (s.get("index") or 0) < (step.get("index") or 0)]
+    if not names or len(seeds) != len(names):
+        return None
+    pts = [f.get("point") for s in seeds for f in (s.get("x") or {}).get("faces") or []
+           if f.get("point")]
+    return (pts, made) if pts else None
+
+
+def emit_path_pattern(step, out, ctx):
+    """A pattern of features along one straight edge: solid.pattern.path along the same edge.
+
+    Fusion measures along the path from its start, run the other way when the pattern is
+    flipped: the original sits at the start point (a fraction of the edge) and the last copy
+    at the pattern's distance (an extent), the copies evenly between; or the distance is the
+    spacing. That reading is checked against the faces the copies made, which must be the
+    original's faces moved along the edge by each copy's offset; otherwise the step stays
+    frozen. SolidCraft runs the path from the edge's end nearest the point given for it, so
+    the point is put near the end Fusion runs from."""
+    x = _x(step)
+    pr = x.get("props") or {}
+    params = _pattern_subject(x, ctx)
+    if "features" not in params:
+        raise Skip("path pattern of bodies is not translated yet")
+    if pr.get("isSymmetric"):
+        raise Skip("symmetric path pattern is not translated yet")
+    if (pr.get("suppressedElementsIds") or {}).get("count"):
+        raise Skip("path pattern with copies switched off")
+    path = (x.get("inputs") or {}).get("path") or pr.get("path") or {}
+    items = path.get("items") or []
+    edge = ((items[0].get("entity") or {}).get("edge") or {}) if len(items) == 1 else {}
+    if path.get("count") != 1 or edge.get("curve") != "Line3D" or len(edge.get("ends") or []) != 2:
+        raise Skip("path pattern along a path other than one straight edge is not translated yet")
+    a, b = edge["ends"]
+    if items[0].get("isOpposedToEntity"):
+        a, b = b, a
+    frac = pr.get("startPoint")
+    if not isinstance(frac, (int, float)):
+        raise Skip("path pattern start point was not recorded")
+    if pr.get("isFlipDirection"):
+        a, b, frac = b, a, 1.0 - frac
+    length = math.dist(a, b)
+    u = [(b[i] - a[i]) / length for i in range(3)] if length > 1e-9 else None
+    count_e, dist = _count_of(pr.get("quantity")), pr.get("distance") or {}
+    count = int(round(float((pr.get("quantity") or {}).get("value") or 0)))
+    if not u or count < 2 or dist.get("value") is None or not dist.get("expression"):
+        raise Skip("path pattern quantity or distance was not recorded")
+    s0 = frac * length
+    extent = pr.get("patternDistanceType") == 0
+    spacing = (dist["value"] * 10.0 - s0) / (count - 1) if extent else dist["value"] * 10.0
+    seen = _seed_face_points(step, ctx)
+    if not seen:
+        raise Skip("path pattern: the faces of the original or the copies were not recorded")
+    pts, made = seen
+    for k in range(1, count):
+        off = [u[i] * k * spacing for i in range(3)]
+        if not any(max(abs(p[i] + off[i] - q[i]) for i in range(3)) < 1e-3 for p in pts for q in made):
+            raise Skip("path pattern copy {} is not where the path's reading puts it".format(k + 1))
+    params.update({"path_body": sc_body(edge.get("body"), ctx),
+                   "path_edges": [[a[i] + 0.25 * (b[i] - a[i]) for i in range(3)]],
+                   "count": count_e, "start_fraction": round(frac, 12)})
+    if extent:
+        params["distance"] = "({}) - {} mm".format(dist["expression"], round(s0, 9))
+    else:
+        params["spacing"] = dist["expression"]
+    if pr.get("isOrientationAlongPath"):
+        params["orientation"] = "path"
+    out.append({"command": "solid.pattern.path", "params": params})
+    return {"pattern": "features"}
+
+
 def _import_name(step, k=0):
     """A name of its own for the component an import makes. Left alone it is named after the
     file's product, which is the design or one of its components: several imports then share a
@@ -4935,6 +5015,7 @@ HANDLERS = {
     "ThreadFeature": emit_thread,
     "PipeFeature": emit_pipe,
     "SweepFeature": emit_sweep,
+    "PathPatternFeature": emit_path_pattern,
     "SphereFeature": emit_sphere,
     "TorusFeature": emit_torus,
     "Feature": emit_untyped,
