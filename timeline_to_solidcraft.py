@@ -480,10 +480,14 @@ RELATIONS_RETRY_BUDGET = 8   # tries per design (each is one more build of the s
 
 
 def _picks_faces(cmds):
-    """True when a command picks a face or an edge by a point (what a sketch dimension can move)."""
+    """True when a command picks a face or an edge by a point, or a sketch's profiles by their
+    numbers: what a sketch's relations can change (a dimension can change which of two
+    coplanar faces a point resolves to, and the solved sketch can number its profiles in
+    another order: one design's first extrude took the wrong profiles and came out 5 % short)."""
     for c in cmds:
         p = c.get("params") or {}
-        if p.get("faces") or p.get("edges") or isinstance(p.get("plane"), dict) and "face" in p["plane"]:
+        if p.get("faces") or p.get("edges") or p.get("profiles") is not None \
+                or isinstance(p.get("plane"), dict) and "face" in p["plane"]:
             return True
     return False
 
