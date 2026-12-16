@@ -191,3 +191,11 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   for the steps after its last move. The step as recorded stays as the fallback. A box turned off
   the world axes is built where it was recorded and moved into place. Golden case
   MovedOccurrence. A handler's fallback can now be a list of ways tried in turn.
+
+- A Snapshot step (a position captured after occurrences were dragged) is translated: each
+  component whose bodies moved is moved by the one rigid motion that carries every body of it
+  from where it stood before the step to where it stands after (centre of mass, a point on the
+  body, its box). The turns tried are those along the world axes and those between placements of
+  the component seen elsewhere in the timeline; where several fit (a body that looks the same
+  turned), no turn is preferred. A Snapshot that moves no body is carried. Before, every
+  Snapshot was taken from Fusion as a frozen state. Golden case CapturedPosition.

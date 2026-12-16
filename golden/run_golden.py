@@ -403,11 +403,61 @@ def case_moved_occurrence():
     return doc, 8000.0 - hole, 4
 
 
+def case_captured_position():
+    """A block made in a component, whose occurrence is then dragged 15 mm up and 30 mm along X
+    and the position captured (a Snapshot step). A hole drilled after that is recorded in the
+    component's coordinates; the occurrence's recorded transform is where it ended up."""
+    hole = math.pi * 2.5 ** 2 * 4.0
+
+    def body(dx, dz, vol, faces):
+        return {"name": "Body1", "component": "Block", "solid": True, "visible": True,
+                "faces": faces, "volume_mm3": vol,
+                "bbox_mm": [[dx, 0.0, dz], [dx + 30.0, 30.0, dz + 12.0]],
+                "center_of_mass": [dx + 15.0, 15.0, dz + 6.0], "pick": [dx + 15.0, 15.0, dz + 12.0]}
+    sk = sketch_rect(30.0, 30.0)
+    sk["transform"] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    doc = design("CapturedPosition", [], [
+        {"index": 0, "name": "Block:1", "entity": "Occurrence", "component": "Block",
+         "full_path": "Block:1", "bodies": 0, "bodies_after": [],
+         "transform": [1.0, 0.0, 0.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.5,
+                       0.0, 0.0, 0.0, 1.0]},
+        {"index": 1, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "parent_component": "Block", "sketch": sk, "bodies_after": []},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "parent_component": "Block",
+         "distance": {"expression": "12 mm", "value_mm": 12.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [15.0, 15.0], "area_mm2": 900.0,
+                       "centroid_model": [15.0, 15.0, 0.0]}],
+         "bodies_after": [body(0.0, 0.0, 10800.0, 6)],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude1"},
+               "body_count": 1, "bodies": [body(0.0, 0.0, 10800.0, 6)]}},
+        {"index": 3, "name": "Position1", "entity": "Snapshot", "suppressed": False,
+         "bodies_after": [body(30.0, 15.0, 10800.0, 6)],
+         "x": {"props": {"type": "Snapshot", "name": "Position1"}}},
+        {"index": 4, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "parent_component": "Block", "bodies_after": [body(30.0, 15.0, 10800.0 - hole, 8)],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 0,
+             "position": {"_": "point", "mm": [10.0, 20.0, 12.0]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, -1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "5 mm",
+                              "value": 0.5, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "4 mm", "value": 0.4,
+                                               "unit": "mm"}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "180 deg",
+                          "value": 3.14159265, "unit": "deg"}}}}])
+    doc["components"] = [{"name": "CapturedPosition"}, {"name": "Block"}]
+    return doc, 10800.0 - hole, 5
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
          case_hole_follows_face,
-         case_sketch_after_face_extrude, case_join_apart_piece, case_moved_occurrence]
+         case_sketch_after_face_extrude, case_join_apart_piece, case_moved_occurrence,
+         case_captured_position]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

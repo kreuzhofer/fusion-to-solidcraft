@@ -1437,9 +1437,10 @@ def _turn_of(m):
     return m[:3] + [0.0] + m[4:7] + [0.0] + m[8:11] + [0.0, 0.0, 0.0, 0.0, 1.0]
 
 
-def occurrence_places(doc):
+def occurrence_places(doc, turns_out=None):
     """-> {timeline position: (placement 4x4 row-major in mm, how it was found)} for the steps
-    whose own coordinates are not the design's (see above)."""
+    whose own coordinates are not the design's (see above). `turns_out` gets each component's
+    turns that were seen (its last placement's and the fitted ones)."""
     tl = doc.get("timeline") or []
     occ = {}
     for s in tl:
@@ -1504,7 +1505,70 @@ def occurrence_places(doc):
                 m, how = static, "occurrence transform"
             if m is not None and not _m_identity(m):
                 places[i] = ([round(v, 12) for v in m], how)
+            if m is not None and turns_out is not None:
+                turns_out.setdefault(comp, []).append(_turn_of(m))
+        if static and turns_out is not None:
+            turns_out.setdefault(comp, []).append(_turn_of(static))
     return places
+
+
+def emit_snapshot(step, out, ctx):
+    """A captured position (Snapshot): occurrences moved by hand and kept where they are. Each
+    component whose bodies moved is moved by the one rigid motion that carries every body of it
+    from where it stood before the step to where it stands after (centre of mass, a point on it,
+    its box). The turns tried are those along the world axes and those between the component's
+    placements seen elsewhere in the timeline; a motion with another turn is not found."""
+    before, after = ctx.get("fusion_bodies"), step.get("bodies_after")
+    if not isinstance(after, list) or before is None:
+        raise Skip("position capture without the bodies before and after it")
+
+    def by(lst):
+        d = {}
+        for b in lst:
+            if isinstance(b, dict) and b.get("solid") is not False and b.get("name"):
+                d.setdefault((b.get("component"), b["name"]), []).append(b)
+        return d
+    a, b = by(before), by(after)
+    if set(a) != set(b) or any(len(v) != 1 for v in list(a.values()) + list(b.values())):
+        raise Skip("position capture changes which bodies there are")
+    comps = {}
+    for key in sorted(a, key=lambda k: (str(k[0]), k[1])):
+        x, y = a[key][0], b[key][0]
+        if not all(isinstance(q, list) and len(q) == 3 for q in (
+                x.get("center_of_mass"), y.get("center_of_mass"), x.get("pick"), y.get("pick"))):
+            raise Skip("position capture of a body without its centre of mass")
+        vx, vy = x.get("volume_mm3") or 0.0, y.get("volume_mm3") or 0.0
+        if abs(vx - vy) > 1e-6 * max(abs(vx), abs(vy), 1.0):
+            raise Skip("position capture changes a body")
+        moved = max(abs(x[k][i] - y[k][i]) for k in ("center_of_mass", "pick") for i in range(3)) > 1e-6
+        comps.setdefault(key[0], []).append((x, y, moved))
+    moves = []
+    for comp, lst in comps.items():
+        if not any(m for _, _, m in lst):
+            continue
+        # A body that looks the same turned (a block with its centre and pick point on one
+        # axis) fits several turns: then no turn, or the turn between two placements of the
+        # component seen elsewhere, is taken, in that order.
+        seen = (ctx.get("occ_turns") or {}).get(comp) or []
+        likely = [AXIS_TURNS[0]]
+        for rb in seen:
+            for ra in seen + [AXIS_TURNS[0]]:
+                t = _m_mul(rb, _m_inv(ra))
+                if not any(_same_place(t, u) for u in likely):
+                    likely.append(t)
+        turns = likely + [t for t in AXIS_TURNS if not any(_same_place(t, u) for u in likely)]
+        fits = _rigid_fits([(x, y) for x, y, _ in lst], turns)
+        if len(fits) > 1 and any(_same_place(_turn_of(fits[0]), u) for u in likely):
+            fits = fits[:1]
+        if len(fits) != 1:
+            raise Skip("the bodies of {} do not move together by one motion that was found".format(comp))
+        moves.append((comp, fits[0], [x["name"] for x, _, _ in lst]))
+    if not moves:
+        return {"carried": True}
+    for comp, m, names in moves:
+        out.append({"command": "solid.move", "params": {
+            "bodies": [sb for n in names for sb in sc_bodies(n, ctx)], "matrix": [round(v, 12) for v in m]}})
+    return {"moved_components": [c for c, _, _ in moves]}
 
 
 def _placed_emit(handler, wstep, out, ctx):
@@ -3192,6 +3256,7 @@ HANDLERS = {
     "SphereFeature": emit_sphere,
     "Feature": emit_untyped,
     "Occurrence": emit_occurrence,
+    "Snapshot": emit_snapshot,
     "BaseFeature": emit_state_step,
     "DeriveFeature": emit_state_step,
     "ConstructionPlane": emit_carried,
@@ -3363,7 +3428,8 @@ def translate(doc, with_constraints=True, cli=None):
     dims_refused = [d for d in dropped_params if d["name"] in set(dim_names)]
     dropped_params = [d for d in dropped_params if d["name"] not in set(dim_names)]
 
-    places = occurrence_places(doc)
+    ctx["occ_turns"] = {}
+    places = occurrence_places(doc, ctx["occ_turns"])
     for pos, step in enumerate(doc.get("timeline", [])):
         kind = step.get("entity") or "unknown"
         rec = {"index": step.get("index"), "name": step.get("name"), "entity": kind}
