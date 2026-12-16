@@ -147,3 +147,10 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
 - A solid whose shell is not closed (edges used by four faces) is not imported ("edge loop … is not connected").
 - Very large files are refused ("STEP file has more than 20000000 parameters").
 - `solid.scale` with unequal factors about a point on an imported body can leave a body of volume 0.
+
+- A step that does not match Fusion is built once more with the relations of the sketches before
+  it left out, then with those of the nearest sketch alone; the first that matches is kept, and a
+  try that does not help puts everything back. A sketch dimension can change which of two faces
+  in one plane SolidCraft (0.59 to 0.66) resolves a later Press Pull pick to. On the design where
+  this showed, three steps that had to be taken from Fusion are rebuilt again. No golden case yet:
+  the face naming has not been reproduced with an invented shape.

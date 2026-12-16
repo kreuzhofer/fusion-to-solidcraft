@@ -330,6 +330,8 @@ def emit_sketch(step, out, ctx):
             made_rel = {"relations_dropped": why}
         elif rel:
             out.extend(rel)
+            # remembered so a later step that does not match can be tried without them
+            ctx.setdefault("rel_spans", []).append({"sketch": sk.get("name"), "cmds": rel})
         extra = made_rel
     return dict({"curves_made": made}, **extra) if not unsupported else \
         dict({"curves_made": made, "curves_skipped": unsupported}, **extra)
@@ -472,6 +474,17 @@ def emit_sketch_relations(sk, ids, out, pts=None, at=None, rel=None, reserved=()
 
 
 RELATIONS_REFUSED_MAX = 8
+RELATIONS_RETRY_SINGLE = 3   # nearest earlier sketches tried one by one when leaving all out helps
+
+
+def _strip_relations(cmds, spans, upto):
+    """-> (commands without the relation commands of `spans` among the first `upto`, sorted
+    positions taken out). A sketch's relations move none of its curves (relations_hold saw to
+    that), so the bodies stay; only how the engine names their faces may change."""
+    drop = {id(c) for s in spans for c in s["cmds"]}
+    pos = [i for i, c in enumerate(cmds[:upto]) if id(c) in drop]
+    gone = set(pos)
+    return [c for i, c in enumerate(cmds) if i not in gone], pos
 
 
 def relations_hold(ctx, sketch_cmds, rel, refused=None):
@@ -2850,7 +2863,38 @@ def translate(doc, with_constraints=True, cli=None):
         # the parameters further, the second is the plain one. The second is taken when the
         # first does not build or does not match Fusion here.
         saved = (ctx.get("sc_tl_len", 0), ctx.get("built"), ctx.get("names"), ctx.get("groups"))
-        for attempt in range(2):
+        # A step that does not match may still be right: a sketch dimension can change which of
+        # two faces in one plane the engine resolves a later pick to (a Press Pull then pulls the
+        # wrong face). So it is built once more with the relations of the sketches before it left
+        # out, and if that matches, with those of the nearest sketch alone. A try that does not
+        # help puts everything back as it was.
+        ctx_keys = ("sc_tl_len", "built", "names", "groups")
+
+        def snap():
+            return {"rec": dict(rec), "cmds": list(cmds), "mark": mark, "cmd_end": list(cmd_end),
+                    "checked_now": checked_now,
+                    "ctx": {k: ctx.get(k) for k in ctx_keys},
+                    "sc_sketch": dict(ctx.get("sc_sketch") or {}),
+                    "sc_features": dict(ctx.get("sc_features") or {}),
+                    "sketches": set(ctx.get("sketches") or ())}
+
+        def restore(s):
+            rec.clear()
+            rec.update(s["rec"])
+            cmds[:] = s["cmds"]
+            cmd_end[:] = s["cmd_end"]
+            ctx.update(s["ctx"])
+            ctx["sc_sketch"], ctx["sc_features"] = dict(s["sc_sketch"]), dict(s["sc_features"])
+            ctx["sketches"] = set(s["sketches"])
+            return s["mark"], s["checked_now"]
+
+        pre = snap() if cli and ctx.get("rel_spans") else None
+        rel_queue = rel_current = rel_good = rel_failed = rel_winner = rel_queue_all = None
+        rel_singles = []
+        step_cmds = None
+        fb_done = False
+        while True:
+            tried = list(cmds[mark:])
             if cli and rec.get("status") == "translated" and len(cmds) > mark:
                 built, err = lockstep(cli, cmds)
                 if err:
@@ -2920,11 +2964,53 @@ def translate(doc, with_constraints=True, cli=None):
                                            "matched": names.matched, "ok": ok}
                         if not ok:
                             rec["lockstep"]["why"] = explain_mismatch(fb, built, names, groups)
-            alt = detail.get("fallback") if attempt == 0 else None
-            failed = rec.get("status") == "build-failed" or (
+            failed = rec.get("status") == "build-failed" or bool(
                 rec.get("lockstep") and not rec["lockstep"]["ok"])
+            alt = detail.get("fallback") if not fb_done and rel_queue is None else None
             if not (cli and alt is not None and failed):
-                break
+                # ---- the relations retry (see above) ----
+                if rel_queue is None:
+                    spans = []
+                    if failed and pre is not None and tried:
+                        head = {id(c) for c in cmds[:mark]}
+                        spans = [s for s in ctx.get("rel_spans") or []
+                                 if s["cmds"] and id(s["cmds"][0]) in head]
+                    if not spans:
+                        break
+                    rel_failed, step_cmds = snap(), tried
+                    rel_queue_all = spans
+                    rel_queue = [spans]
+                    rel_singles = [[s] for s in reversed(spans)][:RELATIONS_RETRY_SINGLE] \
+                        if len(spans) > 1 else []
+                elif not failed:
+                    if rel_current is rel_queue_all and rel_singles:
+                        rel_good = (snap(), rel_current)        # all out matches: now which one
+                        rel_queue = list(rel_singles)
+                        rel_singles = []
+                    else:
+                        rel_winner = rel_current
+                        break
+                if not rel_queue:
+                    if rel_good:
+                        mark, checked_now = restore(rel_good[0])
+                        rel_winner = rel_good[1]
+                    else:
+                        mark, checked_now = restore(rel_failed)
+                        rec["relations_retry"] = "did not help"
+                    break
+                rel_current = rel_queue.pop(0)
+                mark, checked_now = restore(pre)
+                del cmds[mark:]
+                new, pos = _strip_relations(cmds, rel_current, mark)
+                cmds[:] = new + list(step_cmds)
+                cmd_end[:] = [e - sum(1 for p in pos if p < e) for e in cmd_end]
+                mark -= len(pos)
+                for k in ("reason", "lockstep"):
+                    rec.pop(k, None)
+                rec["status"] = "translated"
+                checked_now = False
+                continue
+            fb_done = True
             rec["fallback_because"] = (rec.get("reason") or (rec.get("lockstep") or {}).get("why")
                                        or "the bodies differ from Fusion's")
             if not isinstance(rec["fallback_because"], str):
@@ -2936,6 +3022,16 @@ def translate(doc, with_constraints=True, cli=None):
                 rec.pop(k, None)
             rec["status"] = "translated"
             checked_now = False
+        if rel_winner:
+            # the step matches with these sketches' relations left out: they stay out
+            gone = {id(x) for x in rel_winner}
+            ctx["rel_spans"] = [x for x in ctx.get("rel_spans") or [] if id(x) not in gone]
+            names_out = [x["sketch"] for x in rel_winner]
+            rec["relations_left_out"] = names_out
+            for r in steps:
+                if r.get("name") in names_out and "relations" in r:
+                    r["relations_removed"] = r.pop("relations")
+                    r["relations_removed_for_step"] = rec.get("index")
         if cli and (rec.get("status") in ("untranslated", "build-failed", "error")
                     or (rec.get("lockstep") and not rec["lockstep"]["ok"])):
             if use_frozen_state(step, cmds, mark, ctx, cli, rec):
