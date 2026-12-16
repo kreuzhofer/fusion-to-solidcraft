@@ -783,6 +783,71 @@ def case_sketch_leftovers():
     return doc, W * H * T, 3
 
 
+def iso_thread_volume(L, P=1.75, d=11.8335, d2=10.754, r0=6.0):
+    """A 2 r0 shaft L long with a modelled external ISO metric thread over its whole length: the
+    shaft is first turned to the class's middle major diameter d, then the groove of the basic
+    profile (60 degree flanks, crest flat P/8 at d, root flat P/4) is cut, its pitch diameter at
+    the class's middle d2. At radius r the groove takes 1/2 + 2 (r - d2/2) tan 30 / P of the length."""
+    t = math.tan(math.radians(30.0))
+    big, mid = d / 2.0, d2 / 2.0
+    root = mid - 0.25 * P / (2.0 * t)
+    n, groove = 4000, 0.0
+    for i in range(n):
+        r = root + (big - root) * (i + 0.5) / n
+        groove += 2.0 * math.pi * r * (0.5 + 2.0 * (r - mid) * t / P) * (big - root) / n
+    return math.pi * big * big * L - groove * L
+
+
+def case_modelled_thread():
+    """A 12 mm shaft 20 mm long with a modelled M12x1.75 6g thread over its whole length. Fusion
+    records the faces the thread made (its root cylinder and two flanks); the shaft's own face
+    is the cylinder the extrude made before it."""
+    L, R = 20.0, 6.0
+    big = 11.8335 / 2.0
+    vol = iso_thread_volume(L)
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "curves": [{"type": "circle", "construction": False, "center": [0.0, 0.0],
+                      "radius_mm": R}],
+          "constraints": [], "dimensions": [], "profile_count": 1}
+
+    def body(v, r, faces):
+        return {"name": "Body1", "solid": True, "visible": True, "volume_mm3": v, "faces": faces,
+                "bbox_mm": [[-r, -r, 0.0], [r, r, L]]}
+    shaft = body(math.pi * R * R * L, R, 3)
+    after = body(vol, big, 6)
+    flank = {"surface": {"type": "NurbsSurface"}, "point": [big, 0.0, 1.0], "body": "Body1",
+             "bbox_mm": [[-big, -big, 0.0], [big, big, L]]}
+    doc = design("ModelledThread", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk,
+         "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "20 mm", "value_mm": L}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [0.0, 0.0], "area_mm2": math.pi * R * R}],
+         "bodies_after": [shaft],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude1"}, "body_count": 1,
+               "bodies": [shaft], "face_count": 1, "faces": [
+                   {"surface": {"type": "Cylinder", "origin": [0.0, 0.0, 0.0],
+                                "axis": [0.0, 0.0, 1.0], "radius_mm": R},
+                    "point": [R, 0.0, L / 2], "body": "Body1",
+                    "bbox_mm": [[-R, -R, 0.0], [R, R, L]]}]}},
+        {"index": 2, "name": "Thread1", "entity": "ThreadFeature", "suppressed": False,
+         "bodies_after": [after],
+         "x": {"props": {"type": "ThreadFeature", "name": "Thread1", "isFullLength": True,
+                         "isModeled": True, "isRightHanded": True,
+                         "threadInfo": {"_": "object", "type": "ThreadInfo", "isInternal": False,
+                                        "isTapered": False, "threadClass": "6g",
+                                        "threadDesignation": "M12x1.75",
+                                        "threadType": "ISO Metric profile"}},
+               "body_count": 1, "bodies": [after], "face_count": 3, "faces": [
+                   flank,
+                   {"surface": {"type": "Cylinder", "origin": [0.0, 0.0, -3.2],
+                                "axis": [0.0, 0.0, 1.0], "radius_mm": 4.91825},
+                    "point": [4.91825, 0.0, 2.0], "body": "Body1",
+                    "bbox_mm": [[-4.91825, -4.91825, 0.0], [4.91825, 4.91825, L]]},
+                   flank]}}])
+    return doc, vol, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -792,7 +857,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
          case_moved_occurrence, case_captured_position,
-         case_sketch_leftovers, case_two_rectangle_loft]
+         case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

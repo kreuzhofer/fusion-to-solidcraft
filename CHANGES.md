@@ -285,3 +285,12 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   frozen, as does a section whose profile lies off its sketch's plane (a sketch with curves at
   several heights, which the rebuild draws flat). On the test designs 6 of 9 lofts rebuild.
   Golden case TwoRectangleLoft.
+
+- Modelled ISO metric threads are translated as `solid.thread` with Fusion's designation, class,
+  hand and length, on the cylinder an earlier step made for the thread's body (coaxial, over the
+  threaded stretch, on the side of the root the thread is cut from). SolidCraft cuts the basic
+  profile at the middle of the class (flat root P/4 wide), Fusion a rounded root: SolidCraft's
+  groove is 2 to 3 % smaller, so the step must also change the body's volume as Fusion's did
+  (`strict_ways`). Without that one design passed every step and ended 0.11 % off Fusion's volume.
+  Threads on small bodies therefore stay frozen. Golden case ModelledThread (an M12x1.75 6g shaft
+  against the ISO profile worked out by hand).

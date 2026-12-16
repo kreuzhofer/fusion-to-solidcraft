@@ -2857,6 +2857,114 @@ def emit_loft(step, out, ctx):
     return {"sections": len(sections)}
 
 
+def _thread_face_ways(step, cyl, lo, hi, ctx, internal=None):
+    """Points on the cylinder a thread was put on, as it stood before the thread: Fusion records
+    the faces the thread made (its root is coaxial), so the face it started from is the latest
+    coaxial cylinder an earlier step made over the same stretch of the axis. -> [(point, (a, b))]
+    with (a, b) that face's stretch along the axis."""
+    sf = cyl["surface"]
+    o, ax = sf["origin"], _unit(sf["axis"])
+    owner = cyl.get("body")
+    k = max(range(3), key=lambda i: abs(ax[i]))
+    perp = [0.0, 0.0, 0.0]
+    perp[(k + 1) % 3] = 1.0
+    ways = []
+    for prev in reversed([p for p in ctx.get("timeline") or []
+                          if (p.get("index") or 0) < (step.get("index") or 0)]):
+        for f in ((prev.get("x") or {}).get("faces") or []):
+            g = f.get("surface") or {}
+            if g.get("type") != "Cylinder" or not g.get("radius_mm") or not f.get("bbox_mm"):
+                continue
+            if owner and f.get("body") != owner:
+                continue      # a coaxial face of another body: the nut on a bolt
+            if internal is not None and (g["radius_mm"] < sf["radius_mm"]) != bool(internal):
+                continue      # a bolt's thread lies outside its root, a nut's inside
+            d = [g["origin"][i] - o[i] for i in range(3)]
+            off = [d[i] - _dot(d, ax) * ax[i] for i in range(3)]
+            if abs(abs(_dot(_unit(g["axis"]), ax)) - 1.0) > 1e-6 or _dot(off, off) > 1e-6:
+                continue
+            a, b = f["bbox_mm"][0][k], f["bbox_mm"][1][k]
+            if a > lo + 1e-3 or b < hi - 1e-3:
+                continue
+            pt = [o[i] + g["radius_mm"] * perp[i] for i in range(3)]
+            pt[k] = 0.5 * (lo + hi)
+            if not any(abs(w[0][i] - pt[i]) < 1e-9 for w in ways for i in range(3)):
+                ways.append(([round(v, 9) for v in pt], (a, b)))
+        if ways:
+            break
+    return ways
+
+
+def emit_thread(step, out, ctx):
+    """A modelled (or cosmetic) ISO metric thread: solid.thread with Fusion's designation and
+    class, on the cylinder it was put on. SolidCraft cuts the thread service's profile at the
+    middle of the class, as Fusion does; its root is not Fusion's to the hundredth of a
+    millimetre, so the step is checked against Fusion's bodies like any other."""
+    x = _x(step)
+    pr = x.get("props") or {}
+    ti = pr.get("threadInfo") or {}
+    if ti.get("threadType") != "ISO Metric profile" or not ti.get("threadDesignation"):
+        raise Skip("thread of type {} is not translated yet".format(ti.get("threadType")))
+    if ti.get("isTapered"):
+        raise Skip("tapered thread")
+    cyls = [f for f in x.get("faces") or [] if (f.get("surface") or {}).get("type") == "Cylinder"
+            and (f.get("surface") or {}).get("axis") and f.get("bbox_mm")]
+    if len(cyls) != 1 or x.get("body_count") != 1:
+        raise Skip("thread faces were not recorded as one root cylinder on one body")
+    ax = _unit(cyls[0]["surface"]["axis"])
+    k = max(range(3), key=lambda i: abs(ax[i]))
+    if abs(abs(ax[k]) - 1.0) > 1e-9:
+        raise Skip("thread axis is not along a world axis")
+    lo = min(f["bbox_mm"][0][k] for f in x["faces"])
+    hi = max(f["bbox_mm"][1][k] for f in x["faces"])
+    ways = _thread_face_ways(step, cyls[0], lo, hi, ctx, ti.get("isInternal"))
+    if not ways:
+        raise Skip("the cylinder the thread was put on was not recorded by an earlier step")
+    base = {"designation": ti["threadDesignation"], "modeled": bool(pr.get("isModeled"))}
+    if ti.get("threadClass"):
+        base["class"] = ti["threadClass"]
+    if pr.get("isRightHanded") is False:
+        base["hand"] = "left"
+    body = _only_body(step, ctx)
+    cmds = []
+    for pt, (a, b) in ways:
+        params = dict(base)
+        if body:
+            params["faces"] = [{"body": body, "point": pt}]
+        else:
+            params["face"] = pt
+        if not pr.get("isFullLength"):
+            length = expr(pr.get("threadLength")) if isinstance(pr.get("threadLength"), dict) \
+                else _unwrap(pr.get("threadLength"))
+            if not length:
+                raise Skip("thread length was not recorded")
+            params["length"] = length
+            offs = pr.get("threadOffset")
+            offs = _unwrap(offs) if isinstance(offs, dict) and offs.get("value") else None
+            if offs:
+                params["offset"] = offs
+            # the end it starts at: the end of the face that the threaded stretch reaches
+            # (both: the thread runs the whole face, and either end gives the same thread)
+            at_lo, at_hi = abs(lo - a) < 1e-3, abs(hi - b) < 1e-3
+            if not at_lo and not at_hi:
+                raise Skip("cannot tell which end of the face the thread starts at")
+            if at_lo != at_hi:
+                end = list(pt)
+                end[k] = a if at_lo else b
+                params["from"] = [round(v, 9) for v in end]
+        cmds.append({"command": "solid.thread", "params": params})
+    out.append(cmds[0])
+    detail = {"designation": ti["threadDesignation"], "modeled": base["modeled"]}
+    if len(cmds) > 1:
+        detail["fallbacks"] = [[c] for c in cmds[1:]]
+    if base["modeled"]:
+        # SolidCraft's groove (flat root P/4 wide) takes 2 to 3 % less than Fusion's rounded
+        # one: on a large body that hides in the body's volume, and a design with several
+        # threads then drifts off Fusion's at the end. The step's own change must match.
+        detail["strict_ways"] = list(range(len(cmds)))
+    return detail
+
+
 def _import_name(step, k=0):
     """A name of its own for the component an import makes. Left alone it is named after the
     file's product, which is the design or one of its components: several imports then share a
@@ -3967,6 +4075,7 @@ HANDLERS = {
     "RectangularPatternFeature": emit_rect_pattern,
     "CircularPatternFeature": emit_circ_pattern,
     "LoftFeature": emit_loft,
+    "ThreadFeature": emit_thread,
     "SphereFeature": emit_sphere,
     "TorusFeature": emit_torus,
     "Feature": emit_untyped,
