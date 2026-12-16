@@ -2546,7 +2546,35 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
             rec.update(status="frozen", frozen_because=rec.pop("reason", None), frozen_file=None,
                        left_out="changes no solid body")
             return True
-        return False
+        # Fusion's "unchanged" means no body was made or changed; a step can still take bodies
+        # away (a Delete Face of a body's every face). Every body Fusion has after it has its
+        # partner, and the rebuild's bodies left over are the partners of bodies Fusion had
+        # before the step and has no more: the step's result is the rebuild without them.
+        used = {n for pr in names0.pairs or [] if pr for n in pr}
+        left = [b.get("name") for b in ctx["built"] if b.get("name") not in used]
+        still = {b.get("name") for b in solid}
+        names, groups = ctx.get("names") or {}, ctx.get("groups") or {}
+        gone = set()
+        for b in ctx.get("fusion_bodies") or []:
+            if b.get("name") not in still and b.get("name") in names:
+                gone.update(groups.get(b["name"]) or [names[b["name"]]])
+        if names0.matched != len(solid) or not left or not set(left) <= gone:
+            return False
+        del cmds[mark:]
+        cmds.append({"command": "solid.remove", "params": {"bodies": left}})
+        built, err = lockstep(cli, cmds)
+        names1, ok1, groups1 = match_bodies(solid, built) if not err else (None, False, None)
+        if not ok1:
+            del cmds[mark:]
+            return False
+        rec.update(status="frozen", frozen_because=rec.pop("reason", None), frozen_file=None,
+                   left_out="takes bodies away only", bodies_removed=len(left),
+                   commands=len(cmds) - mark,
+                   lockstep={"fusion_bodies": len(solid), "built_bodies": len(built),
+                             "matched": names1.matched, "ok": True})
+        ctx["built"], ctx["names"], ctx["groups"] = built, names1, groups1
+        ctx["sc_tl_len"] = len(lockstep_timeline.get(threading.get_ident()) or [])
+        return True
     if not (st.get("frozen") and st.get("file")) or not isinstance(after, list):
         return False
     path = os.path.join(ctx.get("src_dir") or "", st["file"])

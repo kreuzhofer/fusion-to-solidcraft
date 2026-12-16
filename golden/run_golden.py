@@ -377,11 +377,43 @@ def case_marker_after_suppressed():
     return doc, 8000.0, 3
 
 
+def case_step_takes_body_away():
+    """A step with no recipe that only takes a body away (a Delete Face of all its faces): Fusion
+    says it changed no body, but the body is gone after it. The rebuild must lose it too, or every
+    later step is compared with a body too many."""
+    def block(name, x0, top=10.0):
+        return {"name": name, "solid": True, "visible": True, "faces": 6,
+                "bbox_mm": [[x0, 0.0, 0.0], [x0 + 40.0, 20.0, top]],
+                "volume_mm3": 800.0 * top}
+    one, two = block("Body1", 0.0), block("Body2", 100.0)
+    doc = design("StepTakesBodyAway", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0, name="Sketch2", x0=100.0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [120.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one, two]},
+        {"index": 4, "name": "DeleteFace1", "entity": "DeleteFaceFeature", "suppressed": False,
+         "state_step": {"frozen": True, "unchanged": True}, "bodies_after": [one]},
+        {"index": 5, "name": "Extrude3", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "0",
+         "profile_count": 1, "profile_faces": [{"point": [20.0, 10.0, 10.0]}],
+         "bodies_after": [block("Body1", 0.0, 15.0)]}])
+    return doc, 12000.0, 5
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
          case_hole_follows_face,
-         case_sketch_after_face_extrude, case_join_apart_piece, case_marker_after_suppressed]
+         case_sketch_after_face_extrude, case_join_apart_piece, case_marker_after_suppressed,
+         case_step_takes_body_away]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

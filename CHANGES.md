@@ -183,3 +183,10 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   entry in the list of where each step's commands end, so the marker went one step too far for
   each of them (a mesh-base design came back with the extrude after its marker). Golden case
   MarkerAfterSuppressed.
+- A step with no recipe that only takes bodies away (a Delete Face of a body's every face, a
+  component whose body is gone at the end of the timeline): Fusion records it as changing no
+  body, and the rebuild kept the bodies, so every later step was compared with bodies too many
+  and frozen, or the design ended with a body Fusion does not have. Now, when every Fusion body
+  after the step has its partner and the rebuild's leftovers are the partners of bodies Fusion
+  had before the step and not after it, they are removed (the step counts as frozen, "takes
+  bodies away only"). Golden case StepTakesBodyAway.
