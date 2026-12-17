@@ -4669,7 +4669,7 @@ def _in_sketch_plane(c, name, ctx):
     return abs(sum((c[i] - o[i]) * n[i] for i in range(3))) < 1e-4
 
 
-def _loft_section(sec, ctx):
+def _loft_section(sec, ctx, tag="Loft"):
     """One Fusion loft section -> a section of solid.loft: regions of one sketch, found by area
     and centroid among the regions the engine finds there, or a planar face of a body."""
     e = sec.get("entity") or {}
@@ -4700,21 +4700,176 @@ def _loft_section(sec, ctx):
     if name not in ctx["sketches"]:
         raise Skip("needs sketch {}, which was not translated".format(name))
     if not all(_in_sketch_plane(p.get("centroid_raw"), name, ctx) for p in profs):
+        # Crosslink 17 Dec: drawn at its height above the plane (schema 28 `z_mm`)
+        got = _section_at_height(profs, name, ctx, tag)
+        if got:
+            return got
         raise Skip("loft section lies off its sketch's plane")
     idx = match_profiles([{"sketch": name, "area_mm2": p.get("area_mm2"),
                            "centroid_model": p.get("centroid_raw")} for p in profs], ctx)
     if not idx:
+        # the sketch's curves off its plane, drawn flat in it, can split the section's region
+        got = _section_at_height(profs, name, ctx, tag)
+        if got:
+            return got
         raise Skip("a loft section is not one of the regions of sketch {}".format(name))
     return {"sketch": (ctx.get("sc_sketch") or {}).get(name), "profiles": idx}
 
 
+def _curve_heights(c):
+    """The heights above its sketch's plane of a sketch curve's defining points (schema 28
+    `z_mm`; a point without one lies in the plane), or None for a circle or arc that is not
+    parallel to the plane (schema 28 `normal`)."""
+    if c.get("normal"):
+        return None
+    zs = [(c.get("z_mm") or {}).get(k, 0.0) for k in ("start", "end", "center") if c.get(k)]
+    zs += [q[2] if len(q) > 2 else 0.0 for q in c.get("samples") or [] if q]
+    return zs
+
+
+def _flat_curve_cmd(c, curves):
+    """One sketch curve drawn by its x and y, or None for a kind not drawn here."""
+    kind, cons = c.get("type"), bool(c.get("construction"))
+    if kind == "line" and c.get("start") and c.get("end"):
+        if math.hypot(c["end"][0] - c["start"][0], c["end"][1] - c["start"][1]) < ZERO_LINE_MM:
+            return []
+        return [{"command": "sketch.line", "params": {"points": [c["start"][:2], c["end"][:2]],
+                                                      "construction": cons}}]
+    if kind == "circle" and c.get("center") and c.get("radius_mm") is not None:
+        return [{"command": "sketch.circle.center", "params": {
+            "center": c["center"][:2], "radius": c["radius_mm"], "construction": cons}}]
+    if kind == "arc" and c.get("center") and c.get("start") and c.get("end"):
+        return [{"command": "sketch.arc.center_point", "params": {
+            "center": c["center"][:2], "start": c["start"][:2], "end": c["end"][:2],
+            "construction": cons}}]
+    if kind in ("fitted_spline", "fixed_spline", "control_spline", "conic") and c.get("samples"):
+        pts = [[q[0], q[1]] for q in c["samples"] if q]
+        if len(pts) > SPLINE_POINTS:
+            k = (len(pts) - 1) / float(SPLINE_POINTS - 1)
+            pts = [pts[int(round(i * k))] for i in range(SPLINE_POINTS)]
+        if len(pts) < 2:
+            return None
+        if len(pts) > 3 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 1e-7:
+            return [{"command": "sketch.spline.fit_point", "params": {
+                "points": pts[:-1], "periodic": True, "construction": cons}}]
+        return [{"command": "sketch.spline.fit_point", "params": {"points": pts,
+                                                                  "construction": cons}}]
+    return None
+
+
+def _section_at_height(profs, name, ctx, tag):
+    """A loft section of a sketch that holds curves off its plane, drawn on its own.
+
+    Crosslink 17 Dec (schema 28 `z_mm`): Fusion lets one sketch hold curves at several heights
+    above its plane (projected or intersected from elsewhere), and a loft can run from a region
+    at one height to a region at another. The rebuild drew every curve flat in the plane: a
+    loft section 300 mm up lay in the plane. The section's curves (those at the height its
+    profiles lie at) are drawn in a sketch of their own, on the plane moved that far along its
+    normal, and the section is found among that sketch's regions by area and centroid as any
+    other. A sketch read before schema 28 has no heights and gets None, as does one whose
+    curves at that height are not all drawn here. -> the section, its sketch's commands added
+    to the step's own (ctx["out"])."""
+    sk = (ctx.get("sketch_recs") or {}).get(name)
+    curves = (sk or {}).get("curves") or []
+    if not any(c.get("z_mm") or c.get("normal") for c in curves):
+        return None                                     # nothing off the plane was recorded
+    hs = [(p.get("centroid_raw") or [0.0, 0.0, 0.0]) for p in profs]
+    if any(len(c) < 3 for c in hs):
+        return None
+    h = hs[0][2]
+    if any(abs(c[2] - h) > 1e-6 for c in hs):
+        return None
+    mine = []
+    for c in curves:
+        zs = _curve_heights(c)
+        if zs and all(abs(z - h) <= 1e-6 for z in zs):
+            mine.append(c)
+    frame = plane_frame(sk)
+    if not mine or not frame:
+        return None
+    xd, yd = frame["x_dir"], frame["y_dir"]
+    n = _unit([xd[1] * yd[2] - xd[2] * yd[1], xd[2] * yd[0] - xd[0] * yd[2],
+               xd[0] * yd[1] - xd[1] * yd[0]])
+    if not n:
+        return None
+    spec = dict(frame, origin=[round(frame["origin"][i] + h * n[i], 9) for i in range(3)])
+    key = "{} {} at {:g} mm".format(tag, name, round(h, 6))
+    cmds = [{"command": "sketch.create", "params": {"plane": spec, "name": key}}]
+    for c in mine:
+        got = _flat_curve_cmd(c, mine)
+        if got is None:
+            return None
+        cmds.extend(got)
+    ctx.setdefault("sketch_cmds", {})[key] = cmds
+    ctx.setdefault("curve_bounds", {})[key] = curve_bounds(mine)
+    ctx.setdefault("fusion_frames", {})[key] = spec
+    ctx.setdefault("target_profiles", {}).pop(key, None)
+    idx = match_profiles([{"sketch": key, "area_mm2": p.get("area_mm2"),
+                           "centroid_model": [p["centroid_raw"][0], p["centroid_raw"][1], 0.0]}
+                          for p in profs], ctx)
+    if not idx:
+        return None
+    ctx["out"].extend(cmds)
+    return {"sketch": key, "profiles": idx}
+
+
+def _loft_end_ways(ends, n):
+    """Ways to give solid.loft Fusion's end conditions (schema 28 `loft_ends`) -> [{params}].
+
+    Crosslink 17 Dec. Fusion's direction condition holds the loft at an angle to the section
+    and with a weight; SolidCraft's loft meets the straight extrusion of an end section square
+    (`continuity` g1) or turns the direction it leaves in by an angle against its own (`leave`,
+    with `strength`). Which way Fusion counts its angle (from the section's normal or from its
+    plane, and which side is positive) is not known, so each reading is a way of its own and
+    the step's check decides: the ends whose angle is square to the section in that reading as
+    g1, then the angle and weight as `leave`. [] where an end is neither free nor a direction."""
+    first, last = 0, n - 1
+    want = {}
+    for e in ends or []:
+        if not isinstance(e, dict) or e.get("index") not in (first, last):
+            continue
+        t = e.get("type")
+        if t in (None, "LoftFreeEndCondition"):
+            continue
+        if t != "LoftDirectionEndCondition":
+            return []
+        a, w = e.get("angle"), e.get("weight")
+        a = a.get("value") if isinstance(a, dict) else a
+        w = w.get("value") if isinstance(w, dict) else w
+        if not isinstance(a, (int, float)):
+            return []
+        want[e["index"]] = (math.degrees(a), float(w) if isinstance(w, (int, float)) else 1.0)
+    if not want:
+        return []
+    ways = []
+    for square in (lambda d: abs(d) < 1e-6, lambda d: abs(abs(d) - 90.0) < 1e-6):
+        if all(square(d) for d, _ in want.values()):
+            ways.append({"continuity": ["g1" if i in want else "g0" for i in (first, last)]})
+    for turn in (lambda d: d, lambda d: -d, lambda d: 90.0 - d, lambda d: d - 90.0):
+        leave = []
+        for i in (first, last):
+            if i not in want:
+                leave.append(None)
+                continue
+            d, w = want[i]
+            ang = round(turn(d), 9)
+            if abs(ang) > 85.0 or not 0.0 < w < 3.0:
+                leave = None
+                break
+            leave.append({"angle": ang, "strength": w})
+        if leave and {"leave": leave} not in ways:
+            ways.append({"leave": leave})
+    return ways
+
+
 def emit_loft(step, out, ctx):
-    """A loft through two or more sections without rails, free at both ends: solid.loft through
-    the same regions. Fusion's tangency and direction end conditions keep their angle and weight
-    out of the timeline, so such a loft stays frozen."""
+    """A loft through two or more sections without rails: solid.loft through the same regions.
+    Free ends as they are; Fusion's direction end conditions where schema 28 recorded their
+    angle and weight (_loft_end_ways), else such a loft stays frozen."""
     x = _x(step)
     pr = x.get("props") or {}
-    secs = ((x.get("inputs") or {}).get("loftSections") or pr.get("loftSections") or {})
+    ins = x.get("inputs") or {}
+    secs = (ins.get("loftSections") or pr.get("loftSections") or {})
     items = secs.get("items") or []
     if len(items) < 2 or secs.get("count", 0) > len(items):
         raise Skip("loft sections were not recorded")
@@ -4724,13 +4879,27 @@ def emit_loft(step, out, ctx):
         raise Skip("closed loft")
     if ((pr.get("centerLineOrRails") or {}).get("count") or 0) > 0:
         raise Skip("loft with rails or a centerline")
+    ends = None
     for it in items:
         ec = (it.get("endCondition") or {}).get("type")
         if ec not in (None, "LoftFreeEndCondition"):
-            raise Skip("loft end condition {} (its angle and weight were not recorded)".format(ec))
-    sections = [_loft_section(it, ctx) for it in sorted(items, key=lambda i: i.get("index", 0))]
-    out.append({"command": "solid.loft", "params": {"sections": sections, "operation": op_of(step)}})
-    return {"sections": len(sections)}
+            ends = _loft_end_ways(ins.get("loft_ends"), len(items))
+            if not ends:
+                raise Skip("loft end condition {} (its angle and weight were not recorded)".format(ec))
+    mark = len(out)
+    tag = str(step.get("name") or "Loft")
+    sections = [_loft_section(it, ctx, tag) for it in sorted(items, key=lambda i: i.get("index", 0))]
+    base = {"sections": sections, "operation": op_of(step)}
+    if not ends:
+        out.append({"command": "solid.loft", "params": base})
+        return {"sections": len(sections)}
+    drawn = list(out[mark:])                  # sections drawn at their heights, if any
+    ways = [drawn + [{"command": "solid.loft", "params": dict(base, **w)}] for w in ends]
+    out.append(ways[0][-1])
+    detail = {"sections": len(sections), "end_conditions": len(ends)}
+    if len(ways) > 1:
+        detail["fallbacks"] = ways[1:]
+    return detail
 
 
 def _thread_face_ways(step, cyl, lo, hi, ctx, internal=None):

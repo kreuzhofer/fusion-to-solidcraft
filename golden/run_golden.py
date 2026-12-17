@@ -2583,6 +2583,92 @@ def case_split_by_sketch_line():
     return doc, 8000.0, 3
 
 
+def _loft_section_rec(i, sketch, area, c, end="LoftFreeEndCondition"):
+    return {"_": "object", "type": "LoftSection", "index": i,
+            "endCondition": {"_": "object", "type": end},
+            "entity": {"_": "profile", "sketch": sketch, "area_mm2": area, "centroid_raw": c}}
+
+
+def case_loft_off_plane():
+    """One sketch on XY holds a circle r 10 in its plane and a circle r 5 30 mm above it (a
+    curve off the sketch's plane, schema 28 `z_mm`). A loft runs from the one to the other:
+    two sections loft ruled, a frustum, pi h / 3 (R^2 + R r + r^2). Drawn flat, the two circles
+    made a disc and a ring in the plane, and neither section was a region of them."""
+    h, R, r = 30.0, 10.0, 5.0
+    vol = math.pi * h / 3.0 * (R * R + R * r + r * r)
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                        0.0, 0.0, 0.0, 1.0],
+          "curves": [{"type": "circle", "construction": False, "center": [0.0, 0.0],
+                      "radius_mm": R},
+                     {"type": "circle", "construction": False, "center": [0.0, 0.0],
+                      "radius_mm": r, "z_mm": {"center": h}}],
+          "constraints": [], "dimensions": [], "profile_count": 2}
+    after = [{"name": "Body1", "solid": True, "volume_mm3": vol, "faces": 3,
+              "bbox_mm": [[-R, -R, 0.0], [R, R, h]]}]
+    doc = design("LoftOffPlane", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sk, "bodies_after": []},
+        {"index": 1, "name": "Loft1", "entity": "LoftFeature", "suppressed": False,
+         "operation": 3, "bodies_after": after,
+         "x": {"props": {"type": "LoftFeature", "name": "Loft1", "isSolid": True,
+                         "isClosed": False,
+                         "centerLineOrRails": {"_": "list", "count": 0, "items": []}},
+               "body_count": 1,
+               "inputs": {"loftSections": {"_": "list", "type": "LoftSections", "count": 2, "items": [
+                   _loft_section_rec(0, "Sketch1", math.pi * R * R, [0.0, 0.0, 0.0]),
+                   _loft_section_rec(1, "Sketch1", math.pi * r * r, [0.0, 0.0, h])]}}}}])
+    return doc, vol, 2
+
+
+def case_loft_direction_ends():
+    """A loft through three circles r 10 at z 0, 40 and 80, each end held square to its section
+    (Fusion's direction end condition, angle 0 and weight 1, schema 28 `loft_ends`): a
+    cylinder, pi r^2 h."""
+    R, h = 10.0, 80.0
+    vol = math.pi * R * R * h
+
+    def disc(name, z):
+        return {"name": name, "plane": {"name": "Plane" + name[-1], "kind": "ConstructionPlane"},
+                "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, z / 10.0,
+                              0.0, 0.0, 0.0, 1.0],
+                "curves": [{"type": "circle", "construction": False, "center": [30.0, 0.0],
+                            "radius_mm": R}],
+                "constraints": [], "dimensions": [], "profile_count": 1}
+
+    def end(i):
+        return {"index": i, "type": "LoftDirectionEndCondition",
+                "angle": {"_": "parameter", "name": "d{}".format(7 + 2 * i),
+                          "expression": "0.0 deg", "value": 0.0, "unit": "deg"},
+                "weight": {"_": "parameter", "name": "d{}".format(8 + 2 * i),
+                           "expression": "1", "value": 1.0, "unit": ""}}
+    after = [{"name": "Body1", "solid": True, "volume_mm3": vol, "faces": 3,
+              "bbox_mm": [[30.0 - R, -R, 0.0], [30.0 + R, R, h]]}]
+    a = math.pi * R * R
+    secs = [_loft_section_rec(0, "Sketch3", a, [30.0, 0.0, 0.0], "LoftDirectionEndCondition"),
+            {"_": "object", "type": "LoftSection", "index": 1,
+             "entity": {"_": "profile", "sketch": "Sketch2", "area_mm2": a,
+                        "centroid_raw": [30.0, 0.0, 0.0]}},
+            _loft_section_rec(2, "Sketch1", a, [30.0, 0.0, 0.0], "LoftDirectionEndCondition")]
+    doc = design("LoftDirectionEnds", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": disc("Sketch1", 0.0), "bodies_after": []},
+        {"index": 1, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": disc("Sketch2", 40.0), "bodies_after": []},
+        {"index": 2, "name": "Sketch3", "entity": "Sketch", "suppressed": False,
+         "sketch": disc("Sketch3", h), "bodies_after": []},
+        {"index": 3, "name": "Loft1", "entity": "LoftFeature", "suppressed": False,
+         "operation": 3, "bodies_after": after,
+         "x": {"props": {"type": "LoftFeature", "name": "Loft1", "isSolid": True,
+                         "isClosed": False,
+                         "centerLineOrRails": {"_": "list", "count": 0, "items": []}},
+               "body_count": 1,
+               "inputs": {"loftSections": {"_": "list", "type": "LoftSections", "count": 3,
+                                           "items": secs},
+                          "loft_ends": [end(0), end(2)]}}}])
+    return doc, vol, 4
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -2612,7 +2698,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_noisy_corners, case_side_drawn_twice, case_spline_ring, case_sketch_drawn_on,
          case_splines_above_plane, case_sliver_left_out, case_face_and_profile,
          case_sketch_moved_later, case_failed_fillet_no_op, case_grid_copy_switched_off,
-         case_split_by_peg, case_split_by_sketch_line]
+         case_split_by_peg, case_split_by_sketch_line, case_loft_off_plane,
+         case_loft_direction_ends]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

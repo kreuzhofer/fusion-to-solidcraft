@@ -655,3 +655,21 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   on schema 27 timelines too). The plane of the faces the split made, where they lie in one, is
   tried after it. A sketch arc or spline as the tool stays frozen. Golden case
   SplitBySketchLine.
+- A loft section that lies off its sketch's plane is drawn at its height (schema 28 `z_mm`,
+  17 Dec): Fusion lets one sketch hold curves at several heights (projected or intersected from
+  elsewhere), and a loft can run from a region at one height to a region at another; the
+  rebuild drew every curve flat in the plane and the step stayed frozen as "loft section lies
+  off its sketch's plane". The curves at the section's height are drawn in a sketch of their
+  own (named after the loft, the sketch and the height) on the plane moved that far along its
+  normal, and the section is found among its regions by area and centroid. A section in the
+  plane whose region the flat drawing split is drawn the same way from the curves in the plane.
+  A sketch read before schema 28 has no heights and is lofted as before. Golden case
+  LoftOffPlane.
+- Loft end conditions (schema 28 `loft_ends`, 17 Dec): a direction end condition is given to
+  solid.loft. Which way Fusion counts its angle is not known, so the readings are ways of their
+  own, each checked against Fusion's bodies: ends square to their section (an angle of 0 from
+  the normal, or of 90 from the plane) as `continuity` g1, then the angle as `leave` (as it is,
+  negated, and both counted from the plane) with the weight as `strength`. Tangent and other end
+  conditions stay frozen. On SolidCraft 0.66, a three-section loft of circles with g1 ends came
+  within 0.01 % of the volume Fusion had for such a loft of one test design. Golden case
+  LoftDirectionEnds.
