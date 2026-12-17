@@ -5222,6 +5222,40 @@ def emit_carried(step, out, ctx):
     return {"carried": True}
 
 
+def _body_state(bodies):
+    """Fusion's bodies as a comparable list: name, volume, extent and face count of each."""
+    def r(v):
+        return round(v, 6) if isinstance(v, (int, float)) else v
+    return sorted((str(b.get("name")), r(b.get("volume_mm3")),
+                   json.dumps([[r(c) for c in q] for q in b.get("bbox_mm") or []]),
+                   b.get("faces")) for b in bodies or [])
+
+
+def _failed_no_op(step, ctx):
+    """Crosslink 17 Dec (schema 28 `health`): a step Fusion itself marks as failed (a red step)
+    that left its bodies exactly as they were before it (a fillet whose edges were lost rounds
+    nothing) is that: nothing. It is carried as a stated no-op, and checked: the rebuild's
+    bodies must match Fusion's after the step, as after any step. -> the step's detail
+    (`carried`, with its check as `lockstep`), or None where any of that does not hold; the
+    step is then translated as before. A timeline read before schema 28 has no health."""
+    if step.get("health") != "error" or not ctx.get("cli"):
+        return None
+    after, before, built = step.get("bodies_after"), ctx.get("fusion_bodies"), ctx.get("built")
+    if not isinstance(after, list) or before is None or built is None:
+        return None
+    fb = _without_lost([b for b in after if b.get("solid") is not False])
+    if _body_state(fb) != _body_state(before):
+        return None
+    names, ok, _groups = match_bodies(fb, built)
+    if not ok:
+        return None
+    msg = step.get("health_message") or "no message"
+    return {"carried": True, "fusion_failed": msg,
+            "reason": "Fusion's own feature failed: {}; it changed nothing".format(msg),
+            "lockstep": {"fusion_bodies": len(fb), "built_bodies": len(built),
+                         "matched": names.matched, "ok": True}}
+
+
 # Fit points per curved piece of a letter outline. 17 instead of 9 changed no letter's volume
 # on a business card design and made the build several times slower.
 TEXT_SPLINE_POINTS = 9
@@ -6529,6 +6563,10 @@ def translate(doc, with_constraints=True, cli=None):
             continue
 
         handler = None if st0.get("mesh_base") else HANDLERS.get(kind)
+        # Crosslink 17 Dec: a step Fusion marks as failed that changed nothing (_failed_no_op)
+        noop = None if st0.get("mesh_base") else _failed_no_op(step, ctx)
+        if noop is not None:
+            handler = lambda _s, _o, _c, _d=noop: dict(_d)
         mark = len(cmds)
         # what stands before this step: a frozen state undoes the step, and then only these exist
         ctx["built_before"] = ctx.get("built")
@@ -6543,7 +6581,7 @@ def translate(doc, with_constraints=True, cli=None):
                 raise Skip("no mapping for {} yet".format(kind))
             # A step of a component placed elsewhere is written in the design's coordinates
             # (see occurrence_places); the step as before stays as the fallback.
-            place = places.get(pos) if kind in PLACED_KINDS else None
+            place = places.get(pos) if kind in PLACED_KINDS and noop is None else None
             wstep = placed_step(step, place[0]) if place else None
             old = None
             if wstep is not None and kind != "Sketch":

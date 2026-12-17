@@ -2440,6 +2440,26 @@ def case_sketch_moved_later():
     return doc, 3000.0, 2
 
 
+def case_failed_fillet_no_op():
+    """A 40 x 20 x 10 block, then a fillet Fusion itself marks as failed (schema 28 `health`):
+    its edges were lost, no edge was read, and the block after it is the block before it. The
+    step is a stated no-op, checked against Fusion's bodies; the block stays 8000 mm3."""
+    blk = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    doc = design("FailedFilletNoOp", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [blk]),
+        {"index": 1, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "edge_points_missing": True, "health": "error",
+         "health_message": "Invented: the edges this fillet rounds are gone",
+         "bodies_after": [dict(blk)],
+         "x": {"props": {"type": "FilletFeature", "name": "Fillet1",
+                         "edgeSets": {"_": "list", "type": "FilletEdgeSets", "count": 1,
+                                      "items": [{"_": "object", "type": "ConstantRadiusFilletEdgeSet",
+                                                 "radius": {"_": "parameter", "expression": "2 mm",
+                                                            "value": 0.2, "unit": "mm"}}]}},
+               "body_count": 1, "face_count": 0, "faces": []}}])
+    return doc, 8000.0, 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -2468,7 +2488,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_tapped_hole_class, case_modelled_tapped_hole,
          case_noisy_corners, case_side_drawn_twice, case_spline_ring, case_sketch_drawn_on,
          case_splines_above_plane, case_sliver_left_out, case_face_and_profile,
-         case_sketch_moved_later]
+         case_sketch_moved_later, case_failed_fillet_no_op]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

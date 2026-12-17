@@ -628,3 +628,12 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   sketch attached to a face the planes can differ while the extrude as written is right (a
   0.4 mm emboss matched its step either way, and only the end showed the offset one wrong).
   Golden case SketchMovedLater.
+
+- A step Fusion itself marks as failed (schema 28 `health` "error", a red step in its timeline)
+  that left its bodies exactly as they were (name, volume, extent and face count of each) is
+  carried as a stated no-op (17 Dec): "Fusion's own feature failed: <its message>; it changed
+  nothing". It is checked like any step, the rebuild's bodies against Fusion's after it, and
+  translated as before where that check fails. Such fillets whose edges were lost stayed frozen
+  as "no edge geometry captured" (6 steps in 4 designs of the reference library, read again for
+  schema 28). A timeline read before schema 28 has no health and is translated as before.
+  Golden case FailedFilletNoOp.
