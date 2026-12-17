@@ -2492,6 +2492,33 @@ def measure(path):
     return d, None
 
 
+def group_faces_check():
+    """Several rebuilt bodies stand for one of Fusion's only as its lumps. A 20 x 10 x 10 block
+    that Fusion has as one body (6 faces) is not two 10 mm cubes side by side (12 faces), though
+    their volume and extent are the block's; two cubes 5 mm apart in one Fusion body (12 faces)
+    are its two lumps."""
+    import timeline_to_solidcraft as t
+
+    def cube(name, x0, faces=6):
+        return {"name": name, "faces": faces, "volume_mm3": 1000.0,
+                "bbox": {"min": [x0, 0.0, 0.0], "max": [x0 + 10.0, 10.0, 10.0]}}
+    out = []
+    block = [{"name": "Body1", "faces": 6, "volume_mm3": 2000.0,
+              "bbox_mm": [[0.0, 0.0, 0.0], [20.0, 10.0, 10.0]]}]
+    ok_touch = t.match_bodies(block, [cube("A", 0.0), cube("B", 10.0)])[1]
+    apart = [{"name": "Body1", "faces": 12, "volume_mm3": 2000.0,
+              "bbox_mm": [[0.0, 0.0, 0.0], [25.0, 10.0, 10.0]]}]
+    ok_lumps = t.match_bodies(apart, [cube("A", 0.0), cube("B", 15.0)])[1]
+    print("  touching cubes for one block: {}  two lumps of one body: {}  {}".format(
+        "paired" if ok_touch else "not paired", "paired" if ok_lumps else "not paired",
+        "pass" if (not ok_touch and ok_lumps) else "FAIL"))
+    if ok_touch:
+        out.append(("group faces", "two touching bodies passed for one of Fusion's"))
+    if not ok_lumps:
+        out.append(("group faces", "a body's two lumps were not paired"))
+    return out
+
+
 def reader_names_check():
     """A state read again by the default reader (_reread_failed_body) keeps the names the fast
     reader gave its bodies. cadmpeg names a body after the file, the default reader after the
@@ -2619,6 +2646,9 @@ def main():
             name, param, expression, want, got, "pass" if ok else "FAIL"))
         if not ok:
             failures.append((name, "rebuild gave {} not {}".format(got, want)))
+
+    print("\ngroup faces check")
+    failures.extend(group_faces_check())
 
     print("\nreader names check")
     failures.extend(reader_names_check())

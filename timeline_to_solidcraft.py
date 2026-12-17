@@ -4026,6 +4026,13 @@ def match_bodies(fusion, built, fresh=()):
             continue
 
         def whole(group):
+            # 17 Dec: lumps of one body have the faces of the body between them. Rebuilt bodies
+            # that touch have more: the faces where they meet, and faces Fusion's join merged
+            # across them (an extrude left a body of its own beside the one Fusion joined it
+            # to). Such a group is not Fusion's body, even with its volume and extent.
+            ff, bf = fb.get("faces"), [sb.get("faces") for sb in group]
+            if ff and all(bf) and sum(bf) > ff:
+                return False
             total = sum(sb.get("volume_mm3") or 0 for sb in group)
             lo = [min(sb["bbox"]["min"][k] for sb in group) for k in range(3)]
             hi = [max(sb["bbox"]["max"][k] for sb in group) for k in range(3)]
