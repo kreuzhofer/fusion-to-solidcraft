@@ -685,10 +685,10 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   "rolled_back", which says nothing about the step and is not taken). A sketch is drawn as
   before. Golden case FailedFilletNoOp (its second step).
 - On the first schema 28 read (17 Dec, SolidCraft 0.66, 15 of the 17 designs read again,
-  against the same designs with the code before these changes): 8 steps in 7 designs that were
-  frozen now rebuild or are carried as checked no-ops (2 lofts off their sketch's plane, a loft
-  with direction ends, a split by a solid body, 4 suppressed no-ops); one design is now exact,
-  no design changed grade otherwise and none got worse. A split by a sketch line matches
+  against a run of the same timelines with params-follow before these changes): 8 steps in 6
+  designs that were frozen now rebuild or are carried as checked no-ops (2 lofts off their
+  sketch's plane, a loft with direction ends, a split by a solid body, 4 suppressed no-ops); one
+  design is now exact, no design changed grade otherwise and none got worse. A split by a sketch line matches
   Fusion when checked alone on Fusion's state before it, but in its design it follows a split
   by a surface body (surface bodies come from Fusion's state files only, not into the rebuild)
   and stays off with the steps after that.
