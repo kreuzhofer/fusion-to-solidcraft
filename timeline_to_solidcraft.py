@@ -1316,9 +1316,41 @@ def _emit_extrude_one(step, out, ctx):
     moved = _profile_plane_moved(step, ctx) if step.get("profiles") else None
     if moved is not None and "start_offset" not in ways[0]:
         ways.append(dict(ways[0], start_offset="{} mm".format(moved)))
+    raised = _extrude_at_height(step, ways[0], ctx)
     out.append({"command": "solid.extrude", "params": ways[0]})
+    if raised:
+        # Crosslink 17 Dec: the profiles lie off their sketch's plane (schema 28 `z_mm`): the
+        # extrude of the curves at their height, drawn on their own, as the last way
+        d = _emit_extrude_one_ways(step, ways, ctx)
+        d["fallbacks"] = d.get("fallbacks", []) + [raised]
+        d["profiles_at_height"] = True
+        return d
     if len(ways) == 1:
         return {}
+    return _emit_extrude_one_ways(step, ways, ctx)
+
+
+def _extrude_at_height(step, params, ctx):
+    """An extrude whose profiles all lie at one height above their sketch's plane, from a
+    sketch of the curves at that height (see _section_at_height) -> its commands, or None."""
+    profs = [p for p in step.get("profiles") or [] if isinstance(p, dict)]
+    names = {p.get("sketch") for p in profs}
+    if not profs or len(names) != 1 or "profiles" not in params or any(
+            not p.get("centroid_model") or len(p["centroid_model"]) < 3
+            or abs(p["centroid_model"][2]) <= 1e-6 for p in profs):
+        return None
+    got = _section_at_height(profs, next(iter(names)), ctx, str(step.get("name") or "Extrude"),
+                             emit=False)
+    if not got:
+        return None
+    sec, cmds = got
+    prm = {k: v for k, v in params.items() if k not in ("start_offset", "targets")}
+    prm.update(sketch=sec["sketch"], profiles=sec["profiles"])
+    return list(cmds) + [{"command": "solid.extrude", "params": prm}]
+
+
+def _emit_extrude_one_ways(step, ways, ctx):
+    """The other ways of _emit_extrude_one, each with and without its targets."""
     # The first way gets the bodies Fusion changed as its targets in the step loop, and its
     # fallback is then the same way without them; give each other way the same pair.
     chain = []
@@ -4757,7 +4789,7 @@ def _flat_curve_cmd(c, curves):
     return None
 
 
-def _section_at_height(profs, name, ctx, tag):
+def _section_at_height(profs, name, ctx, tag, emit=True):
     """A loft section of a sketch that holds curves off its plane, drawn on its own.
 
     Crosslink 17 Dec (schema 28 `z_mm`): Fusion lets one sketch hold curves at several heights
@@ -4768,12 +4800,12 @@ def _section_at_height(profs, name, ctx, tag):
     normal, and the section is found among that sketch's regions by area and centroid as any
     other. A sketch read before schema 28 has no heights and gets None, as does one whose
     curves at that height are not all drawn here. -> the section, its sketch's commands added
-    to the step's own (ctx["out"])."""
+    to the step's own (ctx["out"]), or with emit False the section and those commands."""
     sk = (ctx.get("sketch_recs") or {}).get(name)
     curves = (sk or {}).get("curves") or []
     if not any(c.get("z_mm") or c.get("normal") for c in curves):
         return None                                     # nothing off the plane was recorded
-    hs = [(p.get("centroid_raw") or [0.0, 0.0, 0.0]) for p in profs]
+    hs = [(p.get("centroid_raw") or p.get("centroid_model") or [0.0, 0.0, 0.0]) for p in profs]
     if any(len(c) < 3 for c in hs):
         return None
     h = hs[0][2]
@@ -4805,10 +4837,11 @@ def _section_at_height(profs, name, ctx, tag):
     ctx.setdefault("fusion_frames", {})[key] = spec
     ctx.setdefault("target_profiles", {}).pop(key, None)
     idx = match_profiles([{"sketch": key, "area_mm2": p.get("area_mm2"),
-                           "centroid_model": [p["centroid_raw"][0], p["centroid_raw"][1], 0.0]}
-                          for p in profs], ctx)
+                           "centroid_model": [c[0], c[1], 0.0]} for p, c in zip(profs, hs)], ctx)
     if not idx:
         return None
+    if not emit:
+        return {"sketch": key, "profiles": idx}, cmds
     ctx["out"].extend(cmds)
     return {"sketch": key, "profiles": idx}
 

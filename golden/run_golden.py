@@ -2669,6 +2669,45 @@ def case_loft_direction_ends():
     return doc, vol, 4
 
 
+def case_extrude_off_plane():
+    """One sketch on XY holds a circle r 5 at (8, 0) in its plane and a circle r 10 at the origin
+    20 mm above it (schema
+    28 `z_mm`). The disc of the upper circle is extruded 10 mm: a cylinder r 10 from z 20 to
+    30. Drawn flat, the two circles overlap and split the disc, and the extrude took the part of
+    it its centroid falls in (from the profile plane too)."""
+    R, z0, d = 10.0, 20.0, 10.0
+    vol = math.pi * R * R * d
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                        0.0, 0.0, 0.0, 1.0],
+          "curves": [{"type": "circle", "construction": False, "center": [8.0, 0.0],
+                      "radius_mm": 5.0},
+                     {"type": "circle", "construction": False, "center": [0.0, 0.0],
+                      "radius_mm": R, "z_mm": {"center": z0}}],
+          "constraints": [], "dimensions": [], "profile_count": 2}
+    after = [{"name": "Body1", "solid": True, "volume_mm3": vol, "faces": 3,
+              "bbox_mm": [[-R, -R, z0], [R, R, z0 + d]]}]
+    doc = design("ExtrudeOffPlane", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sk, "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": d}, "operation": "3",
+         "start_definition": "ProfilePlaneStartDefinition",
+         "profiles": [{"sketch": "Sketch1", "point": [0.0, 0.0], "centroid_model": [0.0, 0.0, z0],
+                       "area_mm2": math.pi * R * R,
+                       "bbox_model": [[-R, -R, z0], [R, R, z0]]}],
+         "bodies_after": after,
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude1",
+                         "startExtent": {"_": "object", "type": "ProfilePlaneStartDefinition",
+                                         "profilePlane": {"_": "plane_geometry",
+                                                          "origin": [0.0, 0.0, z0],
+                                                          "normal": [0.0, 0.0, 1.0],
+                                                          "u": [1.0, 0.0, 0.0],
+                                                          "v": [0.0, 1.0, 0.0]}}},
+               "body_count": 1}}])
+    return doc, vol, 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -2699,7 +2738,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_splines_above_plane, case_sliver_left_out, case_face_and_profile,
          case_sketch_moved_later, case_failed_fillet_no_op, case_grid_copy_switched_off,
          case_split_by_peg, case_split_by_sketch_line, case_loft_off_plane,
-         case_loft_direction_ends]
+         case_loft_direction_ends, case_extrude_off_plane]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

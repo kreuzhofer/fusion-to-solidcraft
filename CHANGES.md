@@ -673,3 +673,8 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   conditions stay frozen. On SolidCraft 0.66, a three-section loft of circles with g1 ends came
   within 0.01 % of the volume Fusion had for such a loft of one test design. Golden case
   LoftDirectionEnds.
+- An extrude whose profiles all lie at one height above their sketch's plane (schema 28
+  `z_mm`) is also tried from a sketch of the curves at that height, drawn on their own as for a
+  loft section above (17 Dec), as the last way: drawn flat, such curves split the regions in the
+  plane and the extrude took the wrong one, from its profile plane too ("two profile points pick
+  the same profile"). Golden case ExtrudeOffPlane.
