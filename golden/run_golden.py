@@ -2443,7 +2443,9 @@ def case_sketch_moved_later():
 def case_failed_fillet_no_op():
     """A 40 x 20 x 10 block, then a fillet Fusion itself marks as failed (schema 28 `health`):
     its edges were lost, no edge was read, and the block after it is the block before it. The
-    step is a stated no-op, checked against Fusion's bodies; the block stays 8000 mm3."""
+    step is a stated no-op, checked against Fusion's bodies; the block stays 8000 mm3. Then a
+    chamfer whose own flag reads not suppressed but whose health says it is, and which changed
+    nothing either: the same."""
     blk = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
     doc = design("FailedFilletNoOp", [], [
         box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [blk]),
@@ -2456,8 +2458,13 @@ def case_failed_fillet_no_op():
                                       "items": [{"_": "object", "type": "ConstantRadiusFilletEdgeSet",
                                                  "radius": {"_": "parameter", "expression": "2 mm",
                                                             "value": 0.2, "unit": "mm"}}]}},
-               "body_count": 1, "face_count": 0, "faces": []}}])
-    return doc, 8000.0, 2
+               "body_count": 1, "face_count": 0, "faces": []}},
+        {"index": 2, "name": "Chamfer1", "entity": "ChamferFeature", "suppressed": False,
+         "edge_points_missing": True, "health": "suppressed",
+         "bodies_after": [dict(blk)],
+         "x": {"props": {"type": "ChamferFeature", "name": "Chamfer1"}, "body_count": 1,
+               "face_count": 0, "faces": []}}])
+    return doc, 8000.0, 3
 
 
 def case_grid_copy_switched_off():

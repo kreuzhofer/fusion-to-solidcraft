@@ -678,3 +678,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   loft section above (17 Dec), as the last way: drawn flat, such curves split the regions in the
   plane and the extrude took the wrong one, from its profile plane too ("two profile points pick
   the same profile"). Golden case ExtrudeOffPlane.
+- The stated no-op above also takes a step whose health says it is suppressed (schema 28
+  `health` "suppressed") though the step's own flag read not suppressed, where it changed
+  nothing either (17 Dec): on the first schema 28 read the failed fillets this was made for
+  read so (3 steps in 2 designs; the rest of them lie after their design's marker, health
+  "rolled_back", which says nothing about the step and is not taken). A sketch is drawn as
+  before. Golden case FailedFilletNoOp (its second step).

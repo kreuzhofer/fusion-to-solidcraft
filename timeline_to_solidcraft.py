@@ -5619,11 +5619,16 @@ def _body_state(bodies):
 def _failed_no_op(step, ctx):
     """Crosslink 17 Dec (schema 28 `health`): a step Fusion itself marks as failed (a red step)
     that left its bodies exactly as they were before it (a fillet whose edges were lost rounds
-    nothing) is that: nothing. It is carried as a stated no-op, and checked: the rebuild's
-    bodies must match Fusion's after the step, as after any step. -> the step's detail
+    nothing) is that: nothing. So is one whose health says it is suppressed though the step's
+    own flag read otherwise (three such steps on the first schema 28 read; a sketch is drawn
+    all the same, a later step may take it). Health "rolled_back" (a step after the design's
+    marker) says nothing about the step and is not taken. It is carried as a stated no-op, and
+    checked: the rebuild's bodies must match Fusion's after the step, as after any step. -> the
+    step's detail
     (`carried`, with its check as `lockstep`), or None where any of that does not hold; the
     step is then translated as before. A timeline read before schema 28 has no health."""
-    if step.get("health") != "error" or not ctx.get("cli"):
+    health = step.get("health")
+    if health not in ("error", "suppressed") or not ctx.get("cli") or step.get("entity") == "Sketch":
         return None
     after, before, built = step.get("bodies_after"), ctx.get("fusion_bodies"), ctx.get("built")
     if not isinstance(after, list) or before is None or built is None:
@@ -5635,10 +5640,14 @@ def _failed_no_op(step, ctx):
     if not ok:
         return None
     msg = step.get("health_message") or "no message"
-    return {"carried": True, "fusion_failed": msg,
-            "reason": "Fusion's own feature failed: {}; it changed nothing".format(msg),
-            "lockstep": {"fusion_bodies": len(fb), "built_bodies": len(built),
-                         "matched": names.matched, "ok": True}}
+    why = ("Fusion's own feature failed: {}; it changed nothing".format(msg) if health == "error"
+           else "Fusion's health of the step says it is suppressed; it changed nothing")
+    out = {"carried": True, "fusion_health": health, "reason": why,
+           "lockstep": {"fusion_bodies": len(fb), "built_bodies": len(built),
+                        "matched": names.matched, "ok": True}}
+    if health == "error":
+        out["fusion_failed"] = msg
+    return out
 
 
 # Fit points per curved piece of a letter outline. 17 instead of 9 changed no letter's volume
