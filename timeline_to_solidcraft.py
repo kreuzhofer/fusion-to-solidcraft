@@ -4374,7 +4374,11 @@ def emit_rect_pattern(step, out, ctx):
                 params["spacing{}".format(n)] = "({}) / ((({}) - 1) / 2)".format(dist, count)
     plain = dict(params, **orig) if orig else None     # as written before (16 Dec)
     ways = [params]
-    skip = _pattern_left_out(step, pr, params, extent, ctx) if "features" in params else None
+    # Crosslink 17 Dec: Fusion's own list of the copies (schema 28) where it was read, the guess
+    # from the faces the pattern made where it was not
+    skip, known = _pattern_skip_from_elements(step, pr, params, extent)
+    if not known:
+        skip = _pattern_left_out(step, pr, params, extent, ctx) if "features" in params else None
     if skip:
         ways.insert(0, dict(params, skip=skip))
     if plain is not None and plain != params:
@@ -4382,6 +4386,8 @@ def emit_rect_pattern(step, out, ctx):
     detail = {"pattern": sorted(k for k in params if k in ("features", "bodies"))[0]}
     if skip:
         detail["instances_left_out"] = len(skip)
+        if known:
+            detail["instances_left_out_from"] = "elements"
     out.append({"command": "solid.pattern.rectangular", "params": ways[0]})
     if len(ways) > 1:
         detail["fallbacks"] = [[{"command": "solid.pattern.rectangular", "params": w}]
@@ -4409,6 +4415,27 @@ def _pattern_left_out(step, pr, params, extent, ctx):
            if f.get("point")]
     if not pts:
         return None
+    axes = _pattern_axes(pr, params, extent)
+    if axes is None:
+        return None
+    skip, total = [], 0
+    for i, (_, o1) in enumerate(axes[0]):
+        for j, (_, o2) in enumerate(axes[1]):
+            num = i * len(axes[1]) + j + 1
+            if num == 1:
+                continue
+            total += 1
+            off = [o1[k] + o2[k] for k in range(3)]
+            here = any(max(abs(p[k] + off[k] - q[k]) for k in range(3)) < 1e-3
+                       for p in pts for q in made)
+            if not here:
+                skip.append(num)
+    return skip if skip and len(skip) < total else None
+
+
+def _pattern_axes(pr, params, extent):
+    """Per direction of a rectangular pattern, its copies as SolidCraft orders them:
+    [(k, offset in mm)], or None where that cannot be told (see _pattern_left_out)."""
     axes = []
     for n, (qk, sk) in enumerate((("quantityOne", "distanceOne"), ("quantityTwo", "distanceTwo")), 1):
         if "dir{}".format(n) not in params:
@@ -4429,19 +4456,50 @@ def _pattern_left_out(step, pr, params, extent, ctx):
             order = list(range(count))
         d = _unit(params["dir{}".format(n)])
         axes.append([(k, [k * step_mm * c for c in d]) for k in order])
+    return axes
+
+
+def _pattern_skip_from_elements(step, pr, params, extent):
+    """The copies of a rectangular pattern that Fusion did not make, from its own list of them.
+
+    Crosslink 17 Dec (schema 28 `elements`): each copy with whether it is switched off
+    (`suppressed`) and its transform from the original (row-major, centimetres). A copy of the
+    rebuild is the element whose transform moves by the copy's offset, turning nothing. ->
+    (skip, True) with the copy numbers to leave out (an empty list when every copy is there),
+    or (None, False) where the elements were not read or do not answer for every copy; the
+    guess from the faces the pattern made (_pattern_left_out) is used then."""
+    els = (((step.get("x") or {}).get("elements") or {}).get("items")) or []
+    if not els or (((step.get("x") or {}).get("elements") or {}).get("count") or 0) > len(els):
+        return None, False
+    moves = []
+    for el in els:
+        m = ((el or {}).get("transform") or {}).get("row_major_cm")
+        if not isinstance(m, list) or len(m) != 16 or not isinstance(el.get("suppressed"), bool):
+            return None, False
+        if any(abs(m[4 * i + j] - (1.0 if i == j else 0.0)) > 1e-9 for i in range(3) for j in range(3)):
+            return None, False             # a pattern of rectangular copies only moves them
+        moves.append(([m[3] * 10.0, m[7] * 10.0, m[11] * 10.0], el["suppressed"]))
+    axes = _pattern_axes(pr, params, extent)
+    if axes is None:
+        return None, False
     skip, total = [], 0
     for i, (_, o1) in enumerate(axes[0]):
         for j, (_, o2) in enumerate(axes[1]):
             num = i * len(axes[1]) + j + 1
+            off = [o1[k] + o2[k] for k in range(3)]
+            hits = [s for t, s in moves if max(abs(t[k] - off[k]) for k in range(3)) < 1e-3]
+            if len(hits) != 1:
+                return None, False
             if num == 1:
+                if hits[0]:
+                    return None, False     # the original itself is never left out
                 continue
             total += 1
-            off = [o1[k] + o2[k] for k in range(3)]
-            here = any(max(abs(p[k] + off[k] - q[k]) for k in range(3)) < 1e-3
-                       for p in pts for q in made)
-            if not here:
+            if hits[0]:
                 skip.append(num)
-    return skip if skip and len(skip) < total else None
+    if total + 1 != len(moves) or len(skip) >= total:
+        return None, False
+    return skip, True
 
 
 def emit_circ_pattern(step, out, ctx):

@@ -637,3 +637,10 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   as "no edge geometry captured" (6 steps in 4 designs of the reference library, read again for
   schema 28). A timeline read before schema 28 has no health and is translated as before.
   Golden case FailedFilletNoOp.
+- A rectangular pattern leaves out the copies Fusion's own list switches off (schema 28
+  `elements`: each copy's transform and `suppressed`), 17 Dec. A copy of the rebuild is the
+  element whose transform moves the original by that copy's offset and turns nothing; where the
+  elements were not read, or one copy finds no element or several, the copies are guessed from
+  the faces the pattern made as before (feature patterns only). The pattern with every copy
+  stays the fallback. Golden case GridCopySwitchedOff (a 3 x 2 pattern of pockets, one copy
+  off, whose faces were not recorded).
