@@ -628,3 +628,67 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   sketch attached to a face the planes can differ while the extrude as written is right (a
   0.4 mm emboss matched its step either way, and only the end showed the offset one wrong).
   Golden case SketchMovedLater.
+
+- A step Fusion itself marks as failed (schema 28 `health` "error", a red step in its timeline)
+  that left its bodies exactly as they were (name, volume, extent and face count of each) is
+  carried as a stated no-op (17 Dec): "Fusion's own feature failed: <its message>; it changed
+  nothing". It is checked like any step, the rebuild's bodies against Fusion's after it, and
+  translated as before where that check fails. Such fillets whose edges were lost stayed frozen
+  as "no edge geometry captured" (6 steps in 4 designs of the reference library, read again for
+  schema 28). A timeline read before schema 28 has no health and is translated as before.
+  Golden case FailedFilletNoOp.
+- A rectangular pattern leaves out the copies Fusion's own list switches off (schema 28
+  `elements`: each copy's transform and `suppressed`), 17 Dec. A copy of the rebuild is the
+  element whose transform moves the original by that copy's offset and turns nothing; where the
+  elements were not read, or one copy finds no element or several, the copies are guessed from
+  the faces the pattern made as before (feature patterns only). The pattern with every copy
+  stays the fallback. Golden case GridCopySwitchedOff (a 3 x 2 pattern of pockets, one copy
+  off, whose faces were not recorded).
+- Split Body with a solid body as its tool (schema 28 `splitting_tool_faces`, 17 Dec):
+  SolidCraft cuts with a body's faces (`tool_sheet` "faces", each face by a point) and refuses
+  a face that does not cut the body (a peg's end caps outside the block). Tried in turn: the
+  tool faces that a face the split made lies on, those whose extent meets the split body's, all
+  of them, and one cutting face extended. Golden case SplitByPeg.
+- Split Body with a sketch line as its tool splits along the plane through the line and its
+  sketch's normal (17 Dec): the line in the model is the tool's schema 28 `world`, else the
+  sketch's own line of the same token carried into the model by the sketch's frame (that works
+  on schema 27 timelines too). The plane of the faces the split made, where they lie in one, is
+  tried after it. A sketch arc or spline as the tool stays frozen. Golden case
+  SplitBySketchLine.
+- A loft section that lies off its sketch's plane is drawn at its height (schema 28 `z_mm`,
+  17 Dec): Fusion lets one sketch hold curves at several heights (projected or intersected from
+  elsewhere), and a loft can run from a region at one height to a region at another; the
+  rebuild drew every curve flat in the plane and the step stayed frozen as "loft section lies
+  off its sketch's plane". The curves at the section's height are drawn in a sketch of their
+  own (named after the loft, the sketch and the height) on the plane moved that far along its
+  normal, and the section is found among its regions by area and centroid. A section in the
+  plane whose region the flat drawing split is drawn the same way from the curves in the plane.
+  A sketch read before schema 28 has no heights and is lofted as before. Golden case
+  LoftOffPlane.
+- Loft end conditions (schema 28 `loft_ends`, 17 Dec): a direction end condition is given to
+  solid.loft. Which way Fusion counts its angle is not known, so the readings are ways of their
+  own, each checked against Fusion's bodies: ends square to their section (an angle of 0 from
+  the normal, or of 90 from the plane) as `continuity` g1, then the angle as `leave` (as it is,
+  negated, and both counted from the plane) with the weight as `strength`. Tangent and other end
+  conditions stay frozen. On SolidCraft 0.66, a three-section loft of circles with g1 ends came
+  within 0.01 % of the volume Fusion had for such a loft of one test design. Golden case
+  LoftDirectionEnds.
+- An extrude whose profiles all lie at one height above their sketch's plane (schema 28
+  `z_mm`) is also tried from a sketch of the curves at that height, drawn on their own as for a
+  loft section above (17 Dec), as the last way: drawn flat, such curves split the regions in the
+  plane and the extrude took the wrong one, from its profile plane too ("two profile points pick
+  the same profile"). Golden case ExtrudeOffPlane.
+- The stated no-op above also takes a step whose health says it is suppressed (schema 28
+  `health` "suppressed") though the step's own flag read not suppressed, where it changed
+  nothing either (17 Dec): on the first schema 28 read the failed fillets this was made for
+  read so (3 steps in 2 designs; the rest of them lie after their design's marker, health
+  "rolled_back", which says nothing about the step and is not taken). A sketch is drawn as
+  before. Golden case FailedFilletNoOp (its second step).
+- On the first schema 28 read (17 Dec, SolidCraft 0.66, 15 of the 17 designs read again,
+  against a run of the same timelines with params-follow before these changes): 8 steps in 6
+  designs that were frozen now rebuild or are carried as checked no-ops (2 lofts off their
+  sketch's plane, a loft with direction ends, a split by a solid body, 4 suppressed no-ops); one
+  design is now exact, no design changed grade otherwise and none got worse. A split by a sketch line matches
+  Fusion when checked alone on Fusion's state before it, but in its design it follows a split
+  by a surface body (surface bodies come from Fusion's state files only, not into the rebuild)
+  and stays off with the steps after that.

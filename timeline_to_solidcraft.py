@@ -1316,9 +1316,41 @@ def _emit_extrude_one(step, out, ctx):
     moved = _profile_plane_moved(step, ctx) if step.get("profiles") else None
     if moved is not None and "start_offset" not in ways[0]:
         ways.append(dict(ways[0], start_offset="{} mm".format(moved)))
+    raised = _extrude_at_height(step, ways[0], ctx)
     out.append({"command": "solid.extrude", "params": ways[0]})
+    if raised:
+        # Crosslink 17 Dec: the profiles lie off their sketch's plane (schema 28 `z_mm`): the
+        # extrude of the curves at their height, drawn on their own, as the last way
+        d = _emit_extrude_one_ways(step, ways, ctx)
+        d["fallbacks"] = d.get("fallbacks", []) + [raised]
+        d["profiles_at_height"] = True
+        return d
     if len(ways) == 1:
         return {}
+    return _emit_extrude_one_ways(step, ways, ctx)
+
+
+def _extrude_at_height(step, params, ctx):
+    """An extrude whose profiles all lie at one height above their sketch's plane, from a
+    sketch of the curves at that height (see _section_at_height) -> its commands, or None."""
+    profs = [p for p in step.get("profiles") or [] if isinstance(p, dict)]
+    names = {p.get("sketch") for p in profs}
+    if not profs or len(names) != 1 or "profiles" not in params or any(
+            not p.get("centroid_model") or len(p["centroid_model"]) < 3
+            or abs(p["centroid_model"][2]) <= 1e-6 for p in profs):
+        return None
+    got = _section_at_height(profs, next(iter(names)), ctx, str(step.get("name") or "Extrude"),
+                             emit=False)
+    if not got:
+        return None
+    sec, cmds = got
+    prm = {k: v for k, v in params.items() if k not in ("start_offset", "targets")}
+    prm.update(sketch=sec["sketch"], profiles=sec["profiles"])
+    return list(cmds) + [{"command": "solid.extrude", "params": prm}]
+
+
+def _emit_extrude_one_ways(step, ways, ctx):
+    """The other ways of _emit_extrude_one, each with and without its targets."""
     # The first way gets the bodies Fusion changed as its targets in the step loop, and its
     # fallback is then the same way without them; give each other way the same pair.
     chain = []
@@ -4246,6 +4278,112 @@ def _split_plane_from_faces(x):
     return {"origin": [round(v, 9) for v in o], "normal": [round(v, 12) for v in n]}
 
 
+def _on_face(p, f, tol=1e-4):
+    """Could point p lie on face f (a face record)? Within its extent, and on its surface where
+    that is a plane or a cylinder; of other surfaces only the extent is known."""
+    bb = f.get("bbox_mm")
+    if not p or not bb or any(p[k] < bb[0][k] - tol or p[k] > bb[1][k] + tol for k in range(3)):
+        return False
+    sf = f.get("surface") or {}
+    o = sf.get("origin")
+    if sf.get("type") == "Plane" and o and sf.get("normal"):
+        n = _unit(sf["normal"])
+        return bool(n) and abs(_dot([p[i] - o[i] for i in range(3)], n)) <= tol
+    if sf.get("type") == "Cylinder" and o and sf.get("axis") and sf.get("radius_mm"):
+        a = _unit(sf["axis"])
+        d = [p[i] - o[i] for i in range(3)]
+        along = _dot(d, a)
+        return bool(a) and abs(math.sqrt(max(0.0, _dot(d, d) - along * along)) - sf["radius_mm"]) <= tol
+    return True
+
+
+def _boxes_meet(a, b, tol=1e-6):
+    return bool(a and b) and all(a[0][k] <= b[1][k] + tol and b[0][k] <= a[1][k] + tol
+                                 for k in range(3))
+
+
+def _split_by_body_faces(x, ins, names, ctx):
+    """A split whose tool is a solid body (schema 28 `splitting_tool_faces`): SolidCraft cuts
+    with a body's faces (`tool_sheet` "faces"), each picked by a point, and refuses a face that
+    does not cut the body. -> [command lists], one per choice of faces, the likeliest first:
+    the faces a face the split made lies on, those whose extent meets the split bodies', all
+    of them; for one cutting face also that face extended. [] where this does not apply."""
+    t = ins.get("splittingTool")
+    faces = [f for f in ins.get("splitting_tool_faces") or [] if f.get("point")]
+    if not (isinstance(t, dict) and t.get("_") == "body") or not faces \
+            or len(faces) != len(ins.get("splitting_tool_faces") or []) \
+            or ins.get("splitting_tool_face_count"):
+        return []
+    tb = sc_body(t["body"].get("name"), ctx)
+    boxes = {}
+    for it in (ins.get("splitBodies") or {}).get("items") or []:
+        b = (it or {}).get("body") or {}
+        boxes[b.get("name")] = b.get("bbox_mm")
+    made = [f.get("point") for f in x.get("faces") or [] if f.get("point")]
+    cut = [f for f in faces if any(_on_face(p, f) for p in made)]
+    near = [f for f in faces if any(_boxes_meet(f.get("bbox_mm"), bb) for bb in boxes.values())]
+    ways, seen = [], []
+    for sel, sheet in ((cut, "faces"), (near, "faces"), (faces, "faces"),
+                       (cut if len(cut) == 1 else [], "extended")):
+        key = (sheet, [f["point"] for f in sel])
+        if not sel or key in seen:
+            continue
+        seen.append(key)
+        way = []
+        for n in names:
+            mine = [f for f in sel if _boxes_meet(f.get("bbox_mm"), boxes.get(n))] \
+                if boxes.get(n) else sel
+            if not mine:
+                continue
+            params = {"body": sc_body(n, ctx), "tool": {"body": tb, "point": mine[0]["point"]}}
+            if sheet == "faces":
+                params["tool_sheet"] = "faces"
+                if len(mine) > 1:
+                    params["tool_faces"] = [f["point"] for f in mine[1:]]
+            way.append({"command": "solid.split_body", "params": params})
+        if way:
+            ways.append(way)
+    return ways
+
+
+def _split_plane_from_curve(step, t, ctx):
+    """The plane a sketch line splits along: through the line and its sketch's normal (Fusion
+    sweeps a sketch curve along the normal into the sheet it splits with). The line in the
+    model is the schema 28 `world` of the tool, else the sketch's own line of the same token
+    carried into the model by the sketch's frame. -> {origin, normal} or None."""
+    if not (isinstance(t, dict) and t.get("_") == "sketch_entity" and t.get("type") == "SketchLine"):
+        return None
+    sk = None
+    for st in ctx.get("timeline") or []:
+        if (st.get("index") or 0) >= (step.get("index") or 0):
+            break
+        if st.get("entity") == "Sketch" and (st.get("sketch") or {}).get("name") == t.get("sketch"):
+            sk = st["sketch"]
+    frame = plane_frame(sk) if sk else None
+    if not frame:
+        return None
+    o, xd, yd = frame["origin"], frame["x_dir"], frame["y_dir"]
+    n = _unit([xd[1] * yd[2] - xd[2] * yd[1], xd[2] * yd[0] - xd[0] * yd[2],
+               xd[0] * yd[1] - xd[1] * yd[0]])
+    w = t.get("world") or {}
+    a, b = w.get("start"), w.get("end")
+    if w.get("type") != "Line3D" or not a or not b:
+        c = next((c for c in sk.get("curves") or [] if t.get("token") and c.get("token") == t["token"]
+                  and c.get("type") == "line" and c.get("start") and c.get("end")), None)
+        if c is None:
+            return None
+        za, zb = ((c.get("z_mm") or {}).get(k, 0.0) for k in ("start", "end"))
+        a, b = ([o[i] + q[0] * xd[i] + q[1] * yd[i] + z * n[i] for i in range(3)]
+                for q, z in ((c["start"], za), (c["end"], zb)))
+    m = _unit([b[i] - a[i] for i in range(3)])
+    if not n or not m:
+        return None
+    nn = _unit([m[1] * n[2] - m[2] * n[1], m[2] * n[0] - m[0] * n[2], m[0] * n[1] - m[1] * n[0]])
+    if not nn:
+        return None
+    return {"origin": [round(v, 9) for v in a], "normal": [round(v, 12) for v in nn]}
+
+
 def emit_split(step, out, ctx):
     x = _x(step)
     ins = x.get("inputs") or {}
@@ -4261,6 +4399,25 @@ def emit_split(step, out, ctx):
         tool = {"body": sc_body(t["face"]["body"], ctx), "point": t["face"]["point"]}
     if not plane and not tool and not t:
         plane = _split_plane_from_faces(x)
+    if not plane and not tool:
+        # Crosslink 17 Dec: a solid body as the tool (its faces, schema 28), a sketch line
+        ways = _split_by_body_faces(x, ins, names, ctx)
+        kind = "body faces" if ways else "sketch line"
+        line = _split_plane_from_curve(step, t, ctx)
+        # the plane of the faces the split made, where they all lie in one (a guess the step's
+        # check decides on, after the line)
+        flat = _split_plane_from_faces(x) if line else None
+        for pl in (line, flat):
+            if pl and (pl is line or pl != line):
+                ways.append([{"command": "solid.split_body", "params": {"body": sc_body(n, ctx),
+                                                                         "plane": pl}}
+                             for n in names])
+        if ways:
+            out.extend(ways[0])
+            detail = {"bodies": names, "tool": kind}
+            if len(ways) > 1:
+                detail["fallbacks"] = ways[1:]
+            return detail
     if not plane and not tool:
         raise Skip("split tool is not a plane or a face of a body")
     for n in names:
@@ -4374,7 +4531,11 @@ def emit_rect_pattern(step, out, ctx):
                 params["spacing{}".format(n)] = "({}) / ((({}) - 1) / 2)".format(dist, count)
     plain = dict(params, **orig) if orig else None     # as written before (16 Dec)
     ways = [params]
-    skip = _pattern_left_out(step, pr, params, extent, ctx) if "features" in params else None
+    # Crosslink 17 Dec: Fusion's own list of the copies (schema 28) where it was read, the guess
+    # from the faces the pattern made where it was not
+    skip, known = _pattern_skip_from_elements(step, pr, params, extent)
+    if not known:
+        skip = _pattern_left_out(step, pr, params, extent, ctx) if "features" in params else None
     if skip:
         ways.insert(0, dict(params, skip=skip))
     if plain is not None and plain != params:
@@ -4382,6 +4543,8 @@ def emit_rect_pattern(step, out, ctx):
     detail = {"pattern": sorted(k for k in params if k in ("features", "bodies"))[0]}
     if skip:
         detail["instances_left_out"] = len(skip)
+        if known:
+            detail["instances_left_out_from"] = "elements"
     out.append({"command": "solid.pattern.rectangular", "params": ways[0]})
     if len(ways) > 1:
         detail["fallbacks"] = [[{"command": "solid.pattern.rectangular", "params": w}]
@@ -4409,6 +4572,27 @@ def _pattern_left_out(step, pr, params, extent, ctx):
            if f.get("point")]
     if not pts:
         return None
+    axes = _pattern_axes(pr, params, extent)
+    if axes is None:
+        return None
+    skip, total = [], 0
+    for i, (_, o1) in enumerate(axes[0]):
+        for j, (_, o2) in enumerate(axes[1]):
+            num = i * len(axes[1]) + j + 1
+            if num == 1:
+                continue
+            total += 1
+            off = [o1[k] + o2[k] for k in range(3)]
+            here = any(max(abs(p[k] + off[k] - q[k]) for k in range(3)) < 1e-3
+                       for p in pts for q in made)
+            if not here:
+                skip.append(num)
+    return skip if skip and len(skip) < total else None
+
+
+def _pattern_axes(pr, params, extent):
+    """Per direction of a rectangular pattern, its copies as SolidCraft orders them:
+    [(k, offset in mm)], or None where that cannot be told (see _pattern_left_out)."""
     axes = []
     for n, (qk, sk) in enumerate((("quantityOne", "distanceOne"), ("quantityTwo", "distanceTwo")), 1):
         if "dir{}".format(n) not in params:
@@ -4429,19 +4613,50 @@ def _pattern_left_out(step, pr, params, extent, ctx):
             order = list(range(count))
         d = _unit(params["dir{}".format(n)])
         axes.append([(k, [k * step_mm * c for c in d]) for k in order])
+    return axes
+
+
+def _pattern_skip_from_elements(step, pr, params, extent):
+    """The copies of a rectangular pattern that Fusion did not make, from its own list of them.
+
+    Crosslink 17 Dec (schema 28 `elements`): each copy with whether it is switched off
+    (`suppressed`) and its transform from the original (row-major, centimetres). A copy of the
+    rebuild is the element whose transform moves by the copy's offset, turning nothing. ->
+    (skip, True) with the copy numbers to leave out (an empty list when every copy is there),
+    or (None, False) where the elements were not read or do not answer for every copy; the
+    guess from the faces the pattern made (_pattern_left_out) is used then."""
+    els = (((step.get("x") or {}).get("elements") or {}).get("items")) or []
+    if not els or (((step.get("x") or {}).get("elements") or {}).get("count") or 0) > len(els):
+        return None, False
+    moves = []
+    for el in els:
+        m = ((el or {}).get("transform") or {}).get("row_major_cm")
+        if not isinstance(m, list) or len(m) != 16 or not isinstance(el.get("suppressed"), bool):
+            return None, False
+        if any(abs(m[4 * i + j] - (1.0 if i == j else 0.0)) > 1e-9 for i in range(3) for j in range(3)):
+            return None, False             # a pattern of rectangular copies only moves them
+        moves.append(([m[3] * 10.0, m[7] * 10.0, m[11] * 10.0], el["suppressed"]))
+    axes = _pattern_axes(pr, params, extent)
+    if axes is None:
+        return None, False
     skip, total = [], 0
     for i, (_, o1) in enumerate(axes[0]):
         for j, (_, o2) in enumerate(axes[1]):
             num = i * len(axes[1]) + j + 1
+            off = [o1[k] + o2[k] for k in range(3)]
+            hits = [s for t, s in moves if max(abs(t[k] - off[k]) for k in range(3)) < 1e-3]
+            if len(hits) != 1:
+                return None, False
             if num == 1:
+                if hits[0]:
+                    return None, False     # the original itself is never left out
                 continue
             total += 1
-            off = [o1[k] + o2[k] for k in range(3)]
-            here = any(max(abs(p[k] + off[k] - q[k]) for k in range(3)) < 1e-3
-                       for p in pts for q in made)
-            if not here:
+            if hits[0]:
                 skip.append(num)
-    return skip if skip and len(skip) < total else None
+    if total + 1 != len(moves) or len(skip) >= total:
+        return None, False
+    return skip, True
 
 
 def emit_circ_pattern(step, out, ctx):
@@ -4486,7 +4701,7 @@ def _in_sketch_plane(c, name, ctx):
     return abs(sum((c[i] - o[i]) * n[i] for i in range(3))) < 1e-4
 
 
-def _loft_section(sec, ctx):
+def _loft_section(sec, ctx, tag="Loft"):
     """One Fusion loft section -> a section of solid.loft: regions of one sketch, found by area
     and centroid among the regions the engine finds there, or a planar face of a body."""
     e = sec.get("entity") or {}
@@ -4517,21 +4732,177 @@ def _loft_section(sec, ctx):
     if name not in ctx["sketches"]:
         raise Skip("needs sketch {}, which was not translated".format(name))
     if not all(_in_sketch_plane(p.get("centroid_raw"), name, ctx) for p in profs):
+        # Crosslink 17 Dec: drawn at its height above the plane (schema 28 `z_mm`)
+        got = _section_at_height(profs, name, ctx, tag)
+        if got:
+            return got
         raise Skip("loft section lies off its sketch's plane")
     idx = match_profiles([{"sketch": name, "area_mm2": p.get("area_mm2"),
                            "centroid_model": p.get("centroid_raw")} for p in profs], ctx)
     if not idx:
+        # the sketch's curves off its plane, drawn flat in it, can split the section's region
+        got = _section_at_height(profs, name, ctx, tag)
+        if got:
+            return got
         raise Skip("a loft section is not one of the regions of sketch {}".format(name))
     return {"sketch": (ctx.get("sc_sketch") or {}).get(name), "profiles": idx}
 
 
+def _curve_heights(c):
+    """The heights above its sketch's plane of a sketch curve's defining points (schema 28
+    `z_mm`; a point without one lies in the plane), or None for a circle or arc that is not
+    parallel to the plane (schema 28 `normal`)."""
+    if c.get("normal"):
+        return None
+    zs = [(c.get("z_mm") or {}).get(k, 0.0) for k in ("start", "end", "center") if c.get(k)]
+    zs += [q[2] if len(q) > 2 else 0.0 for q in c.get("samples") or [] if q]
+    return zs
+
+
+def _flat_curve_cmd(c, curves):
+    """One sketch curve drawn by its x and y, or None for a kind not drawn here."""
+    kind, cons = c.get("type"), bool(c.get("construction"))
+    if kind == "line" and c.get("start") and c.get("end"):
+        if math.hypot(c["end"][0] - c["start"][0], c["end"][1] - c["start"][1]) < ZERO_LINE_MM:
+            return []
+        return [{"command": "sketch.line", "params": {"points": [c["start"][:2], c["end"][:2]],
+                                                      "construction": cons}}]
+    if kind == "circle" and c.get("center") and c.get("radius_mm") is not None:
+        return [{"command": "sketch.circle.center", "params": {
+            "center": c["center"][:2], "radius": c["radius_mm"], "construction": cons}}]
+    if kind == "arc" and c.get("center") and c.get("start") and c.get("end"):
+        return [{"command": "sketch.arc.center_point", "params": {
+            "center": c["center"][:2], "start": c["start"][:2], "end": c["end"][:2],
+            "construction": cons}}]
+    if kind in ("fitted_spline", "fixed_spline", "control_spline", "conic") and c.get("samples"):
+        pts = [[q[0], q[1]] for q in c["samples"] if q]
+        if len(pts) > SPLINE_POINTS:
+            k = (len(pts) - 1) / float(SPLINE_POINTS - 1)
+            pts = [pts[int(round(i * k))] for i in range(SPLINE_POINTS)]
+        if len(pts) < 2:
+            return None
+        if len(pts) > 3 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 1e-7:
+            return [{"command": "sketch.spline.fit_point", "params": {
+                "points": pts[:-1], "periodic": True, "construction": cons}}]
+        return [{"command": "sketch.spline.fit_point", "params": {"points": pts,
+                                                                  "construction": cons}}]
+    return None
+
+
+def _section_at_height(profs, name, ctx, tag, emit=True):
+    """A loft section of a sketch that holds curves off its plane, drawn on its own.
+
+    Crosslink 17 Dec (schema 28 `z_mm`): Fusion lets one sketch hold curves at several heights
+    above its plane (projected or intersected from elsewhere), and a loft can run from a region
+    at one height to a region at another. The rebuild drew every curve flat in the plane: a
+    loft section 300 mm up lay in the plane. The section's curves (those at the height its
+    profiles lie at) are drawn in a sketch of their own, on the plane moved that far along its
+    normal, and the section is found among that sketch's regions by area and centroid as any
+    other. A sketch read before schema 28 has no heights and gets None, as does one whose
+    curves at that height are not all drawn here. -> the section, its sketch's commands added
+    to the step's own (ctx["out"]), or with emit False the section and those commands."""
+    sk = (ctx.get("sketch_recs") or {}).get(name)
+    curves = (sk or {}).get("curves") or []
+    if not any(c.get("z_mm") or c.get("normal") for c in curves):
+        return None                                     # nothing off the plane was recorded
+    hs = [(p.get("centroid_raw") or p.get("centroid_model") or [0.0, 0.0, 0.0]) for p in profs]
+    if any(len(c) < 3 for c in hs):
+        return None
+    h = hs[0][2]
+    if any(abs(c[2] - h) > 1e-6 for c in hs):
+        return None
+    mine = []
+    for c in curves:
+        zs = _curve_heights(c)
+        if zs and all(abs(z - h) <= 1e-6 for z in zs):
+            mine.append(c)
+    frame = plane_frame(sk)
+    if not mine or not frame:
+        return None
+    xd, yd = frame["x_dir"], frame["y_dir"]
+    n = _unit([xd[1] * yd[2] - xd[2] * yd[1], xd[2] * yd[0] - xd[0] * yd[2],
+               xd[0] * yd[1] - xd[1] * yd[0]])
+    if not n:
+        return None
+    spec = dict(frame, origin=[round(frame["origin"][i] + h * n[i], 9) for i in range(3)])
+    key = "{} {} at {:g} mm".format(tag, name, round(h, 6))
+    cmds = [{"command": "sketch.create", "params": {"plane": spec, "name": key}}]
+    for c in mine:
+        got = _flat_curve_cmd(c, mine)
+        if got is None:
+            return None
+        cmds.extend(got)
+    ctx.setdefault("sketch_cmds", {})[key] = cmds
+    ctx.setdefault("curve_bounds", {})[key] = curve_bounds(mine)
+    ctx.setdefault("fusion_frames", {})[key] = spec
+    ctx.setdefault("target_profiles", {}).pop(key, None)
+    idx = match_profiles([{"sketch": key, "area_mm2": p.get("area_mm2"),
+                           "centroid_model": [c[0], c[1], 0.0]} for p, c in zip(profs, hs)], ctx)
+    if not idx:
+        return None
+    if not emit:
+        return {"sketch": key, "profiles": idx}, cmds
+    ctx["out"].extend(cmds)
+    return {"sketch": key, "profiles": idx}
+
+
+def _loft_end_ways(ends, n):
+    """Ways to give solid.loft Fusion's end conditions (schema 28 `loft_ends`) -> [{params}].
+
+    Crosslink 17 Dec. Fusion's direction condition holds the loft at an angle to the section
+    and with a weight; SolidCraft's loft meets the straight extrusion of an end section square
+    (`continuity` g1) or turns the direction it leaves in by an angle against its own (`leave`,
+    with `strength`). Which way Fusion counts its angle (from the section's normal or from its
+    plane, and which side is positive) is not known, so each reading is a way of its own and
+    the step's check decides: the ends whose angle is square to the section in that reading as
+    g1, then the angle and weight as `leave`. [] where an end is neither free nor a direction."""
+    first, last = 0, n - 1
+    want = {}
+    for e in ends or []:
+        if not isinstance(e, dict) or e.get("index") not in (first, last):
+            continue
+        t = e.get("type")
+        if t in (None, "LoftFreeEndCondition"):
+            continue
+        if t != "LoftDirectionEndCondition":
+            return []
+        a, w = e.get("angle"), e.get("weight")
+        a = a.get("value") if isinstance(a, dict) else a
+        w = w.get("value") if isinstance(w, dict) else w
+        if not isinstance(a, (int, float)):
+            return []
+        want[e["index"]] = (math.degrees(a), float(w) if isinstance(w, (int, float)) else 1.0)
+    if not want:
+        return []
+    ways = []
+    for square in (lambda d: abs(d) < 1e-6, lambda d: abs(abs(d) - 90.0) < 1e-6):
+        if all(square(d) for d, _ in want.values()):
+            ways.append({"continuity": ["g1" if i in want else "g0" for i in (first, last)]})
+    for turn in (lambda d: d, lambda d: -d, lambda d: 90.0 - d, lambda d: d - 90.0):
+        leave = []
+        for i in (first, last):
+            if i not in want:
+                leave.append(None)
+                continue
+            d, w = want[i]
+            ang = round(turn(d), 9)
+            if abs(ang) > 85.0 or not 0.0 < w < 3.0:
+                leave = None
+                break
+            leave.append({"angle": ang, "strength": w})
+        if leave and {"leave": leave} not in ways:
+            ways.append({"leave": leave})
+    return ways
+
+
 def emit_loft(step, out, ctx):
-    """A loft through two or more sections without rails, free at both ends: solid.loft through
-    the same regions. Fusion's tangency and direction end conditions keep their angle and weight
-    out of the timeline, so such a loft stays frozen."""
+    """A loft through two or more sections without rails: solid.loft through the same regions.
+    Free ends as they are; Fusion's direction end conditions where schema 28 recorded their
+    angle and weight (_loft_end_ways), else such a loft stays frozen."""
     x = _x(step)
     pr = x.get("props") or {}
-    secs = ((x.get("inputs") or {}).get("loftSections") or pr.get("loftSections") or {})
+    ins = x.get("inputs") or {}
+    secs = (ins.get("loftSections") or pr.get("loftSections") or {})
     items = secs.get("items") or []
     if len(items) < 2 or secs.get("count", 0) > len(items):
         raise Skip("loft sections were not recorded")
@@ -4541,13 +4912,27 @@ def emit_loft(step, out, ctx):
         raise Skip("closed loft")
     if ((pr.get("centerLineOrRails") or {}).get("count") or 0) > 0:
         raise Skip("loft with rails or a centerline")
+    ends = None
     for it in items:
         ec = (it.get("endCondition") or {}).get("type")
         if ec not in (None, "LoftFreeEndCondition"):
-            raise Skip("loft end condition {} (its angle and weight were not recorded)".format(ec))
-    sections = [_loft_section(it, ctx) for it in sorted(items, key=lambda i: i.get("index", 0))]
-    out.append({"command": "solid.loft", "params": {"sections": sections, "operation": op_of(step)}})
-    return {"sections": len(sections)}
+            ends = _loft_end_ways(ins.get("loft_ends"), len(items))
+            if not ends:
+                raise Skip("loft end condition {} (its angle and weight were not recorded)".format(ec))
+    mark = len(out)
+    tag = str(step.get("name") or "Loft")
+    sections = [_loft_section(it, ctx, tag) for it in sorted(items, key=lambda i: i.get("index", 0))]
+    base = {"sections": sections, "operation": op_of(step)}
+    if not ends:
+        out.append({"command": "solid.loft", "params": base})
+        return {"sections": len(sections)}
+    drawn = list(out[mark:])                  # sections drawn at their heights, if any
+    ways = [drawn + [{"command": "solid.loft", "params": dict(base, **w)}] for w in ends]
+    out.append(ways[0][-1])
+    detail = {"sections": len(sections), "end_conditions": len(ends)}
+    if len(ways) > 1:
+        detail["fallbacks"] = ways[1:]
+    return detail
 
 
 def _thread_face_ways(step, cyl, lo, hi, ctx, internal=None):
@@ -5220,6 +5605,49 @@ def emit_carried(step, out, ctx):
     them (sketches, mirrors, splits) carry the geometry itself, so the model is the same; what
     is lost is the named object to edit. Reported as `carried`, not as translated."""
     return {"carried": True}
+
+
+def _body_state(bodies):
+    """Fusion's bodies as a comparable list: name, volume, extent and face count of each."""
+    def r(v):
+        return round(v, 6) if isinstance(v, (int, float)) else v
+    return sorted((str(b.get("name")), r(b.get("volume_mm3")),
+                   json.dumps([[r(c) for c in q] for q in b.get("bbox_mm") or []]),
+                   b.get("faces")) for b in bodies or [])
+
+
+def _failed_no_op(step, ctx):
+    """Crosslink 17 Dec (schema 28 `health`): a step Fusion itself marks as failed (a red step)
+    that left its bodies exactly as they were before it (a fillet whose edges were lost rounds
+    nothing) is that: nothing. So is one whose health says it is suppressed though the step's
+    own flag read otherwise (three such steps on the first schema 28 read; a sketch is drawn
+    all the same, a later step may take it). Health "rolled_back" (a step after the design's
+    marker) says nothing about the step and is not taken. It is carried as a stated no-op, and
+    checked: the rebuild's bodies must match Fusion's after the step, as after any step. -> the
+    step's detail
+    (`carried`, with its check as `lockstep`), or None where any of that does not hold; the
+    step is then translated as before. A timeline read before schema 28 has no health."""
+    health = step.get("health")
+    if health not in ("error", "suppressed") or not ctx.get("cli") or step.get("entity") == "Sketch":
+        return None
+    after, before, built = step.get("bodies_after"), ctx.get("fusion_bodies"), ctx.get("built")
+    if not isinstance(after, list) or before is None or built is None:
+        return None
+    fb = _without_lost([b for b in after if b.get("solid") is not False])
+    if _body_state(fb) != _body_state(before):
+        return None
+    names, ok, _groups = match_bodies(fb, built)
+    if not ok:
+        return None
+    msg = step.get("health_message") or "no message"
+    why = ("Fusion's own feature failed: {}; it changed nothing".format(msg) if health == "error"
+           else "Fusion's health of the step says it is suppressed; it changed nothing")
+    out = {"carried": True, "fusion_health": health, "reason": why,
+           "lockstep": {"fusion_bodies": len(fb), "built_bodies": len(built),
+                        "matched": names.matched, "ok": True}}
+    if health == "error":
+        out["fusion_failed"] = msg
+    return out
 
 
 # Fit points per curved piece of a letter outline. 17 instead of 9 changed no letter's volume
@@ -6529,6 +6957,10 @@ def translate(doc, with_constraints=True, cli=None):
             continue
 
         handler = None if st0.get("mesh_base") else HANDLERS.get(kind)
+        # Crosslink 17 Dec: a step Fusion marks as failed that changed nothing (_failed_no_op)
+        noop = None if st0.get("mesh_base") else _failed_no_op(step, ctx)
+        if noop is not None:
+            handler = lambda _s, _o, _c, _d=noop: dict(_d)
         mark = len(cmds)
         # what stands before this step: a frozen state undoes the step, and then only these exist
         ctx["built_before"] = ctx.get("built")
@@ -6543,7 +6975,7 @@ def translate(doc, with_constraints=True, cli=None):
                 raise Skip("no mapping for {} yet".format(kind))
             # A step of a component placed elsewhere is written in the design's coordinates
             # (see occurrence_places); the step as before stays as the fallback.
-            place = places.get(pos) if kind in PLACED_KINDS else None
+            place = places.get(pos) if kind in PLACED_KINDS and noop is None else None
             wstep = placed_step(step, place[0]) if place else None
             old = None
             if wstep is not None and kind != "Sketch":

@@ -2440,6 +2440,281 @@ def case_sketch_moved_later():
     return doc, 3000.0, 2
 
 
+def case_failed_fillet_no_op():
+    """A 40 x 20 x 10 block, then a fillet Fusion itself marks as failed (schema 28 `health`):
+    its edges were lost, no edge was read, and the block after it is the block before it. The
+    step is a stated no-op, checked against Fusion's bodies; the block stays 8000 mm3. Then a
+    chamfer whose own flag reads not suppressed but whose health says it is, and which changed
+    nothing either: the same."""
+    blk = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    doc = design("FailedFilletNoOp", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [blk]),
+        {"index": 1, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "edge_points_missing": True, "health": "error",
+         "health_message": "Invented: the edges this fillet rounds are gone",
+         "bodies_after": [dict(blk)],
+         "x": {"props": {"type": "FilletFeature", "name": "Fillet1",
+                         "edgeSets": {"_": "list", "type": "FilletEdgeSets", "count": 1,
+                                      "items": [{"_": "object", "type": "ConstantRadiusFilletEdgeSet",
+                                                 "radius": {"_": "parameter", "expression": "2 mm",
+                                                            "value": 0.2, "unit": "mm"}}]}},
+               "body_count": 1, "face_count": 0, "faces": []}},
+        {"index": 2, "name": "Chamfer1", "entity": "ChamferFeature", "suppressed": False,
+         "edge_points_missing": True, "health": "suppressed",
+         "bodies_after": [dict(blk)],
+         "x": {"props": {"type": "ChamferFeature", "name": "Chamfer1"}, "body_count": 1,
+               "face_count": 0, "faces": []}}])
+    return doc, 8000.0, 3
+
+
+def case_grid_copy_switched_off():
+    """A 60 x 40 x 10 plate with an 8 x 8 pocket cut 4 mm into its underside at (4, 4), and a
+    3 x 2 pattern of that cut, 20 mm apart both ways. The copy at (+40, +20) is switched off in
+    Fusion; the faces the pattern made were not recorded, but its own list of copies (schema 28
+    `elements`, in no particular order) says which one is off: five pockets."""
+    W, H, T = 60.0, 40.0, 10.0
+    pocket = 8.0 * 8.0 * 4.0
+
+    def body(v, faces):
+        return {"name": "Body1", "solid": True, "visible": True, "volume_mm3": v,
+                "faces": faces, "bbox_mm": [[0.0, 0.0, 0.0], [W, H, T]]}
+
+    def el(i, dx, dy, off):
+        return {"id": i, "suppressed": off, "transform": {"_": "matrix", "row_major_cm": [
+            1.0, 0.0, 0.0, dx, 0.0, 1.0, 0.0, dy, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]}}
+    doc = design("GridCopySwitchedOff", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}],
+         "bodies_after": [body(W * H * T, 6)]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(8.0, 8.0, name="Sketch2", x0=4.0, y0=4.0),
+         "bodies_after": [body(W * H * T, 6)]},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "4 mm", "value_mm": 4.0}, "operation": "1",
+         "profiles": [{"sketch": "Sketch2", "point": [8.0, 8.0], "area_mm2": 64.0}],
+         "bodies_after": [body(W * H * T - pocket, 11)]},
+        {"index": 4, "name": "R-Pattern1", "entity": "RectangularPatternFeature",
+         "suppressed": False, "bodies_after": [body(W * H * T - 5 * pocket, 31)],
+         "x": {"props": {"type": "RectangularPatternFeature", "name": "R-Pattern1",
+                         "directionOne": {"_": "vector", "v": [1.0, 0.0, 0.0]},
+                         "directionTwo": {"_": "vector", "v": [0.0, 1.0, 0.0]},
+                         "distanceOne": {"_": "parameter", "expression": "20 mm", "value": 2.0},
+                         "distanceTwo": {"_": "parameter", "expression": "20 mm", "value": 2.0},
+                         "quantityOne": {"_": "parameter", "expression": "3", "value": 3.0},
+                         "quantityTwo": {"_": "parameter", "expression": "2", "value": 2.0},
+                         "isSymmetricInDirectionOne": False, "isSymmetricInDirectionTwo": False,
+                         "patternDistanceType": 1,
+                         "suppressedElementsIds": {"_": "object", "type": "tuple"}},
+               "body_count": 1,
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                            "items": [{"_": "object", "type": "ExtrudeFeature",
+                                                       "name": "Extrude2"}]}},
+               "elements": {"count": 6, "items": [
+                   el(1, 0.0, 0.0, False), el(2, 0.0, 2.0, False), el(3, 4.0, 2.0, True),
+                   el(4, 2.0, 0.0, False), el(5, 4.0, 0.0, False), el(6, 2.0, 2.0, False)]}}}])
+    return doc, W * H * T - 5 * pocket, 5
+
+
+def case_split_by_peg():
+    """A 40 x 20 x 10 block split by a peg: a solid cylinder r 3 from z -5 to 15 standing
+    through the block at (20, 10), a body of its own, used as the splitting tool (not
+    extended). Schema 28 records the peg's three faces; only its wall cuts the block. The block
+    keeps a hole, the plug inside it is a body of its own, the peg stays as it was."""
+    R, c = 3.0, (20.0, 10.0)
+    blk = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    peg = solid("Body2", (17, 7, -5), (23, 13, 15), math.pi * R * R * 20.0, faces=3)
+    plug = solid("Body3", (17, 7, 0), (23, 13, 10), math.pi * R * R * 10.0, faces=3)
+    holed = dict(blk, faces=7, volume_mm3=8000.0 - plug["volume_mm3"])
+    wall = cyl_wall(c, R, -5.0, 15.0, "Body2")
+    caps = [{"surface": {"type": "Plane", "origin": [c[0], c[1], z], "normal": [0.0, 0.0, s]},
+             "point": [c[0], c[1], z], "area_mm2": math.pi * R * R, "body": "Body2",
+             "bbox_mm": [[c[0] - R, c[1] - R, z], [c[0] + R, c[1] + R, z]]}
+            for z, s in ((15.0, 1.0), (-5.0, -1.0))]
+    disc = {"name": "Sketch2", "plane": {"name": "Plane1", "kind": "ConstructionPlane"},
+            "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -0.5,
+                          0.0, 0.0, 0.0, 1.0],
+            "curves": [{"type": "circle", "construction": False, "center": list(c),
+                        "radius_mm": R}],
+            "constraints": [], "dimensions": [], "profile_count": 1}
+    doc = design("SplitByPeg", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [blk]),
+        {"index": 1, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": disc, "bodies_after": [blk]},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "20 mm", "value_mm": 20.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": list(c), "area_mm2": math.pi * R * R}],
+         "bodies_after": [blk, peg]},
+        {"index": 3, "name": "Split1", "entity": "SplitBodyFeature", "suppressed": False,
+         "bodies_after": [holed, peg, plug],
+         "x": {"props": {"type": "SplitBodyFeature", "isSplittingToolExtended": False},
+               "inputs": {"splitBodies": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                          "items": [{"_": "body", "body": blk}]},
+                          "splittingTool": {"_": "body", "body": peg},
+                          "splitting_tool_faces": [wall] + caps},
+               "body_count": 2, "face_count": 2,
+               "faces": [dict(cyl_wall(c, R, 0.0, 10.0, b)) for b in ("Body1", "Body3")]}}])
+    return doc, 8000.0 + peg["volume_mm3"], 4
+
+
+def case_split_by_sketch_line():
+    """A 40 x 20 x 10 block split by a line of a sketch on XZ (Fusion's XZ sketch: its y runs
+    down the model's Z), standing upright at x = 15. Fusion sweeps the line along the sketch's
+    normal and extends it: the block is cut at x = 15 into a 15 mm and a 25 mm piece. The tool
+    is recorded as the sketch line with its place in the model (schema 28 `world`)."""
+    blk = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    left, right = solid("Body1", (0, 0, 0), (15, 20, 10), 3000.0), \
+        solid("Body2", (15, 0, 0), (40, 20, 10), 5000.0)
+    sk = {"name": "Sketch2", "plane": {"name": "XZ", "kind": "ConstructionPlane"},
+          "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0,
+                        0.0, 0.0, 0.0, 1.0],
+          "curves": [{"type": "line", "construction": False, "token": "tokL1",
+                      "start": [15.0, 5.0], "end": [15.0, -15.0]}],
+          "constraints": [], "dimensions": [], "profile_count": 0}
+    doc = design("SplitBySketchLine", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [blk]),
+        {"index": 1, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sk, "bodies_after": [blk]},
+        {"index": 2, "name": "Split1", "entity": "SplitBodyFeature", "suppressed": False,
+         "bodies_after": [left, right],
+         "x": {"props": {"type": "SplitBodyFeature", "isSplittingToolExtended": True},
+               "inputs": {"splitBodies": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                          "items": [{"_": "body", "body": blk}]},
+                          "splittingTool": {"_": "sketch_entity", "type": "SketchLine",
+                                            "token": "tokL1", "sketch": "Sketch2",
+                                            "world": {"type": "Line3D", "start": [15.0, 0.0, -5.0],
+                                                      "end": [15.0, 0.0, 15.0]}}},
+               "body_count": 2}}])
+    return doc, 8000.0, 3
+
+
+def _loft_section_rec(i, sketch, area, c, end="LoftFreeEndCondition"):
+    return {"_": "object", "type": "LoftSection", "index": i,
+            "endCondition": {"_": "object", "type": end},
+            "entity": {"_": "profile", "sketch": sketch, "area_mm2": area, "centroid_raw": c}}
+
+
+def case_loft_off_plane():
+    """One sketch on XY holds a circle r 10 in its plane and a circle r 5 30 mm above it (a
+    curve off the sketch's plane, schema 28 `z_mm`). A loft runs from the one to the other:
+    two sections loft ruled, a frustum, pi h / 3 (R^2 + R r + r^2). Drawn flat, the two circles
+    made a disc and a ring in the plane, and neither section was a region of them."""
+    h, R, r = 30.0, 10.0, 5.0
+    vol = math.pi * h / 3.0 * (R * R + R * r + r * r)
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                        0.0, 0.0, 0.0, 1.0],
+          "curves": [{"type": "circle", "construction": False, "center": [0.0, 0.0],
+                      "radius_mm": R},
+                     {"type": "circle", "construction": False, "center": [0.0, 0.0],
+                      "radius_mm": r, "z_mm": {"center": h}}],
+          "constraints": [], "dimensions": [], "profile_count": 2}
+    after = [{"name": "Body1", "solid": True, "volume_mm3": vol, "faces": 3,
+              "bbox_mm": [[-R, -R, 0.0], [R, R, h]]}]
+    doc = design("LoftOffPlane", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sk, "bodies_after": []},
+        {"index": 1, "name": "Loft1", "entity": "LoftFeature", "suppressed": False,
+         "operation": 3, "bodies_after": after,
+         "x": {"props": {"type": "LoftFeature", "name": "Loft1", "isSolid": True,
+                         "isClosed": False,
+                         "centerLineOrRails": {"_": "list", "count": 0, "items": []}},
+               "body_count": 1,
+               "inputs": {"loftSections": {"_": "list", "type": "LoftSections", "count": 2, "items": [
+                   _loft_section_rec(0, "Sketch1", math.pi * R * R, [0.0, 0.0, 0.0]),
+                   _loft_section_rec(1, "Sketch1", math.pi * r * r, [0.0, 0.0, h])]}}}}])
+    return doc, vol, 2
+
+
+def case_loft_direction_ends():
+    """A loft through three circles r 10 at z 0, 40 and 80, each end held square to its section
+    (Fusion's direction end condition, angle 0 and weight 1, schema 28 `loft_ends`): a
+    cylinder, pi r^2 h."""
+    R, h = 10.0, 80.0
+    vol = math.pi * R * R * h
+
+    def disc(name, z):
+        return {"name": name, "plane": {"name": "Plane" + name[-1], "kind": "ConstructionPlane"},
+                "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, z / 10.0,
+                              0.0, 0.0, 0.0, 1.0],
+                "curves": [{"type": "circle", "construction": False, "center": [30.0, 0.0],
+                            "radius_mm": R}],
+                "constraints": [], "dimensions": [], "profile_count": 1}
+
+    def end(i):
+        return {"index": i, "type": "LoftDirectionEndCondition",
+                "angle": {"_": "parameter", "name": "d{}".format(7 + 2 * i),
+                          "expression": "0.0 deg", "value": 0.0, "unit": "deg"},
+                "weight": {"_": "parameter", "name": "d{}".format(8 + 2 * i),
+                           "expression": "1", "value": 1.0, "unit": ""}}
+    after = [{"name": "Body1", "solid": True, "volume_mm3": vol, "faces": 3,
+              "bbox_mm": [[30.0 - R, -R, 0.0], [30.0 + R, R, h]]}]
+    a = math.pi * R * R
+    secs = [_loft_section_rec(0, "Sketch3", a, [30.0, 0.0, 0.0], "LoftDirectionEndCondition"),
+            {"_": "object", "type": "LoftSection", "index": 1,
+             "entity": {"_": "profile", "sketch": "Sketch2", "area_mm2": a,
+                        "centroid_raw": [30.0, 0.0, 0.0]}},
+            _loft_section_rec(2, "Sketch1", a, [30.0, 0.0, 0.0], "LoftDirectionEndCondition")]
+    doc = design("LoftDirectionEnds", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": disc("Sketch1", 0.0), "bodies_after": []},
+        {"index": 1, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": disc("Sketch2", 40.0), "bodies_after": []},
+        {"index": 2, "name": "Sketch3", "entity": "Sketch", "suppressed": False,
+         "sketch": disc("Sketch3", h), "bodies_after": []},
+        {"index": 3, "name": "Loft1", "entity": "LoftFeature", "suppressed": False,
+         "operation": 3, "bodies_after": after,
+         "x": {"props": {"type": "LoftFeature", "name": "Loft1", "isSolid": True,
+                         "isClosed": False,
+                         "centerLineOrRails": {"_": "list", "count": 0, "items": []}},
+               "body_count": 1,
+               "inputs": {"loftSections": {"_": "list", "type": "LoftSections", "count": 3,
+                                           "items": secs},
+                          "loft_ends": [end(0), end(2)]}}}])
+    return doc, vol, 4
+
+
+def case_extrude_off_plane():
+    """One sketch on XY holds a circle r 5 at (8, 0) in its plane and a circle r 10 at the origin
+    20 mm above it (schema
+    28 `z_mm`). The disc of the upper circle is extruded 10 mm: a cylinder r 10 from z 20 to
+    30. Drawn flat, the two circles overlap and split the disc, and the extrude took the part of
+    it its centroid falls in (from the profile plane too)."""
+    R, z0, d = 10.0, 20.0, 10.0
+    vol = math.pi * R * R * d
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+                        0.0, 0.0, 0.0, 1.0],
+          "curves": [{"type": "circle", "construction": False, "center": [8.0, 0.0],
+                      "radius_mm": 5.0},
+                     {"type": "circle", "construction": False, "center": [0.0, 0.0],
+                      "radius_mm": R, "z_mm": {"center": z0}}],
+          "constraints": [], "dimensions": [], "profile_count": 2}
+    after = [{"name": "Body1", "solid": True, "volume_mm3": vol, "faces": 3,
+              "bbox_mm": [[-R, -R, z0], [R, R, z0 + d]]}]
+    doc = design("ExtrudeOffPlane", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sk, "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": d}, "operation": "3",
+         "start_definition": "ProfilePlaneStartDefinition",
+         "profiles": [{"sketch": "Sketch1", "point": [0.0, 0.0], "centroid_model": [0.0, 0.0, z0],
+                       "area_mm2": math.pi * R * R,
+                       "bbox_model": [[-R, -R, z0], [R, R, z0]]}],
+         "bodies_after": after,
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude1",
+                         "startExtent": {"_": "object", "type": "ProfilePlaneStartDefinition",
+                                         "profilePlane": {"_": "plane_geometry",
+                                                          "origin": [0.0, 0.0, z0],
+                                                          "normal": [0.0, 0.0, 1.0],
+                                                          "u": [1.0, 0.0, 0.0],
+                                                          "v": [0.0, 1.0, 0.0]}}},
+               "body_count": 1}}])
+    return doc, vol, 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -2468,7 +2743,9 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_tapped_hole_class, case_modelled_tapped_hole,
          case_noisy_corners, case_side_drawn_twice, case_spline_ring, case_sketch_drawn_on,
          case_splines_above_plane, case_sliver_left_out, case_face_and_profile,
-         case_sketch_moved_later]
+         case_sketch_moved_later, case_failed_fillet_no_op, case_grid_copy_switched_off,
+         case_split_by_peg, case_split_by_sketch_line, case_loft_off_plane,
+         case_loft_direction_ends, case_extrude_off_plane]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
