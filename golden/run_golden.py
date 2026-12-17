@@ -2511,6 +2511,78 @@ def case_grid_copy_switched_off():
     return doc, W * H * T - 5 * pocket, 5
 
 
+def case_split_by_peg():
+    """A 40 x 20 x 10 block split by a peg: a solid cylinder r 3 from z -5 to 15 standing
+    through the block at (20, 10), a body of its own, used as the splitting tool (not
+    extended). Schema 28 records the peg's three faces; only its wall cuts the block. The block
+    keeps a hole, the plug inside it is a body of its own, the peg stays as it was."""
+    R, c = 3.0, (20.0, 10.0)
+    blk = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    peg = solid("Body2", (17, 7, -5), (23, 13, 15), math.pi * R * R * 20.0, faces=3)
+    plug = solid("Body3", (17, 7, 0), (23, 13, 10), math.pi * R * R * 10.0, faces=3)
+    holed = dict(blk, faces=7, volume_mm3=8000.0 - plug["volume_mm3"])
+    wall = cyl_wall(c, R, -5.0, 15.0, "Body2")
+    caps = [{"surface": {"type": "Plane", "origin": [c[0], c[1], z], "normal": [0.0, 0.0, s]},
+             "point": [c[0], c[1], z], "area_mm2": math.pi * R * R, "body": "Body2",
+             "bbox_mm": [[c[0] - R, c[1] - R, z], [c[0] + R, c[1] + R, z]]}
+            for z, s in ((15.0, 1.0), (-5.0, -1.0))]
+    disc = {"name": "Sketch2", "plane": {"name": "Plane1", "kind": "ConstructionPlane"},
+            "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -0.5,
+                          0.0, 0.0, 0.0, 1.0],
+            "curves": [{"type": "circle", "construction": False, "center": list(c),
+                        "radius_mm": R}],
+            "constraints": [], "dimensions": [], "profile_count": 1}
+    doc = design("SplitByPeg", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [blk]),
+        {"index": 1, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": disc, "bodies_after": [blk]},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "20 mm", "value_mm": 20.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": list(c), "area_mm2": math.pi * R * R}],
+         "bodies_after": [blk, peg]},
+        {"index": 3, "name": "Split1", "entity": "SplitBodyFeature", "suppressed": False,
+         "bodies_after": [holed, peg, plug],
+         "x": {"props": {"type": "SplitBodyFeature", "isSplittingToolExtended": False},
+               "inputs": {"splitBodies": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                          "items": [{"_": "body", "body": blk}]},
+                          "splittingTool": {"_": "body", "body": peg},
+                          "splitting_tool_faces": [wall] + caps},
+               "body_count": 2, "face_count": 2,
+               "faces": [dict(cyl_wall(c, R, 0.0, 10.0, b)) for b in ("Body1", "Body3")]}}])
+    return doc, 8000.0 + peg["volume_mm3"], 4
+
+
+def case_split_by_sketch_line():
+    """A 40 x 20 x 10 block split by a line of a sketch on XZ (Fusion's XZ sketch: its y runs
+    down the model's Z), standing upright at x = 15. Fusion sweeps the line along the sketch's
+    normal and extends it: the block is cut at x = 15 into a 15 mm and a 25 mm piece. The tool
+    is recorded as the sketch line with its place in the model (schema 28 `world`)."""
+    blk = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    left, right = solid("Body1", (0, 0, 0), (15, 20, 10), 3000.0), \
+        solid("Body2", (15, 0, 0), (40, 20, 10), 5000.0)
+    sk = {"name": "Sketch2", "plane": {"name": "XZ", "kind": "ConstructionPlane"},
+          "transform": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0,
+                        0.0, 0.0, 0.0, 1.0],
+          "curves": [{"type": "line", "construction": False, "token": "tokL1",
+                      "start": [15.0, 5.0], "end": [15.0, -15.0]}],
+          "constraints": [], "dimensions": [], "profile_count": 0}
+    doc = design("SplitBySketchLine", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [blk]),
+        {"index": 1, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sk, "bodies_after": [blk]},
+        {"index": 2, "name": "Split1", "entity": "SplitBodyFeature", "suppressed": False,
+         "bodies_after": [left, right],
+         "x": {"props": {"type": "SplitBodyFeature", "isSplittingToolExtended": True},
+               "inputs": {"splitBodies": {"_": "list", "type": "ObjectCollection", "count": 1,
+                                          "items": [{"_": "body", "body": blk}]},
+                          "splittingTool": {"_": "sketch_entity", "type": "SketchLine",
+                                            "token": "tokL1", "sketch": "Sketch2",
+                                            "world": {"type": "Line3D", "start": [15.0, 0.0, -5.0],
+                                                      "end": [15.0, 0.0, 15.0]}}},
+               "body_count": 2}}])
+    return doc, 8000.0, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -2539,7 +2611,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_tapped_hole_class, case_modelled_tapped_hole,
          case_noisy_corners, case_side_drawn_twice, case_spline_ring, case_sketch_drawn_on,
          case_splines_above_plane, case_sliver_left_out, case_face_and_profile,
-         case_sketch_moved_later, case_failed_fillet_no_op, case_grid_copy_switched_off]
+         case_sketch_moved_later, case_failed_fillet_no_op, case_grid_copy_switched_off,
+         case_split_by_peg, case_split_by_sketch_line]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

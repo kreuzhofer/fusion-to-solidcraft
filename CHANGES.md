@@ -644,3 +644,14 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   the faces the pattern made as before (feature patterns only). The pattern with every copy
   stays the fallback. Golden case GridCopySwitchedOff (a 3 x 2 pattern of pockets, one copy
   off, whose faces were not recorded).
+- Split Body with a solid body as its tool (schema 28 `splitting_tool_faces`, 17 Dec):
+  SolidCraft cuts with a body's faces (`tool_sheet` "faces", each face by a point) and refuses
+  a face that does not cut the body (a peg's end caps outside the block). Tried in turn: the
+  tool faces that a face the split made lies on, those whose extent meets the split body's, all
+  of them, and one cutting face extended. Golden case SplitByPeg.
+- Split Body with a sketch line as its tool splits along the plane through the line and its
+  sketch's normal (17 Dec): the line in the model is the tool's schema 28 `world`, else the
+  sketch's own line of the same token carried into the model by the sketch's frame (that works
+  on schema 27 timelines too). The plane of the faces the split made, where they lie in one, is
+  tried after it. A sketch arc or spline as the tool stays frozen. Golden case
+  SplitBySketchLine.

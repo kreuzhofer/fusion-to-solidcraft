@@ -4246,6 +4246,112 @@ def _split_plane_from_faces(x):
     return {"origin": [round(v, 9) for v in o], "normal": [round(v, 12) for v in n]}
 
 
+def _on_face(p, f, tol=1e-4):
+    """Could point p lie on face f (a face record)? Within its extent, and on its surface where
+    that is a plane or a cylinder; of other surfaces only the extent is known."""
+    bb = f.get("bbox_mm")
+    if not p or not bb or any(p[k] < bb[0][k] - tol or p[k] > bb[1][k] + tol for k in range(3)):
+        return False
+    sf = f.get("surface") or {}
+    o = sf.get("origin")
+    if sf.get("type") == "Plane" and o and sf.get("normal"):
+        n = _unit(sf["normal"])
+        return bool(n) and abs(_dot([p[i] - o[i] for i in range(3)], n)) <= tol
+    if sf.get("type") == "Cylinder" and o and sf.get("axis") and sf.get("radius_mm"):
+        a = _unit(sf["axis"])
+        d = [p[i] - o[i] for i in range(3)]
+        along = _dot(d, a)
+        return bool(a) and abs(math.sqrt(max(0.0, _dot(d, d) - along * along)) - sf["radius_mm"]) <= tol
+    return True
+
+
+def _boxes_meet(a, b, tol=1e-6):
+    return bool(a and b) and all(a[0][k] <= b[1][k] + tol and b[0][k] <= a[1][k] + tol
+                                 for k in range(3))
+
+
+def _split_by_body_faces(x, ins, names, ctx):
+    """A split whose tool is a solid body (schema 28 `splitting_tool_faces`): SolidCraft cuts
+    with a body's faces (`tool_sheet` "faces"), each picked by a point, and refuses a face that
+    does not cut the body. -> [command lists], one per choice of faces, the likeliest first:
+    the faces a face the split made lies on, those whose extent meets the split bodies', all
+    of them; for one cutting face also that face extended. [] where this does not apply."""
+    t = ins.get("splittingTool")
+    faces = [f for f in ins.get("splitting_tool_faces") or [] if f.get("point")]
+    if not (isinstance(t, dict) and t.get("_") == "body") or not faces \
+            or len(faces) != len(ins.get("splitting_tool_faces") or []) \
+            or ins.get("splitting_tool_face_count"):
+        return []
+    tb = sc_body(t["body"].get("name"), ctx)
+    boxes = {}
+    for it in (ins.get("splitBodies") or {}).get("items") or []:
+        b = (it or {}).get("body") or {}
+        boxes[b.get("name")] = b.get("bbox_mm")
+    made = [f.get("point") for f in x.get("faces") or [] if f.get("point")]
+    cut = [f for f in faces if any(_on_face(p, f) for p in made)]
+    near = [f for f in faces if any(_boxes_meet(f.get("bbox_mm"), bb) for bb in boxes.values())]
+    ways, seen = [], []
+    for sel, sheet in ((cut, "faces"), (near, "faces"), (faces, "faces"),
+                       (cut if len(cut) == 1 else [], "extended")):
+        key = (sheet, [f["point"] for f in sel])
+        if not sel or key in seen:
+            continue
+        seen.append(key)
+        way = []
+        for n in names:
+            mine = [f for f in sel if _boxes_meet(f.get("bbox_mm"), boxes.get(n))] \
+                if boxes.get(n) else sel
+            if not mine:
+                continue
+            params = {"body": sc_body(n, ctx), "tool": {"body": tb, "point": mine[0]["point"]}}
+            if sheet == "faces":
+                params["tool_sheet"] = "faces"
+                if len(mine) > 1:
+                    params["tool_faces"] = [f["point"] for f in mine[1:]]
+            way.append({"command": "solid.split_body", "params": params})
+        if way:
+            ways.append(way)
+    return ways
+
+
+def _split_plane_from_curve(step, t, ctx):
+    """The plane a sketch line splits along: through the line and its sketch's normal (Fusion
+    sweeps a sketch curve along the normal into the sheet it splits with). The line in the
+    model is the schema 28 `world` of the tool, else the sketch's own line of the same token
+    carried into the model by the sketch's frame. -> {origin, normal} or None."""
+    if not (isinstance(t, dict) and t.get("_") == "sketch_entity" and t.get("type") == "SketchLine"):
+        return None
+    sk = None
+    for st in ctx.get("timeline") or []:
+        if (st.get("index") or 0) >= (step.get("index") or 0):
+            break
+        if st.get("entity") == "Sketch" and (st.get("sketch") or {}).get("name") == t.get("sketch"):
+            sk = st["sketch"]
+    frame = plane_frame(sk) if sk else None
+    if not frame:
+        return None
+    o, xd, yd = frame["origin"], frame["x_dir"], frame["y_dir"]
+    n = _unit([xd[1] * yd[2] - xd[2] * yd[1], xd[2] * yd[0] - xd[0] * yd[2],
+               xd[0] * yd[1] - xd[1] * yd[0]])
+    w = t.get("world") or {}
+    a, b = w.get("start"), w.get("end")
+    if w.get("type") != "Line3D" or not a or not b:
+        c = next((c for c in sk.get("curves") or [] if t.get("token") and c.get("token") == t["token"]
+                  and c.get("type") == "line" and c.get("start") and c.get("end")), None)
+        if c is None:
+            return None
+        za, zb = ((c.get("z_mm") or {}).get(k, 0.0) for k in ("start", "end"))
+        a, b = ([o[i] + q[0] * xd[i] + q[1] * yd[i] + z * n[i] for i in range(3)]
+                for q, z in ((c["start"], za), (c["end"], zb)))
+    m = _unit([b[i] - a[i] for i in range(3)])
+    if not n or not m:
+        return None
+    nn = _unit([m[1] * n[2] - m[2] * n[1], m[2] * n[0] - m[0] * n[2], m[0] * n[1] - m[1] * n[0]])
+    if not nn:
+        return None
+    return {"origin": [round(v, 9) for v in a], "normal": [round(v, 12) for v in nn]}
+
+
 def emit_split(step, out, ctx):
     x = _x(step)
     ins = x.get("inputs") or {}
@@ -4261,6 +4367,25 @@ def emit_split(step, out, ctx):
         tool = {"body": sc_body(t["face"]["body"], ctx), "point": t["face"]["point"]}
     if not plane and not tool and not t:
         plane = _split_plane_from_faces(x)
+    if not plane and not tool:
+        # Crosslink 17 Dec: a solid body as the tool (its faces, schema 28), a sketch line
+        ways = _split_by_body_faces(x, ins, names, ctx)
+        kind = "body faces" if ways else "sketch line"
+        line = _split_plane_from_curve(step, t, ctx)
+        # the plane of the faces the split made, where they all lie in one (a guess the step's
+        # check decides on, after the line)
+        flat = _split_plane_from_faces(x) if line else None
+        for pl in (line, flat):
+            if pl and (pl is line or pl != line):
+                ways.append([{"command": "solid.split_body", "params": {"body": sc_body(n, ctx),
+                                                                         "plane": pl}}
+                             for n in names])
+        if ways:
+            out.extend(ways[0])
+            detail = {"bodies": names, "tool": kind}
+            if len(ways) > 1:
+                detail["fallbacks"] = ways[1:]
+            return detail
     if not plane and not tool:
         raise Skip("split tool is not a plane or a face of a body")
     for n in names:
