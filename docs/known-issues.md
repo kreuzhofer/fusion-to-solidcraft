@@ -1,0 +1,85 @@
+# Known issues
+
+What still keeps steps from being rebuilt from their history, as measured on one library of
+about 200 designs. Counts only; no design data. "Steps" are timeline steps that end up frozen
+(their result taken from Fusion's STEP state) or left out. Measured 2026-12-17/18 with the
+translator on branch `params-follow`, extractor schema 28, SolidCraft 0.66.0 unless said otherwise.
+Quick set: 186 designs, 2,129 steps. Night set: 28 big designs, 3,777 steps.
+
+Where a step is refused, the translator freezes it and the steps around it stay editable. Nothing
+here is hidden by a looser check: every number is the lockstep check against Fusion's bodies.
+
+## 1. SolidCraft kernel (SMLib) refuses a step Fusion builds
+
+The largest group. Not fixable in the translator except by finding another way to write the
+same step (see "Workarounds" at the end).
+
+| Refusal | Quick set (steps) | Night set (steps) | Upstream tickets that look related |
+|---|---|---|---|
+| Boolean in an extrude cut or join (`SmApiBoolean`: "wrong sector", "no radial sector", "certified vertex gaps", "intersection loop left open", "faces that bound no material", "not a closed solid") | 52 | 13 | many near-coincidence tickets, e.g. #27209, #33496, #33591, #32811, #30928, #22139, #32209 |
+| Boolean in a combine (join, cut) | 21 | – | same family; #24466 ("0 nearest points", closed 2026-12-16, still fails on 0.67) |
+| Boolean in a split body | 9 | – | #18501 (split of a mesh-converted body) |
+| Boolean in a hole | 2 | ~40 ("no radial sector", "loop left open") | none for holes specifically |
+| Fillet "larger than the faces beside its edges allow" | 15 (+16 other fillet refusals) | ~38 | #20515 (open, same message); #22152 closed |
+| Chamfer "larger than the faces beside its edges allow" | 3 | ~18 | same family as #20515 |
+| Offset Face: "no room could be shown inside the body" | 2 | 24 | none found (#17122 is another case) |
+| Offset Face: "no certified bound" | 3 | 4 | #21522 (open) |
+| Offset Face: "a blend on a moved face …" | 2 | 12 | #16276 (open), #22810 (closed) |
+| Offset Face: "port invariant … a defect to report" | – | 2 | #25317, #17598 (both closed: came back) |
+| Delete Face refused | – | 2 | #25617, #34472, #5182 (open) |
+| Shell, draft, sweep, mirror, other | ~10 | – | – |
+
+Eleven small repros of the boolean refusals (bodies converted from a noisy generated mesh, then
+an extrude cut, a join or a hole) are kept outside the repository. All eleven fail the same way
+on 0.66.0 and 0.67.0.
+
+## 2. SolidCraft versions
+
+- **0.67.0** (2026-12-17) against 0.66.0 on the quick set: exact 51 → 52, frozen steps 307 → 310.
+  One fillet "larger than" case and one Offset Face now build. One design loses 5 steps: 0.67
+  refuses to build on a body imported from a Fusion STEP state whose edge or vertex tolerance is
+  over 1 mm ("not supported yet: an edge tolerance over 1 mm in SMLib"), which 0.66 accepted. The
+  golden suite passes on 0.67. The toolkit stays on 0.66 for measuring until a release is better
+  overall.
+- **STEP import speed:** the default STEP reader of 0.62 to 0.67 is several times slower than 0.59's
+  (a 6 MB file: 88 s on 0.59, over 300 s on 0.66). The `cadmpeg` reader takes 6 s; in 2 of 30
+  files it gives open shells. The translator's `--step-reader cadmpeg` checks every import and
+  falls back to the default reader. No upstream ticket found.
+- **0.66 vs 0.59 measuring:** some frozen Fusion states measure about 1 % off on 0.66 where 0.59
+  matched, so a fallback to Fusion's state is refused and later steps are lost (one design in the
+  night set, 2 steps).
+
+## 3. Fusion does not give the data
+
+- **Mesh features** (Base Mesh Feature and other mesh steps: "no mapping for Feature yet"):
+  31 steps in 12 designs of the quick set, 121 steps in 4 designs of the night set. Mesh bodies
+  are not in Fusion's STEP states either.
+- **Sketches with no readable curves** (sections of mesh bodies): the API returns no geometry.
+- **Steps after the rollback marker** come out as `rolled_back`.
+- **Surface-body split tools**: no state file for the tool body.
+- **Designs with more than 300 steps** are not read again for schema 28 (it would take hours
+  each); they keep their schema-27 data (`CONCERNS_28_MAX_STEPS` in the extractor).
+- **Components with bodies and no recipe** (often from linked designs; night set: about 360
+  steps, most of them in a few big assemblies).
+
+## 4. Translator gaps (ours)
+
+- A step translated with **zero commands** is not lockstep-checked.
+- **Face counts** are compared only for grouped bodies; a coil thread has many more faces than
+  Fusion's and still passes on volume.
+- **Loft end conditions:** Fusion's end weights are read (schema 28) but not carried.
+- **Mirror and pattern copies:** a copy whose transform Fusion does not report stays unplaced.
+- **Offset Face "no face at [x, y, z]"** (about 20 steps in the night set): the face pick misses;
+  probably our pick, not the kernel.
+- **Assembly steps** without a mapping: Rigid Group, As-built Joint (night set, 14 steps each).
+
+## Workarounds that are open
+
+- **Another way to write a refused step.** The translator already tries several ways for some
+  steps (`detail["fallbacks"]`). For kernel refusals the same could be done: an extrude cut as a
+  separate tool body and a combine; a combine one tool at a time or in another order; a fillet
+  without tangent propagation or split into groups of edges; a hole as a sketch and a cut. Every
+  way is kept only if the lockstep check passes.
+- **Mesh bodies from Fusion:** the extractor could export mesh bodies as STL per step, and the
+  translator insert them as meshes, so the steps around them stay editable. Needs an
+  extraction pass.
