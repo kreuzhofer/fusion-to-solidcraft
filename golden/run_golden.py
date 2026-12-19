@@ -901,6 +901,39 @@ def case_fillet_of_a_face():
     return doc, round_disc_top_volume(R, H, r), 3
 
 
+def case_fillet_given_face():
+    """A fillet of one set given the top face of a disc and the bottom rim as an edge rounds both
+    rims. The set's pick for the face is the origin of its surface, on no edge, and no round
+    face was recorded; schema 28 records a point on each edge of the face it was given."""
+    R, H, r = 15.0, 10.0, 3.0
+    disc = solid("Body1", (-R, -R, 0), (R, R, H), math.pi * R * R * H, faces=3)
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "curves": [{"type": "circle", "construction": False, "center": [0.0, 0.0],
+                      "radius_mm": R}],
+          "constraints": [], "dimensions": [], "profile_count": 1}
+    cut = math.pi * R * R * H - round_disc_top_volume(R, H, r)
+    vol = math.pi * R * R * H - 2 * cut
+    top = {"surface": {"type": "Plane", "origin": [0.0, 0.0, H], "normal": [0.0, 0.0, 1.0]},
+           "point": [0.0, 0.0, H], "area_mm2": math.pi * R * R, "body": "Body1",
+           "bbox_mm": [[-R, -R, H], [R, R, H]]}
+    picks = [[0.0, 0.0, H], [-R, 0.0, 0.0]]
+    doc = design("FilletGivenFace", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": H}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [0.0, 0.0], "area_mm2": math.pi * R * R}],
+         "bodies_after": [disc]},
+        {"index": 2, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "edge_sets": [{"edge_points": picks, "kind": "ConstantRadiusFilletEdgeSet",
+                        "radius": {"expression": "3 mm", "value_mm": r},
+                        "given": [{"kind": "face", "face": top, "edge_points": [[R, 0.0, H]]},
+                                  {"kind": "edge"}]}],
+         "edge_count": 2, "edge_points": picks,
+         "bodies_after": [dict(disc, faces=5, volume_mm3=vol)],
+         "x": {"props": {"type": "FilletFeature", "name": "Fillet1"}}}])
+    return doc, vol, 3
+
+
 def case_tube_corner_rounds():
     """The outside and inside corner of a thin square tube rounded in one fillet, 6 mm outside and
     4.5 mm inside. Rounded outside first, the round breaks through the wall; inside first, both
@@ -2833,7 +2866,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_chamfered_push_through_hole,
          case_moved_occurrence, case_captured_position, case_pasted_occurrence,
          case_pasted_two_bodies,
-         case_chamfer_at_angle, case_fillet_of_a_face, case_tube_corner_rounds,
+         case_chamfer_at_angle, case_fillet_of_a_face, case_fillet_given_face,
+         case_tube_corner_rounds,
          case_fillet_two_bodies, case_rim_in_two_sets, case_chamfer_off_the_rim,
          case_two_edges_one_pick,
          case_spline_jaw, case_pocket_start_offset, case_face_joins_neighbour,

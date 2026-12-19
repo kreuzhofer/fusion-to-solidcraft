@@ -726,3 +726,13 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   quick-set designs with refused Offset Faces steps: 2 steps in 2 designs rebuild that were
   frozen, nothing else changed. Golden case ChamferedPushThroughHole (also rebuilt with the
   distance changed).
+- A fillet or chamfer set given a face (Fusion rounds every edge of it) is also tried on points
+  along the face's edges, which schema 28 records (`given`), 19 Dec: the set's pick for the face
+  is the origin of its surface, on no edge ("no edge at [120, 0, 12]: the nearest edge is
+  8.723 mm away"), or one that snaps to the wrong edge ("the edge at ... is smooth"). It is the
+  first way after the picks as recorded, so a step that builds today is built as before. On the
+  reference library only 3 steps in 2 designs have such sets (17 designs were read at schema
+  28), and none of them gains: with the right edges picked, one is refused by the kernel (a
+  face narrows to a point at a thread's end, a radius limit with tangent propagation off) and
+  two are fillets that changed nothing or next to nothing in Fusion. Golden case
+  FilletGivenFace.
