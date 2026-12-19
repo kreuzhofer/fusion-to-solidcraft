@@ -706,3 +706,10 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   one body. Joins into a body whose Fusion state SolidCraft's check fails (with either STEP
   reader) are refused with their targets and stay frozen, rightly. Golden case
   JoinSharedNames.
+- Where no way of a step passes the step check, the way that matched most of Fusion's bodies is
+  kept, not the last one tried (19 Dec). Where an earlier step already left the rebuild apart
+  from Fusion (a linked component that came without its bodies) every way fails the check, and
+  an extrude took its last way, from its profile plane 30 mm off where its first way matched
+  its body; the patterns of that body after it found no partner and stayed untranslated. The
+  better way is built once more; with no more bodies matched than the last, the last stays as
+  before. Golden check "kept way".

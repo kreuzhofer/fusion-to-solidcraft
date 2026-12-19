@@ -2840,6 +2840,57 @@ def group_faces_check():
     return out
 
 
+def kept_way_doc():
+    """A 40 x 20 x 10 plate, a step with no mapping that adds a body the rebuild never gets (so
+    every check after it fails), then a 20 x 20 x 10 block extruded from a sketch whose profile
+    plane reads 30 mm above it: the extrude has two ways, from the sketch (Fusion's block) and
+    from 30 mm up. Neither passes the check; the first matches the block, the second does not."""
+    plate = solid("Body1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), 8000.0)
+    lost = solid("Body2", (0.0, 50.0, 0.0), (10.0, 60.0, 10.0), 1000.0)
+    block = solid("Body3", (100.0, 0.0, 0.0), (120.0, 20.0, 10.0), 4000.0)
+    return design("KeptWay", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "Rib1", "entity": "RibFeature", "suppressed": False,
+         "bodies_after": [plate, lost]},
+        {"index": 3, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(20.0, 20.0, name="Sketch2", x0=100.0)},
+        {"index": 4, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "start_definition": "ProfilePlaneStartDefinition",
+         "profiles": [{"sketch": "Sketch2", "point": [110.0, 10.0], "area_mm2": 400.0}],
+         "x": {"props": {"startExtent": {"type": "ProfilePlaneStartDefinition", "profilePlane": {
+             "origin": [110.0, 10.0, 30.0], "normal": [0.0, 0.0, 1.0],
+             "u": [1.0, 0.0, 0.0], "v": [0.0, 1.0, 0.0]}}}},
+         "bodies_after": [plate, lost, block]}])
+
+
+def kept_way_check():
+    """Where no way of a step passes the check (an earlier step left the rebuild apart from
+    Fusion), the way that matched most of Fusion's bodies is kept, not the last one tried: the
+    block stays on its sketch (z 0 to 10), not 30 mm above it."""
+    doc = kept_way_doc()
+    tj = os.path.join(HERE, doc["name"] + ".timeline.json")
+    sj = os.path.join(HERE, doc["name"] + ".json")
+    with open(tj, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2)
+    p = run([sys.executable, TRANSLATOR, tj, "-o", sj])
+    if p.returncode != 0:
+        print("  translator failed: FAIL")
+        return [("KeptWay", "translator failed: " + (p.stderr or "")[:160])]
+    d, err = measure(sj)
+    got = [b for b in (d or {}).get("bodies") or [] if abs((b.get("volume_mm3") or 0) - 4000.0) < 8.0]
+    z = got[0]["bbox"]["min"][2] if len(got) == 1 else None
+    ok = z is not None and abs(z) < 1e-3
+    print("  block of the step no way matched starts at z {}: {}".format(
+        "-" if z is None else "{:.3f}".format(z), "pass" if ok else "FAIL"))
+    return [] if ok else [("KeptWay", "the block starts at z {} (err {}), not 0".format(z, err))]
+
+
 def reader_names_check():
     """A state read again by the default reader (_reread_failed_body) keeps the names the fast
     reader gave its bodies. cadmpeg names a body after the file, the default reader after the
@@ -2973,6 +3024,9 @@ def main():
 
     print("\nreader names check")
     failures.extend(reader_names_check())
+
+    print("\nkept way check")
+    failures.extend(kept_way_check())
 
     print("\n" + "=" * 78)
     if failures:
