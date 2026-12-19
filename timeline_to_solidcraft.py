@@ -2261,17 +2261,37 @@ def _with_targets(step, made, ctx):
     before = [b for b in ctx.get("fusion_bodies") or [] if b.get("name")]
     after = [b for b in after if b.get("name") and b.get("solid") is not False]
     bn, an = [b["name"] for b in before], [b["name"] for b in after]
-    if len(set(bn)) != len(bn) or len(set(an)) != len(an):
-        return None                      # names not unique
+
+    def differ(v, w):
+        return abs(v - w) > max(1e-6, 1e-9 * abs(w))
+
+    # 19 Dec: only the names of the bodies the step changes must be unique. An assembly repeats
+    # names across its components (a linked part's "Body1" in each copy); all names had to be
+    # unique, so in a design of 2,400 bodies no join got its targets, and a join into a body
+    # that came in from Fusion's state was left a body of its own beside it. A repeated name
+    # whose bodies the step changed or took away cannot be told apart: no targets, as before.
+    cb, ca = collections.Counter(bn), collections.Counter(an)
+    rep = {n for n in cb if cb[n] > 1} | {n for n in ca if ca[n] > 1}
+    if rep:
+        vb, va = {}, {}
+        for lst, into in ((before, vb), (after, va)):
+            for b in lst:
+                if b["name"] in rep:
+                    into.setdefault(b["name"], []).append(b.get("volume_mm3") or 0.0)
+        for n in rep:
+            x, y = sorted(vb.get(n) or []), sorted(va.get(n) or [])
+            if len(x) != len(y) or any(differ(v, w) for v, w in zip(y, x)):
+                return None              # a repeated name among the bodies the step changed
     # A body that is gone after a join was joined into another one (Fusion joins every body the
     # extrude reaches; SolidCraft only its targets, or for an extrude of a face only that face's
     # body); after a cut it was cut away. It is a target too.
-    gone = [n for n in bn if n not in set(an)]
+    an_set = set(an)
+    gone = [n for n in bn if n not in an_set]
     if ("faces" in p or "face_body" in p) and not gone:
         return None                      # a face's own body is the default target already
-    old = {b["name"]: b.get("volume_mm3") or 0.0 for b in before}
+    old = {b["name"]: b.get("volume_mm3") or 0.0 for b in before if b["name"] not in rep}
     changed = [b["name"] for b in after if b["name"] in old and
-               abs((b.get("volume_mm3") or 0.0) - old[b["name"]]) > max(1e-6, 1e-9 * old[b["name"]])]
+               differ(b.get("volume_mm3") or 0.0, old[b["name"]])]
     if not changed and not gone:
         return None
     changed += gone
@@ -7064,6 +7084,9 @@ def translate(doc, with_constraints=True, cli=None):
         rel_singles = []
         step_cmds = None
         fb_next = 0
+        # 19 Dec: the ways that built but did not match, by how many of Fusion's bodies each
+        # matched (see below where none matches)
+        first_way, way_matched, settled = list(cmds[mark:]), [], False
         while True:
             tried = list(cmds[mark:])
             if cli and rec.get("status") == "translated" and len(cmds) > mark:
@@ -7164,7 +7187,35 @@ def translate(doc, with_constraints=True, cli=None):
                 rec.get("lockstep") and not rec["lockstep"]["ok"])
             alts = detail.get("fallbacks") or (
                 [detail["fallback"]] if detail.get("fallback") is not None else [])
-            alt = alts[fb_next] if fb_next < len(alts) and rel_queue is None else None
+            if failed and rel_queue is None and not settled and rec.get("lockstep"):
+                way_matched.append((rec["lockstep"]["matched"], fb_next))
+            alt = alts[fb_next] if fb_next < len(alts) and rel_queue is None and not settled else None
+            if (cli and alt is None and failed and rel_queue is None and not settled
+                    and rec.get("lockstep") and len(way_matched) > 1):
+                # 19 Dec: no way matches, and the last one was kept, whatever it built. Where
+                # an earlier step already left the rebuild apart from Fusion (a linked component
+                # that came without its bodies), every way fails the check, so a step took its
+                # last way: an extrude from its profile plane, 30 mm off where its first way
+                # matched its body, and the patterns of that body after it found no partner.
+                # The way that matched most of Fusion's bodies is built again and kept (the
+                # first of them on a tie); with no more matched than the last, the last stays.
+                top = max(m for m, _ in way_matched)
+                best = min(k for m, k in way_matched if m == top)
+                if top > rec["lockstep"]["matched"]:
+                    settled = True
+                    del cmds[mark:]
+                    cmds.extend(first_way if best == 0 else alts[best - 1])
+                    ctx["sc_tl_len"], ctx["built"], ctx["names"], ctx["groups"] = saved
+                    for k in ("reason", "lockstep"):
+                        rec.pop(k, None)
+                    rec["status"] = "translated"
+                    rec["fallbacks_used"] = fb_next = best
+                    if len(alts) > 1:
+                        rec["fallback_used"] = best
+                    rec["way_kept"] = "matched {} of Fusion's bodies, the last way {}".format(
+                        top, way_matched[-1][0])
+                    checked_now = False
+                    continue
             if not (cli and alt is not None and failed):
                 # ---- the relations retry (see above) ----
                 if rel_queue is None:
