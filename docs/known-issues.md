@@ -31,7 +31,7 @@ same step (see "Workarounds" at the end).
 
 Eleven small repros of the boolean refusals (bodies converted from a noisy generated mesh, then
 an extrude cut, a join or a hole) are kept outside the repository. All eleven fail the same way
-on 0.66.0 and 0.67.0.
+on 0.66.0, 0.67.0 and 0.68.0.
 
 ## 2. SolidCraft versions
 
@@ -41,6 +41,11 @@ on 0.66.0 and 0.67.0.
   over 1 mm ("not supported yet: an edge tolerance over 1 mm in SMLib"), which 0.66 accepted. The
   golden suite passes on 0.67. The toolkit stays on 0.66 for measuring until a release is better
   overall.
+- **0.68.0** (2026-12-19) against 0.66.0 on the quick set, same translator: exact 51 → 52,
+  volume mismatch 10 → 9, translated steps 1762 → 1769, frozen steps 296 → 294, no design worse
+  and none with fewer translated steps. The gains: one design whose Offset Face steps 0.66
+  refused now builds (5 steps), plus one Offset Face and one fillet elsewhere. The eleven kernel
+  repros fail as before; the golden suite passes. The 0.67 loss of 5 steps does not occur.
 - **STEP import speed:** the default STEP reader of 0.62 to 0.67 is several times slower than 0.59's
   (a 6 MB file: 88 s on 0.59, over 300 s on 0.66). The `cadmpeg` reader takes 6 s; in 2 of 30
   files it gives open shells. The translator's `--step-reader cadmpeg` checks every import and
