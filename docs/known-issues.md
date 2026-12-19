@@ -48,6 +48,14 @@ on 0.66.0 and 0.67.0.
 - **0.66 vs 0.59 measuring:** some frozen Fusion states measure about 1 % off on 0.66 where 0.59
   matched, so a fallback to Fusion's state is refused and later steps are lost (one design in the
   night set, 2 steps).
+- **Fusion solids that come in as open shells:** some of Fusion's STEP files (final shapes and
+  states) are read by both SolidCraft readers as open bodies with no volume, though Fusion has
+  them as solids. Stitch does not close them: the files leave gaps between faces of up to
+  0.34 mm, and SMLib's check refuses the result. Until 19 Dec the step check paired such an open
+  body with Fusion's solid by its extent alone; since then it does not, so on the quick set 4
+  designs went from "imported as is" to "volume mismatch" and 1 design from "exact with frozen
+  steps" to "volume mismatch" (its first step is such a body). Those grades had not been
+  measured; the new ones are.
 
 ## 3. Fusion does not give the data
 
