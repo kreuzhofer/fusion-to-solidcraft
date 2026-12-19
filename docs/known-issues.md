@@ -69,8 +69,12 @@ on 0.66.0 and 0.67.0.
   Fusion's and still passes on volume.
 - **Loft end conditions:** Fusion's end weights are read (schema 28) but not carried.
 - **Mirror and pattern copies:** a copy whose transform Fusion does not report stays unplaced.
-- **Offset Face "no face at [x, y, z]"** (about 20 steps in the night set): the face pick misses;
-  probably our pick, not the kernel.
+- **Offset Face "no face at [x, y, z]"** (about 20 steps in the night set): not the pick. In the
+  two designs with most of them, each such step works on a face that an earlier step on the same
+  body should have made or moved there: mostly chains of Press Pulls on one face whose first one
+  was refused, their heads after Delete Face steps read before schema 28 (no faces recorded).
+  In the quick set the one case is the face of a split that follows a refused step with no state
+  file. Fixing the pick would build another solid; the steps before it have to build first.
 - **Assembly steps** without a mapping: Rigid Group, As-built Joint (night set, 14 steps each).
 
 ## Workarounds that are open

@@ -2052,6 +2052,12 @@ def emit_offset_faces(step, out, ctx):
     moves = _offset_as_moves(step, ins, d, aimed) if read_before else []
     if moves:
         moves.append(_offset_as_extrudes(step, ins, d, aimed))
+    # 19 Dec: flat faces that end the body along their normal and move into it are a cut of the
+    # body at the plane they move to (see _offset_as_plane_cut); a split goes through where the
+    # offset and the extrude cut are refused (a face beside curved faces of a converted mesh).
+    cut = _offset_as_plane_cut(step, ins, d, aimed) if read_before else None
+    if cut:
+        moves.append(cut)
     strict = list(range(len(ways), len(ways) + len(moves)))
     ways += moves
     # The command as it was written before comes last: where nothing else matches, the step
@@ -2178,6 +2184,60 @@ def _offset_as_extrudes(step, ins, d, aimed):
             par.update(face_body=body, targets=[body])
         cmds.append({"command": "solid.extrude", "params": par})
     return cmds
+
+
+def _offset_as_plane_cut(step, ins, d, aimed):
+    """An offset that moves flat faces into the body, where the faces end the body along their
+    normal, written as a split of the body at the plane they move to and the piece beyond it
+    taken away. -> the commands, or None where that is not shown to be the same solid.
+
+    Moving a flat face inward takes away only what lies between its plane and the plane it moves
+    to. Where nothing of Fusion's body after the step lies beyond that plane, everything beyond
+    it went, and nothing on the near side changed: the body cut at the plane is the same solid,
+    however the faces around meet the moved face. That is read from Fusion's body after the step,
+    so only for a normal along a world axis (its extent along the axis is the box's)."""
+    dv = (step.get("distance") or {}).get("value_mm")
+    if not isinstance(dv, (int, float)) or dv > -1e-9 or not aimed or len(aimed) != 1:
+        return None
+    body = aimed[0]["params"].get("body")
+    items = ins["items"]
+    f0 = items[0]["face"]
+    fusion_body = f0.get("body")
+    k = lvl = None
+    for it in items:
+        f = it["face"]
+        sf = f.get("surface") or {}
+        n, p = sf.get("normal"), f.get("point")
+        if sf.get("type") != "Plane" or not n or not p or f.get("body") != fusion_body:
+            return None
+        ln = sum(c * c for c in n) ** 0.5
+        axis = [j for j in range(3) if abs(abs(n[j]) / ln - 1) < 1e-9]
+        if not axis or (k is not None and axis[0] != k):
+            return None
+        k = axis[0]
+        if lvl is None:
+            lvl = p[k]
+        elif abs(p[k] - lvl) > 1e-6:
+            return None
+    after = [b for b in step.get("bodies_after") or []
+             if b.get("name") == fusion_body and b.get("solid") is not False]
+    if not body or len(after) != 1 or not after[0].get("bbox_mm"):
+        return None
+    lo, hi = after[0]["bbox_mm"]
+    if abs(hi[k] - (lvl + dv)) <= 1e-3:
+        out = 1      # the faces were the body's end on the axis's plus side
+    elif abs(lo[k] - (lvl - dv)) <= 1e-3:
+        out = -1
+    else:
+        return None
+    origin = [round(c, 9) for c in f0["point"]]
+    origin[k] = "{} mm + {}".format(repr(round(lvl, 9)), _scaled(out, d))
+    normal = [0, 0, 0]
+    normal[k] = -out     # the piece on the side the normal points to keeps the body's name
+    off = "{} offset cut-off".format(body)
+    return [{"command": "solid.split_body", "params": {
+                "body": body, "plane": {"origin": origin, "normal": normal}, "body_name": off}},
+            {"command": "solid.remove", "params": {"bodies": [off]}}]
 
 
 # ---------------------------------------------------------------------------

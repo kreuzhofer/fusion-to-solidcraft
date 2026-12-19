@@ -673,6 +673,69 @@ def case_press_pull_through_hole():
     return doc, press_pull_through_hole_volume(), 4
 
 
+def chamfered_push_volume(top):
+    """A 20 mm cube, its top edges chamfered 2 mm, a 4 mm hole 10 mm deep along x with its axis
+    16 mm up, the top pushed down to `top` (below the chamfers): the cube up to there, less the
+    hole's part below it (a circular segment, or the whole circle) times its depth."""
+    r, d = 2.0, 16.0 - top
+    segment = (r * r * math.acos(d / r) - d * math.sqrt(r * r - d * d) if abs(d) < r
+               else (math.pi * r * r if d < 0 else 0.0))
+    return 20.0 * 20.0 * top - segment * 10.0
+
+
+def case_chamfered_push_through_hole():
+    """The top of a cube with chamfered top edges is pushed down past the chamfers and through a
+    cross hole. SolidCraft refuses the offset of the face and its move; an extrude cut of the face
+    leaves the chamfers standing around it. Nothing of the cube stays above the plane the face
+    moves to, so the push is the cube split at that plane and the piece above taken away, which
+    follows the distance."""
+    cube = {"name": "Body1", "solid": True, "visible": True,
+            "bbox_mm": [[0.0, 0.0, 0.0], [20.0, 20.0, 20.0]]}
+    chamfered = dict(cube, volume_mm3=8000.0 - 4 * 2.0 * 20.0, faces=10)
+    drilled = dict(chamfered, volume_mm3=chamfered["volume_mm3"] - math.pi * 4.0 * 10.0, faces=12)
+    pushed = dict(cube, volume_mm3=chamfered_push_volume(14.5), faces=8,
+                  bbox_mm=[[0.0, 0.0, 0.0], [20.0, 20.0, 14.5]])
+
+    def top(z, w):
+        return {"surface": {"type": "Plane", "origin": [10.0, 10.0, z], "normal": [0.0, 0.0, 1.0]},
+                "point": [10.0, 4.0, z], "area_mm2": w * w, "body": "Body1",
+                "bbox_mm": [[10.0 - w / 2, 10.0 - w / 2, z], [10.0 + w / 2, 10.0 + w / 2, z]]}
+    doc = design("ChamferedPushThroughHole", [
+        {"name": "push", "expression": "5.5 mm", "unit": "mm", "value": 0.55, "comment": ""}], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(20.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "20 mm", "value_mm": 20.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [10.0, 10.0], "area_mm2": 400.0}],
+         "bodies_after": [dict(cube, volume_mm3=8000.0, faces=6)]},
+        {"index": 2, "name": "Chamfer1", "entity": "ChamferFeature", "suppressed": False,
+         "distance": {"expression": "2 mm", "value_mm": 2.0}, "edge_count": 4,
+         "edge_points": [[10.0, 0.0, 20.0], [20.0, 10.0, 20.0], [10.0, 20.0, 20.0], [0.0, 10.0, 20.0]],
+         "bodies_after": [chamfered]},
+        {"index": 3, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "bodies_after": [drilled],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 0,
+             "position": {"_": "point", "mm": [0.0, 10.0, 16.0]},
+             "direction": {"_": "vector", "v": [1.0, 0.0, 0.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "4 mm",
+                              "value": 0.4, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "10 mm", "value": 1.0,
+                                               "unit": "mm"}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "180 deg",
+                          "value": 3.14159265, "unit": "deg"}}}},
+        {"index": 4, "name": "OffsetFaces1", "entity": "OffsetFacesFeature", "suppressed": False,
+         "distance": {"expression": "-push", "value_mm": -5.5},
+         "bodies_after": [pushed],
+         "x": {"props": {"type": "OffsetFacesFeature", "name": "OffsetFaces1"},
+               "face_count": 1, "faces": [top(14.5, 20.0)],
+               "inputs": {"inputFaces": {"_": "list", "type": "BRepFaceVector", "count": 1,
+                                         "items": [{"_": "face", "face": top(20.0, 16.0)}]}}}}])
+    return doc, chamfered_push_volume(14.5), 5
+
+
 def case_moved_occurrence():
     """A plate with a hole, made in a component whose occurrence is turned 90 degrees about Z and
     moved to (100, 50, 20). Fusion records the sketch, the plate's own body and the hole's position
@@ -2767,6 +2830,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_step_takes_body_away,
          case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
+         case_chamfered_push_through_hole,
          case_moved_occurrence, case_captured_position, case_pasted_occurrence,
          case_pasted_two_bodies,
          case_chamfer_at_angle, case_fillet_of_a_face, case_tube_corner_rounds,
@@ -2797,6 +2861,7 @@ REBUILDS = [
     ("CountedHoles", "n", "5", counted_holes_volume(5)),
     ("NamedDimension", "d1", "25 mm", named_dimension_volume(25.0)),
     ("HoleFollowsFace", "thk", "8 mm", hole_on_face_volume(8.0)),
+    ("ChamferedPushThroughHole", "push", "3.5 mm", chamfered_push_volume(16.5)),
 ]
 
 
