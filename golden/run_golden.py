@@ -3038,6 +3038,103 @@ def reader_names_check():
     return [] if ok else [("ReaderNames", "the body read again lost its name: " + str(err))]
 
 
+def drilled_hole_volume(r=3.0, depth=3.0, tip=118.0):
+    return math.pi * r * r * depth + math.pi * r * r * (r / math.tan(math.radians(tip / 2))) / 3
+
+
+def kernel_ways_doc(name, drilled_faces=8):
+    """A 40 x 20 x 10 block with a 6 mm hole drilled 3 mm deep with a 118 deg point up into it
+    from below."""
+    block = {"name": "Body1", "solid": True, "visible": True, "faces": 6,
+             "bbox_mm": [[0.0, 0.0, 0.0], [40.0, 20.0, 10.0]], "volume_mm3": 8000.0}
+    drilled = dict(block, faces=drilled_faces, volume_mm3=8000.0 - drilled_hole_volume())
+    return design(name, [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [block]},
+        {"index": 2, "name": "Hole1", "entity": "HoleFeature", "suppressed": False,
+         "bodies_after": [drilled],
+         "x": {"props": {
+             "type": "HoleFeature", "name": "Hole1", "holeType": 0, "holeTapType": 0,
+             "position": {"_": "point", "mm": [10.0, 10.0, 0.0]},
+             "direction": {"_": "vector", "v": [0.0, 0.0, 1.0]},
+             "holeDiameter": {"_": "parameter", "name": "d3", "expression": "6 mm",
+                              "value": 0.6, "unit": "mm"},
+             "extentDefinition": {"_": "object", "type": "DistanceExtentDefinition",
+                                  "distance": {"_": "parameter", "name": "d4",
+                                               "expression": "3 mm", "value": 0.3,
+                                               "unit": "mm"}},
+             "tipAngle": {"_": "parameter", "name": "d5", "expression": "118 deg",
+                          "value": math.radians(118.0), "unit": "deg"}}}}])
+
+
+def kernel_ways_check():
+    """Crosslink 19 Dec: a step SolidCraft's kernel refuses is tried in another way of writing
+    the same step (`kernel_ways`): a drilled hole as its point's cone cut first and the hole
+    flat-bottomed after it. The refusal this is for (a drill point that only just breaks
+    through a wall of a body imported from Fusion's state) could not be made on an invented
+    shape, so the kernel's refusal of the drilled hole is stood in for here; the other way is
+    built and checked against Fusion's bodies as in any run. Also: no other way where the body
+    already failed SolidCraft's check before the step, and none kept where it changes the faces
+    otherwise than Fusion's step did."""
+    import timeline_to_solidcraft as t
+    real = t.lockstep
+    state = {}
+
+    def refusing(cli, cmds):
+        last = cmds[-1] if cmds else {}
+        if last.get("command") == "solid.hole" and (last.get("params") or {}).get("type") == "drilled":
+            return None, "error: step {} ({}): {}".format(len(cmds), last["command"], state["why"])
+        return real(cli, cmds)
+    kernel = "SMLib boolean: operation: solidcore: SmApiBoolean: (stood in for)"
+    out, runs = [], {}
+    t.lockstep = refusing
+    try:
+        for name, faces, why in (
+                ("KernelWays", 8, kernel),
+                ("KernelWaysInputFails", 8, "body `Body1` (SMLib's check fails it as it was "
+                                            "before this feature): the operation failed"),
+                ("KernelWaysOtherFaces", 9, kernel)):
+            state["why"] = why
+            script, rep = t.translate(kernel_ways_doc(name, faces), cli=CLI)
+            runs[name] = (script, {r.get("index"): r for r in rep.get("steps") or []})
+    finally:
+        t.lockstep = real
+    script, st = runs["KernelWays"]
+    sj = os.path.join(HERE, "KernelWays.json")
+    with open(sj, "w", encoding="utf-8") as fh:
+        json.dump(script, fh)
+    d, err = measure(sj)
+    want = 8000.0 - drilled_hole_volume()
+    got = d and d["total"]["volume_mm3"]
+    ok = (bool(got) and abs(got - want) / want <= TOL
+          and "solid.cone" in [c["command"] for c in script["commands"]]
+          and st[2].get("status") == "translated" and st[2].get("kernel_ways") == 1
+          and (st[2].get("lockstep") or {}).get("ok"))
+    print("  refused drilled hole, point cut first: expected {:.1f}, got {}  {}".format(
+        want, "{:.4f}".format(got) if got else err, "pass" if ok else "FAIL"))
+    if not ok:
+        out.append(("KernelWays", "the other way was not taken: {} {}".format(
+            st.get(2, {}).get("status"), st.get(2, {}).get("kernel_ways"))))
+    _s, st = runs["KernelWaysInputFails"]
+    ok = st[2].get("status") != "translated" and not st[2].get("kernel_ways")
+    print("  body already failed the check: no other way tried  {}".format("pass" if ok else "FAIL"))
+    if not ok:
+        out.append(("KernelWaysInputFails", "another way was tried on a body that failed the check"))
+    _s, st = runs["KernelWaysOtherFaces"]
+    lk = st[2].get("lockstep") or {}
+    ok = st[2].get("kernel_ways") == 1 and not lk.get("ok") and "Fusion by +3" in json.dumps(
+        lk.get("why"))
+    print("  other way changes the faces otherwise than Fusion: not kept  {}".format(
+        "pass" if ok else "FAIL"))
+    if not ok:
+        out.append(("KernelWaysOtherFaces", "another way with other faces than Fusion's was kept"))
+    return out
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("solidcraft-cli not found at " + CLI)
@@ -3126,6 +3223,9 @@ def main():
 
     print("\nkept way check")
     failures.extend(kept_way_check())
+
+    print("\nkernel ways check")
+    failures.extend(kernel_ways_check())
 
     print("\n" + "=" * 78)
     if failures:

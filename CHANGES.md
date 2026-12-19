@@ -736,3 +736,26 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   face narrows to a point at a thread's end, a radius limit with tangent propagation off) and
   two are fillets that changed nothing or next to nothing in Fusion. Golden case
   FilletGivenFace.
+
+- A step SolidCraft's kernel refuses is tried in other ways of writing the same step
+  (`kernel_ways`, 19 Dec), after all of its own ways and only when one of them was refused by
+  the kernel itself (an SMLib or SmApiBoolean error), not where the body had already failed the
+  kernel's check before the step. Such a way is kept only when the step check passes and the
+  step changed each body's volume and its number of faces as Fusion's did
+  (`faces_change_differs`).
+  The first such way: a drilled hole (a depth and a drill point) is cut as the point's cone
+  first, then flat-bottomed to the same depth. A drilled hole whose point only just breaks
+  through the far side of a wall of a body imported from Fusion's state was refused ("no radial
+  sector lies between the faces"); written so, it builds and changes the body's volume as
+  Fusion's did (81.02 mm3, within 0.001 mm3) and its faces (+2), checked alone on Fusion's
+  state before the step in 2 designs of the night set (1 hole each). On that hole the flat
+  hole first and the cone after it, and a cylinder and the cone, were refused; on the 3 holes
+  after it in the same body every way tried was refused (the point's cone as a tool body and a
+  combine too). Golden check "kernel ways" (the refusal is stood in for: it could not be made
+  on an invented shape).
+- Tried and dropped (19 Dec): an extrude of a face (Press Pull; 53 of the 57 refused extrudes
+  of both sets are such) written as a new body and a combine is refused with the same error in
+  each of 4 cases in 2 designs (with target and tool swapped too). As an Offset Face of the
+  same faces by the same distance it built in 1 of 16 refused steps in 5 designs of the quick
+  set, and that one matched its step's bodies but made one face fewer than Fusion's extrude,
+  and a later extrude of a face nearby then cut 0.5 % too much.
