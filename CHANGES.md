@@ -692,3 +692,16 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   Fusion when checked alone on Fusion's state before it, but in its design it follows a split
   by a surface body (surface bodies come from Fusion's state files only, not into the rebuild)
   and stays off with the steps after that.
+- An Offset Faces step that moves flat faces into the body, where the faces end the body along
+  their normal, is also tried as a split of the body at the plane the faces move to, the piece
+  beyond it taken away (19 Dec), after the ways above and before the plain offset. Moving a flat
+  face inward takes away only what lies between its plane and the one it moves to, so where
+  nothing of Fusion's body after the step lies beyond that plane (its extent along the normal
+  ends there, read for normals along a world axis), the cut is the same solid however the faces
+  around meet the moved face; the plane follows the distance. It is a strict way (the volume
+  change must be Fusion's). It goes through where SolidCraft refuses the offset and the move ("no
+  certified bound", "an edge tolerance over 1 mm" on a converted mesh or an imported state) and
+  the extrude cut leaves slanted or curved sides standing beside the face. On SolidCraft 0.66, 8
+  quick-set designs with refused Offset Faces steps: 2 steps in 2 designs rebuild that were
+  frozen, nothing else changed. Golden case ChamferedPushThroughHole (also rebuilt with the
+  distance changed).
