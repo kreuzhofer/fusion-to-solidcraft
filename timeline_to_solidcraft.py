@@ -1631,6 +1631,44 @@ def _by_radius(cmds, radii, chains=None):
     return out
 
 
+def _given_face_picks(step):
+    """Per edge set (in the order of `_sets_of`) its picks with each face the set was given
+    replaced by points on that face's edges, or None where no set was given a face.
+
+    Crosslink 19 Dec. A fillet or chamfer set can be given a face, and Fusion then rounds every
+    edge of it; the set's pick for the face is the origin of its surface, which lies on no edge
+    ("no edge at [120, 0, 12]: the nearest edge is 8.723 mm away") or snaps to the wrong one
+    ("the edge at ... is smooth"). Schema 28 records each such face with a point on each of its
+    edges (`given`: one record per item of the set, `edge_points` per face). A set given a
+    feature (every edge it made) has no such points: then None.
+    """
+    raw = [s for s in step.get("edge_sets") or [] if s.get("edge_points")]
+    out, faces = [], False
+    for s in raw:
+        given, pts = s.get("given") or [], s["edge_points"]
+        kinds = {g.get("kind") for g in given}
+        if not given or kinds == {"edge"}:
+            out.append(list(pts))
+            continue
+        if not kinds <= {"edge", "face"} or \
+                any(g.get("kind") == "face" and not g.get("edge_points") for g in given):
+            return None
+        if kinds == {"face"}:
+            pairs = [(None, g) for g in given]
+        elif len(given) == len(pts):
+            pairs = list(zip(pts, given))
+        else:                       # an edge's point is missing: which pick is whose is not known
+            return None
+        new = []
+        for p, g in pairs:
+            for q in (g["edge_points"] if g.get("kind") == "face" else [p]):
+                if q not in new:
+                    new.append(list(q))
+        faces = True
+        out.append(new)
+    return out if faces else None
+
+
 def _fillet_radii(step):
     """The radius in mm of each edge set, in the order of `_sets_of` (None where unknown)."""
     raw = [s for s in step.get("edge_sets") or [] if s.get("edge_points")]
@@ -1760,6 +1798,16 @@ def emit_fillet(step, out, ctx):
     if own:
         ways.insert(0, [dict(c, params=dict(c["params"], body=b)) for c, b in zip(plain, own)])
         detail["set_bodies"] = True
+    # Crosslink 19 Dec: the edges of each face a set was given (see _given_face_picks), first
+    # among the other ways, on the sets' own bodies where those are known.
+    given = _given_face_picks(step)
+    if given and len(given) == len(plain):
+        way = [dict(c, params=dict(c["params"], edges=g)) for c, g in zip(plain, given)]
+        if own:
+            way = [dict(c, params=dict(c["params"], body=b)) for c, b in zip(way, own)]
+        if way != plain:
+            ways.insert(0, way)
+            detail["edges_from_given_faces"] = True
     if ways:
         detail["fallbacks"] = ways
     return detail
@@ -1827,6 +1875,11 @@ def emit_chamfer(step, out, ctx):
             ways.append(way)
         out[mark:] = ways[0]
         detail["fallbacks"] = [ways[1], plain]
+        given = _given_face_picks(step)
+        if given and len(given) == len(plain):        # the edges of the faces given (19 Dec)
+            detail["fallbacks"] = [ways[1]] + [[dict(c, params=dict(c["params"], edges=g))
+                                                for c, g in zip(w, given)] for w in ways] + [plain]
+            detail["edges_from_given_faces"] = True
         detail["chamfer_shape"] = "angle" if any(s and s[1] for s in shapes) else "two distances"
         return detail
     # Crosslink 17 Dec. As for fillets (see _round_face_edges), the extractor recorded for some
@@ -1844,6 +1897,14 @@ def emit_chamfer(step, out, ctx):
         way = [dict(plain[0], params=dict(plain[0]["params"], edges=[list(p) for p in bevels]))]
         if way != plain:
             detail["fallbacks"] = [way]
+    # Crosslink 19 Dec: the edges of each face a set was given (see _given_face_picks), first
+    # among the other ways.
+    given = _given_face_picks(step)
+    if given and made == len(sets) and len(given) == len(plain):
+        way = [dict(c, params=dict(c["params"], edges=g)) for c, g in zip(plain, given)]
+        if way != plain:
+            detail["fallbacks"] = [way] + detail.get("fallbacks", [])
+            detail["edges_from_given_faces"] = True
     return detail
 
 
