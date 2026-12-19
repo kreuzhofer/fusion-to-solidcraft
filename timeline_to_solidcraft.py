@@ -1971,12 +1971,36 @@ def emit_shell(step, out, ctx):
         params = dict(picked, thickness=t, direction="inside")
         if ((step.get("x") or {}).get("props") or {}).get("isTangentChain") and params["faces"]:
             params["tangent_chain"] = True
+        per_body = _shell_per_body(step, params)
         if params != old["params"]:
             out.append({"command": "solid.shell", "params": params})
-            return {"faces": len(params["faces"]), "faces_from": "shell inputs",
-                    "fallback": [old]}
+            detail = {"faces": len(params["faces"]), "faces_from": "shell inputs",
+                      "fallback": [old]}
+            if per_body:
+                detail["fallbacks"] = [[old], per_body]
+            return detail
     out.append(old)
     return {"faces": len(pts)}
+
+
+def _shell_per_body(step, params):
+    """Crosslink 19 Dec (e-comb): Fusion shells the faces of several bodies in one feature, each
+    body on its own (two tubes opened at both ends); SolidCraft refuses faces on more than one
+    body ("shell one body at a time"). The same shell as one command per body, its faces grouped
+    by the body Fusion names for each, in Fusion's order. -> [commands] or None (one body)."""
+    ie = ((step.get("x") or {}).get("inputs") or {}).get("inputEntities") or {}
+    items = ie.get("items") or []
+    if not params.get("faces") or len(items) != len(params["faces"]):
+        return None
+    groups = {}
+    for it, pt in zip(items, params["faces"]):
+        b = ((it or {}).get("face") or {}).get("body")
+        if not b:
+            return None
+        groups.setdefault(b, []).append(pt)
+    if len(groups) < 2:
+        return None
+    return [{"command": "solid.shell", "params": dict(params, faces=pts)} for pts in groups.values()]
 
 
 def emit_draft(step, out, ctx):

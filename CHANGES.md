@@ -759,3 +759,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   same faces by the same distance it built in 1 of 16 refused steps in 5 designs of the quick
   set, and that one matched its step's bodies but made one face fewer than Fusion's extrude,
   and a later extrude of a face nearby then cut 0.5 % too much.
+- A Shell whose opened faces lie on several bodies (two tubes opened at both ends in one
+  feature) is also tried as one shell per body, the faces grouped by the body Fusion names for
+  each (19 Dec): Fusion hollows each body on its own, SolidCraft refuses faces on more than one
+  body ("shell one body at a time"). It is the last way, after the shell as before. Checked
+  alone on Fusion's state before the step: one step of one night-set design matches Fusion
+  (both bodies to the volume and face count). Golden case ShellTwoBodies.
