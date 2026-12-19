@@ -692,3 +692,17 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   Fusion when checked alone on Fusion's state before it, but in its design it follows a split
   by a surface body (surface bodies come from Fusion's state files only, not into the rebuild)
   and stays off with the steps after that.
+- A join or cut gets the bodies Fusion changed as its targets also where other bodies of the
+  design share a name (19 Dec): all names had to be unique, and an assembly repeats them across
+  its components (a linked part's "Body1" in each copy), so in the designs with a linked
+  assembly of 2,400 bodies no join got its targets. A join into a body that came from Fusion's
+  state was then left a body of its own beside it, and a bridge that Fusion joined to two
+  bodies (merging them) reached one. The old step check paired such a body and its neighbour
+  with Fusion's one body; since the group rule (17 Dec) the steps were refused and frozen,
+  which is right for what was built. Now only the names of the bodies the step changed or took
+  away must be unique; where a repeated name is among them, no targets, as before. Checked alone
+  on Fusion's states before them, such steps of the night set (a bridge joining two bodies, an
+  extrude and a cylinder joined to a body, a cut and a join on another) now match Fusion with
+  one body. Joins into a body whose Fusion state SolidCraft's check fails (with either STEP
+  reader) are refused with their targets and stay frozen, rightly. Golden case
+  JoinSharedNames.

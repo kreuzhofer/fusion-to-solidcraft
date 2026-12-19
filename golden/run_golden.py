@@ -352,6 +352,50 @@ def case_join_apart_piece():
                "face_count": 3, "faces": [wall] + caps}}])
     return doc, 16000.0 + pin, 5
 
+def case_join_shared_names():
+    """As JoinApartPiece, in a design whose other bodies repeat a name (two 10 mm cubes, both
+    "Pad", as two copies of one part in an assembly have): the pin is still joined into the
+    second plate, the only body the step changed. All names had to be unique for the join to get
+    its target, so the pin was left a body of its own."""
+    import math
+    pin = math.pi * 3.0 ** 2 * 5.0
+
+    def plate(name, x0):
+        return {"name": name, "solid": True, "visible": True, "faces": 6,
+                "bbox_mm": [[x0, 0.0, 0.0], [x0 + 40.0, 20.0, 10.0]], "volume_mm3": 8000.0}
+    one, two = plate("Body1", 0.0), plate("Body2", 100.0)
+    pads = [solid("Pad", (x, 0.0, 0.0), (x + 10.0, 10.0, 10.0), 1000.0) for x in (200.0, 230.0)]
+    two_pin = dict(two, faces=9, volume_mm3=8000.0 + pin,
+                   bbox_mm=[[100.0, 0.0, 0.0], [140.0, 53.0, 10.0]])
+    wall = {"surface": {"type": "Cylinder", "origin": [120.0, 50.0, 0.0], "axis": [0.0, 0.0, 1.0],
+                        "radius_mm": 3.0},
+            "point": [123.0, 50.0, 2.5], "area_mm2": 2 * math.pi * 3.0 * 5.0, "body": "Body2",
+            "bbox_mm": [[117.0, 47.0, 0.0], [123.0, 53.0, 5.0]]}
+    caps = [{"surface": {"type": "Plane", "origin": [120.0, 50.0, z], "normal": [0.0, 0.0, n]},
+             "point": [120.0, 50.0, z], "area_mm2": math.pi * 9.0, "body": "Body2"}
+            for z, n in ((0.0, -1.0), (5.0, 1.0))]
+    doc = design("JoinSharedNames", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(40.0, 20.0, name="Sketch2", x0=100.0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [120.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [one, two]},
+        box_step(4, "Box1", (200.0, 0.0, 0.0), (210.0, 10.0, 10.0), [one, two, pads[0]], body="Pad"),
+        box_step(5, "Box2", (230.0, 0.0, 0.0), (240.0, 10.0, 10.0), [one, two] + pads, body="Pad"),
+        {"index": 6, "name": "CylinderPrimitive1", "entity": "CylinderFeature", "suppressed": False,
+         "bodies_after": [one, two_pin] + pads,
+         "x": {"props": {"type": "CylinderFeature", "name": "CylinderPrimitive1"},
+               "face_count": 3, "faces": [wall] + caps}}])
+    return doc, 18000.0 + pin, 7
+
+
 def case_marker_after_suppressed():
     """Saved with the timeline marker rolled back past a suppressed step: the rebuild's marker
     must stand at the same step, so the block added after the marker is not in the result."""
@@ -2745,7 +2789,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_splines_above_plane, case_sliver_left_out, case_face_and_profile,
          case_sketch_moved_later, case_failed_fillet_no_op, case_grid_copy_switched_off,
          case_split_by_peg, case_split_by_sketch_line, case_loft_off_plane,
-         case_loft_direction_ends, case_extrude_off_plane]
+         case_loft_direction_ends, case_extrude_off_plane, case_join_shared_names]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [

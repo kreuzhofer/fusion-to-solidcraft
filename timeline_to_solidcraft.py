@@ -2261,17 +2261,37 @@ def _with_targets(step, made, ctx):
     before = [b for b in ctx.get("fusion_bodies") or [] if b.get("name")]
     after = [b for b in after if b.get("name") and b.get("solid") is not False]
     bn, an = [b["name"] for b in before], [b["name"] for b in after]
-    if len(set(bn)) != len(bn) or len(set(an)) != len(an):
-        return None                      # names not unique
+
+    def differ(v, w):
+        return abs(v - w) > max(1e-6, 1e-9 * abs(w))
+
+    # 19 Dec: only the names of the bodies the step changes must be unique. An assembly repeats
+    # names across its components (a linked part's "Body1" in each copy); all names had to be
+    # unique, so in a design of 2,400 bodies no join got its targets, and a join into a body
+    # that came in from Fusion's state was left a body of its own beside it. A repeated name
+    # whose bodies the step changed or took away cannot be told apart: no targets, as before.
+    cb, ca = collections.Counter(bn), collections.Counter(an)
+    rep = {n for n in cb if cb[n] > 1} | {n for n in ca if ca[n] > 1}
+    if rep:
+        vb, va = {}, {}
+        for lst, into in ((before, vb), (after, va)):
+            for b in lst:
+                if b["name"] in rep:
+                    into.setdefault(b["name"], []).append(b.get("volume_mm3") or 0.0)
+        for n in rep:
+            x, y = sorted(vb.get(n) or []), sorted(va.get(n) or [])
+            if len(x) != len(y) or any(differ(v, w) for v, w in zip(y, x)):
+                return None              # a repeated name among the bodies the step changed
     # A body that is gone after a join was joined into another one (Fusion joins every body the
     # extrude reaches; SolidCraft only its targets, or for an extrude of a face only that face's
     # body); after a cut it was cut away. It is a target too.
-    gone = [n for n in bn if n not in set(an)]
+    an_set = set(an)
+    gone = [n for n in bn if n not in an_set]
     if ("faces" in p or "face_body" in p) and not gone:
         return None                      # a face's own body is the default target already
-    old = {b["name"]: b.get("volume_mm3") or 0.0 for b in before}
+    old = {b["name"]: b.get("volume_mm3") or 0.0 for b in before if b["name"] not in rep}
     changed = [b["name"] for b in after if b["name"] in old and
-               abs((b.get("volume_mm3") or 0.0) - old[b["name"]]) > max(1e-6, 1e-9 * old[b["name"]])]
+               differ(b.get("volume_mm3") or 0.0, old[b["name"]])]
     if not changed and not gone:
         return None
     changed += gone
