@@ -2968,6 +2968,19 @@ def group_faces_check():
         out.append(("group faces", "two touching bodies passed for one of Fusion's"))
     if not ok_lumps:
         out.append(("group faces", "a body's two lumps were not paired"))
+    # 19 Dec: an open body (no volume measured) with a solid body's extent is not that body
+    one = [{"name": "Body1", "faces": 6, "volume_mm3": 1000.0,
+            "bbox_mm": [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]]}]
+    shell = dict(cube("S", 0.0, faces=5), volume_mm3=None)
+    ok_open = t.match_bodies(one, [shell])[1]
+    ok_closed = t.match_bodies(one, [cube("C", 0.0)])[1]
+    print("  open shell for a solid: {}  the closed cube: {}  {}".format(
+        "paired" if ok_open else "not paired", "paired" if ok_closed else "not paired",
+        "pass" if (not ok_open and ok_closed) else "FAIL"))
+    if ok_open:
+        out.append(("group faces", "an open body passed for one of Fusion's solids"))
+    if not ok_closed:
+        out.append(("group faces", "a closed cube was not paired with Fusion's cube"))
     return out
 
 

@@ -765,3 +765,8 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   body ("shell one body at a time"). It is the last way, after the shell as before. Checked
   alone on Fusion's state before the step: one step of one night-set design matches Fusion
   (both bodies to the volume and face count). Golden case ShellTwoBodies.
+- The step check no longer pairs a rebuilt body that has no volume with one of Fusion's solid
+  bodies (19 Dec). SolidCraft measures every closed body it builds, so a body without a volume
+  is open: a state file read as a shell of 94 of its 96 faces passed the check by its extent
+  alone, and the next step failed on it. Golden: "group faces check" (an open shell with a
+  cube's extent is not the cube; the closed cube is).

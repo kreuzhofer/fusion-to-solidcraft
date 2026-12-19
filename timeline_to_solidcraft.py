@@ -4204,6 +4204,11 @@ def match_bodies(fusion, built, fresh=()):
                 vtol = max(vtol, IMPORT_VOLUME_TOL)
             if vol and sv is not None and abs(sv - vol) > max(vtol * abs(vol), BODY_VOLUME_FLOOR_MM3):
                 continue
+            # 19 Dec: SolidCraft measures every closed body it builds; a rebuilt body with no
+            # volume is open (a state file read as a shell of 94 of its 96 faces). It is not
+            # Fusion's solid body, however well its extent fits: the next step then failed on it.
+            if vol and sv is None:
+                continue
             if best_d is None or d < best_d:
                 best, best_d = sb.get("name"), d
         if best:
