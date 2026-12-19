@@ -692,3 +692,15 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   Fusion when checked alone on Fusion's state before it, but in its design it follows a split
   by a surface body (surface bodies come from Fusion's state files only, not into the rebuild)
   and stays off with the steps after that.
+
+- A fillet that rounds straight edges and curved ones together is also tried as two commands, the
+  straight edges first (19 Dec), after the ways tried before: the rim of a window cut through a
+  curved wall (two upright edges, two arcs along the wall), on a wall that came in from a Fusion
+  STEP state or base feature (tolerance 0.01 mm), is refused in one command ("SMLib's result is
+  not a closed solid"; the reports showed the last way's "the fillet is larger than the faces
+  beside its edges allow"); rounded one edge at a time or the arcs first it is refused too. The same edges, radii
+  and bodies; which edges are straight the cylinder round faces Fusion made say. In 12 big
+  designs of one family the step builds on Fusion's state before it with 73 faces as Fusion's and
+  its volume (12 steps checked alone; the whole designs are too big to run here), and for two of
+  them also on the commands the rebuild makes before it (its first way refused as in the run), within 0.004 mm of Fusion's state after
+  the step everywhere (inspect.compare). Golden case WindowRimStraightFirst.

@@ -1662,6 +1662,36 @@ def _fillets_from_faces(step, body):
     return cmds if cmds and len(used) == len(found) else []
 
 
+def _straight_first(plain, radii, found):
+    """The fillet's commands with the straight edges rounded first, then the others, or None.
+
+    Crosslink 19 Dec. The rim of a window cut through a curved wall (two upright straight edges,
+    two arcs along the wall) rounded in one command is refused where the wall came in from a
+    Fusion state or base feature ("SMLib's result is not a closed solid", "the fillet is larger
+    than the faces beside its edges allow"); with the straight edges rounded first, the arcs'
+    rounds then run into theirs and both build, with what Fusion made (on one design within
+    0.004 mm of Fusion's state everywhere). The arcs first are refused. The same edges, radii and
+    bodies, only in two commands: the straight edges are those beside a cylinder round face
+    Fusion made (see _round_face_edges); each set keeps its own command and radius.
+    """
+    if not found or len(radii) != len(plain):
+        return None
+    first, rest = [], []
+    for c, r in zip(plain, radii):
+        line, other = [], []
+        for p in c["params"]["edges"]:
+            on = [e for rr, _, e in found
+                  if (r is None or _same_radius(rr, r)) and _off_edge(p, e) <= max(0.5 * rr, 0.05)]
+            (line if on and all(e[0] == "line" for e in on) else other).append(p)
+        if line:
+            first.append(dict(c, params=dict(c["params"], edges=line)))
+        if other:
+            rest.append(dict(c, params=dict(c["params"], edges=other)))
+    if not first or not rest:
+        return None
+    return first + rest
+
+
 def emit_fillet(step, out, ctx):
     sets = _sets_of(step, ("radius",))
     if not sets:
@@ -1754,6 +1784,9 @@ def emit_fillet(step, out, ctx):
     if 1 < len(picks) <= 12:
         one = [dict(c, params=dict(c["params"], edges=[p])) for c, p in picks]
         ways += [one[::-1], one]
+    straight = _straight_first(plain, radii, found)
+    if straight:
+        ways.append(straight)
     # Crosslink 17 Dec: each set on the body its round faces lie on (see _set_bodies), first
     # among the other ways, which are built as before when it does not help.
     own = None if any("body" in c["params"] for c in plain) else _set_bodies(step, ctx)
