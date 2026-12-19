@@ -692,3 +692,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   Fusion when checked alone on Fusion's state before it, but in its design it follows a split
   by a surface body (surface bodies come from Fusion's state files only, not into the rebuild)
   and stays off with the steps after that.
+- A Shell whose opened faces lie on several bodies (two tubes opened at both ends in one
+  feature) is also tried as one shell per body, the faces grouped by the body Fusion names for
+  each (19 Dec): Fusion hollows each body on its own, SolidCraft refuses faces on more than one
+  body ("shell one body at a time"). It is the last way, after the shell as before. Checked
+  alone on Fusion's state before the step: one step of one night-set design matches Fusion
+  (both bodies to the volume and face count). Golden case ShellTwoBodies.

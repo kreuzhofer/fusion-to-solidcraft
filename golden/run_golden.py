@@ -1651,6 +1651,37 @@ def case_combine_keeps_apart():
     return doc, 12000.0, 7
 
 
+def case_shell_two_bodies():
+    """Two 40 x 20 x 10 blocks side by side (y 0 to 20 and 30 to 50), hollowed in one Shell of
+    2 mm that opens both ends of each (x = 0 and x = 40): Fusion shells each body on its own;
+    SolidCraft takes the faces of one body per shell."""
+    TH = 2.0
+    lo1, hi1 = (0.0, 0.0, 0.0), (40.0, 20.0, 10.0)
+    lo2, hi2 = (0.0, 30.0, 0.0), (40.0, 50.0, 10.0)
+    one, two = solid("Body1", lo1, hi1, 8000.0), solid("Body2", lo2, hi2, 8000.0)
+    tube = 8000.0 - 40.0 * (20.0 - 2 * TH) * (10.0 - 2 * TH)
+    one_s, two_s = dict(one, faces=8, volume_mm3=tube), dict(two, faces=8, volume_mm3=tube)
+
+    def end(x, y, body):
+        return {"_": "face", "face": {
+            "surface": {"type": "Plane", "origin": [x, y, 5.0], "normal": [1.0 if x else -1.0, 0.0, 0.0]},
+            "point": [x, y, 5.0], "area_mm2": 200.0, "body": body,
+            "bbox_mm": [[x, y - 10.0, 0.0], [x, y + 10.0, 10.0]]}}
+    ends = [end(0.0, 10.0, "Body1"), end(40.0, 10.0, "Body1"),
+            end(0.0, 40.0, "Body2"), end(40.0, 40.0, "Body2")]
+    doc = design("ShellTwoBodies", [], [
+        box_step(0, "Box1", lo1, hi1, [one]),
+        box_step(1, "Box2", lo2, hi2, [one, two], body="Body2"),
+        {"index": 2, "name": "Shell1", "entity": "ShellFeature", "suppressed": False,
+         "thickness": {"expression": "2 mm", "value_mm": TH},
+         "bodies_after": [one_s, two_s],
+         "x": {"props": {"type": "ShellFeature", "name": "Shell1", "isTangentChain": True},
+               "body_count": 2, "bodies": [one_s, two_s],
+               "inputs": {"inputEntities": {"_": "list", "type": "ObjectCollection", "count": 4,
+                                            "items": ends}}}}])
+    return doc, 2 * tube, 3
+
+
 def case_pattern_left_out():
     """A 100 x 20 x 10 plate with a 4 x 10 slot cut 3 mm into its underside at its middle, and a
     pattern of that cut: symmetric, 5 over 40 mm, so slots at 10, 30, 50, 70 and 90 mm. The
@@ -2745,7 +2776,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_splines_above_plane, case_sliver_left_out, case_face_and_profile,
          case_sketch_moved_later, case_failed_fillet_no_op, case_grid_copy_switched_off,
          case_split_by_peg, case_split_by_sketch_line, case_loft_off_plane,
-         case_loft_direction_ends, case_extrude_off_plane]
+         case_loft_direction_ends, case_extrude_off_plane, case_shell_two_bodies]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
