@@ -2238,7 +2238,7 @@ def sc_bodies(name, ctx):
 
 
 TARGETABLE = ("solid.extrude", "solid.cylinder", "solid.box", "solid.sphere", "solid.torus",
-              "solid.revolve", "solid.sweep", "solid.loft")
+              "solid.revolve", "solid.sweep", "solid.loft", "solid.cone")
 
 
 def _with_targets(step, made, ctx):
@@ -3743,7 +3743,56 @@ def emit_hole(step, out, ctx):
         detail["fallback"] = detail["fallbacks"][0]
     elif len(ways) > 1:
         detail["fallback"] = [{"command": "solid.hole", "params": ways[1]}]
+    tip_first = _drilled_tip_first(step, params, ctx)
+    if tip_first:
+        detail["kernel_ways"] = [tip_first]
     return detail
+
+
+# A step SolidCraft's kernel refused (as opposed to one it built differently from Fusion).
+KERNEL_REFUSAL = re.compile(r"SMLib|SmApi")
+# ... and one it refused because the body already failed its check before the step: another way
+# to write the step meets the same body and is refused the same way.
+INPUT_FAILS_CHECK = re.compile(r"as it was before this feature|already fails it")
+
+
+def _drilled_tip_first(step, params, ctx):
+    """A drilled hole (a depth and a drill point) as its two parts: the point's cone cut first,
+    then the hole flat-bottomed to the same depth -> [commands] or None.
+
+    Crosslink 19 Dec: SolidCraft's kernel refused a drilled hole whose point only just breaks
+    through the far side of a wall of an imported body (Fusion kept 0.1 mm2 of the point's cone)
+    in its boolean ("no radial sector lies between the faces"); cut as the cone first and the
+    flat-bottomed hole after it, the same hole built, with Fusion's volume and faces (the other
+    order, and a cylinder for the hole, were refused). The cone stands where the hole's floor
+    is, along its direction, with the hole's diameter and point angle; it cuts the bodies
+    Fusion's hole changed. Tried only after the kernel refused the hole (`kernel_ways`)."""
+    if params.get("type") != "drilled" or params.get("thread") or not params.get("depth") \
+            or not params.get("direction") or not ctx.get("cli"):
+        return None
+    p = _x(step).get("props") or {}
+    try:
+        depth = float(p["extentDefinition"]["distance"]["value"]) * 10.0
+        dia = float(p["holeDiameter"]["value"]) * 10.0
+        tip = float(p["tipAngle"]["value"])                # radians
+        pos = [float(c) for c in params["position"]]
+        dv = [float(c) for c in params["direction"]]
+    except (KeyError, TypeError, ValueError):
+        return None
+    n = math.sqrt(sum(c * c for c in dv))
+    if len(pos) != 3 or len(dv) != 3 or n < 1e-9 or depth <= 0 or dia <= 0 \
+            or not (1e-3 < tip < math.pi - 1e-3):
+        return None
+    dv = [c / n for c in dv]
+    r = dia / 2.0
+    cone = {"command": "solid.cone", "params": {
+        "base": [round(pos[k] + dv[k] * depth, 9) for k in range(3)], "radius": round(r, 9),
+        "height": round(r / math.tan(tip / 2.0), 9), "axis": [round(c, 12) for c in dv],
+        "operation": "cut"}}
+    flat = {k: v for k, v in params.items() if k != "tip_angle"}
+    flat["type"] = "simple"
+    made = _with_targets(step, [cone, {"command": "solid.hole", "params": flat}], ctx)
+    return made
 
 
 def _modeled_tap_way(step, params, ctx, out):
@@ -4122,6 +4171,36 @@ def change_differs(fusion_before, fusion_after, built_before, names_before, grou
         if abs(got - want) > 1e-2 * abs(want) + 2e-4 * abs(va) + BODY_VOLUME_FLOOR_MM3:
             return "{}: the step changed its volume by {:.3f} mm3, Fusion by {:.3f} mm3".format(
                 n, got, want)
+    return None
+
+
+def faces_change_differs(fusion_before, fusion_after, built_before, names_before, groups_before,
+                         built, names, groups):
+    """-> why the number of faces this step added or took away differs from Fusion's, or None.
+
+    For a step written another way than Fusion's (`kernel_ways`): the same volume can come with
+    other faces, and a later step that picks a face by a point then finds another one. Measured
+    19 Dec: an extrude of a face written as an Offset Face of it matched its step's bodies, but
+    Fusion's extrude had made one face more, and a later extrude of a face nearby took the
+    larger face the offset had left and cut 0.5 % too much."""
+    fb_b = {b.get("name"): b.get("faces") for b in fusion_before or []}
+    fc_b = {b.get("name"): b.get("faces") for b in built_before or []}
+    fc_a = {b.get("name"): b.get("faces") for b in built or []}
+    for fb in fusion_after:
+        n, fa = fb.get("name"), fb.get("faces")
+        fbb = fb_b.get(n)
+        if not isinstance(fa, int) or not isinstance(fbb, int):
+            return "{}: Fusion's face count was not recorded".format(n)
+        try:
+            ra = sum(fc_a[x] for x in (groups or {}).get(n) or [names[n]])
+            rb = sum(fc_b[x] for x in (groups_before or {}).get(n) or [names_before[n]])
+        except (KeyError, TypeError):
+            if fa == fbb:
+                continue
+            return "{}: no counterpart before and after the step".format(n)
+        if ra - rb != fa - fbb:
+            return "{}: the step changed its faces by {:+d}, Fusion by {:+d}".format(
+                n, ra - rb, fa - fbb)
     return None
 
 
@@ -6996,7 +7075,8 @@ def translate(doc, with_constraints=True, cli=None):
             detail = placed if placed is not None else (handler(step, cmds, ctx) or {})
             rec.update(status="carried" if detail.get("carried") else "translated",
                        commands=len(cmds) - mark,
-                       **{k: v for k, v in detail.items() if k not in ("fallback", "fallbacks", "strict_ways")})
+                       **{k: v for k, v in detail.items()
+                          if k not in ("fallback", "fallbacks", "strict_ways", "kernel_ways")})
             if cli and not detail.get("fallback") and not detail.get("carried"):
                 aimed = _with_targets(step, cmds[mark:], ctx)
                 if aimed:
@@ -7064,6 +7144,7 @@ def translate(doc, with_constraints=True, cli=None):
         rel_singles = []
         step_cmds = None
         fb_next = 0
+        kernel_refused = False
         while True:
             tried = list(cmds[mark:])
             if cli and rec.get("status") == "translated" and len(cmds) > mark:
@@ -7154,6 +7235,11 @@ def translate(doc, with_constraints=True, cli=None):
                             strict = change_differs(ctx.get("fusion_bodies"), fb, saved[1],
                                                     saved[2] or {}, saved[3], built, names, groups)
                             ok = not strict
+                        if ok and fb_next in (detail.get("faces_ways") or ()):
+                            strict = faces_change_differs(ctx.get("fusion_bodies"), fb, saved[1],
+                                                          saved[2] or {}, saved[3], built, names,
+                                                          groups)
+                            ok = not strict
                         rec["lockstep"] = {"fusion_bodies": len(fb), "built_bodies": len(built),
                                            "matched": names.matched, "ok": ok}
                         if strict:
@@ -7162,8 +7248,27 @@ def translate(doc, with_constraints=True, cli=None):
                             rec["lockstep"]["why"] = explain_mismatch(fb, built, names, groups)
             failed = rec.get("status") == "build-failed" or bool(
                 rec.get("lockstep") and not rec["lockstep"]["ok"])
+            if rec.get("status") == "build-failed" and KERNEL_REFUSAL.search(rec.get("reason") or "") \
+                    and not INPUT_FAILS_CHECK.search(rec.get("reason") or ""):
+                kernel_refused = True
             alts = detail.get("fallbacks") or (
                 [detail["fallback"]] if detail.get("fallback") is not None else [])
+            if failed and kernel_refused and fb_next >= len(alts) and detail.get("kernel_ways") \
+                    and rel_queue is None:
+                # Crosslink 19 Dec: the kernel refused the step: other ways to write the same
+                # step that avoid what it refused, tried last and only then (see
+                # _drilled_tip_first)
+                kw = [w for w in detail.pop("kernel_ways") if w not in alts]
+                if kw:
+                    # another operation than Fusion's: what it changes must be what Fusion's
+                    # changed, in volume and in faces (way k is tried as fb_next k + 1)
+                    at = list(range(len(alts) + 1, len(alts) + 1 + len(kw)))
+                    detail["strict_ways"] = list(detail.get("strict_ways") or []) + at
+                    detail["faces_ways"] = at
+                    alts = alts + kw
+                    detail.pop("fallback", None)
+                    detail["fallbacks"] = alts
+                    rec["kernel_ways"] = len(kw)
             alt = alts[fb_next] if fb_next < len(alts) and rel_queue is None else None
             if not (cli and alt is not None and failed):
                 # ---- the relations retry (see above) ----
