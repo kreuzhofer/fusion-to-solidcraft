@@ -2886,6 +2886,103 @@ def case_extrude_off_plane():
     return doc, vol, 2
 
 
+def case_window_rim_straight_first():
+    """A tube (r 90, wall 2, 200 tall) with a frame inside it (to x = -80.5, y -35 to 18, z 30 to
+    170) and a window cut through both (y -26 to 9, z 40 to 160), as it comes in from a Fusion
+    STEP file (tolerance 0.01 mm). Then the window's rim on the outside is rounded 4 mm: two
+    upright edges and two arcs in one fillet. In one command SolidCraft refuses it ("not a
+    closed solid"); the upright edges first, then the arcs, build."""
+    R, ri, H, zb = 90.0, 88.0, 200.0, 10.0
+    xin, fy0, fy1, fz0, fz1 = -80.5, -35.0, 18.0, 30.0, 170.0
+    wy0, wy1, wz0, wz1, r = -26.0, 9.0, 40.0, 160.0, 4.0
+    name = "WindowRimStraightFirst"
+    raw = os.path.join(HERE, "_" + name + "_raw.step")
+    made = os.path.join(HERE, "_" + name + "_make.json")
+    with open(made, "w", encoding="utf-8") as fh:
+        json.dump({"commands": [
+            {"command": "solid.cylinder", "params": {"radius": R, "height": H, "base": [0, 0, zb]}},
+            {"command": "solid.cylinder", "params": {"radius": ri, "height": H, "base": [0, 0, zb],
+                                                     "operation": "cut"}},
+            {"command": "solid.cylinder", "params": {"radius": R, "height": H, "base": [0, 0, zb],
+                                                     "operation": "new", "body_name": "F"}},
+            {"command": "solid.box", "params": {"length": R + xin + 5, "width": fy1 - fy0,
+                                                "height": fz1 - fz0, "corner": [-R - 5, fy0, fz0],
+                                                "operation": "intersect", "targets": ["F"]}},
+            {"command": "solid.combine", "params": {"target": "Body1", "tools": ["F"],
+                                                    "operation": "join"}},
+            {"command": "solid.box", "params": {"length": R + xin + 10, "width": wy1 - wy0,
+                                                "height": wz1 - wz0, "corner": [-R - 5, wy0, wz0],
+                                                "operation": "cut"}},
+            {"command": "file.export", "params": {"path": raw.replace("\\", "/"),
+                                                  "format": "step"}}]}, fh)
+    run([CLI, "run", made, "--quiet"])
+    try:
+        with open(raw, encoding="utf-8", errors="replace") as fh:
+            txt = fh.read()
+    except OSError:
+        txt = ""
+    # Fusion writes its STEP files with an uncertainty of 0.01 mm; SolidCraft's are 2e-5
+    with open(os.path.join(HERE, name + ".base0.step"), "w", encoding="utf-8") as fh:
+        fh.write(txt.replace("LENGTH_MEASURE(2.E-5)", "LENGTH_MEASURE(0.01)"))
+
+    def strip(a, y0, y1):            # integral of sqrt(a^2 - y^2) dy
+        f = lambda y: 0.5 * (y * math.sqrt(a * a - y * y) + a * a * math.asin(y / a))
+        return f(y1) - f(y0)
+    base = (math.pi * (R * R - ri * ri) * H
+            + (strip(ri, fy0, fy1) + xin * (fy1 - fy0)) * (fz1 - fz0)
+            - (strip(R, wy0, wy1) + xin * (wy1 - wy0)) * (wz1 - wz0))
+
+    # The rounds' cross sections: a square corner along the arcs (its centroid 0.2234 r in from
+    # the edge), the corner the wall makes with each side of the window along the upright edges
+    # (narrower than square where the side cuts the wall at a slant); the corners where they
+    # meet are left out (a few mm3).
+    def spandrel(a):                 # a: the material's angle at the edge
+        return r * r * (1 / math.tan(a / 2) - (math.pi - a) / 2)
+    cbar = (10 - 3 * math.pi) / (3 * (4 - math.pi)) * r
+    arcs = 2 * spandrel(math.pi / 2) * (R - cbar) * (math.asin(wy1 / R) - math.asin(wy0 / R))
+    sides = sum(spandrel(math.pi / 2 - math.asin(abs(y) / R)) * (wz1 - wz0) for y in (wy0, wy1))
+    vol = base - arcs - sides
+
+    ym, zm = (wy0 + wy1) / 2, (wz0 + wz1) / 2
+    lo, hi = (-R, -R, zb), (R, R, zb + H)
+    before = solid("Body1", lo, hi, base, faces=13)
+
+    def upright(y):                  # the round of the upright edge at the side y of the window
+        yc = y + (r if y > ym else -r)
+        xc = -math.sqrt((R - r) ** 2 - yc * yc)
+        e = [-math.sqrt(R * R - y * y), y]
+        u = [e[0] - xc, e[1] - yc]
+        n = math.hypot(*u)
+        return {"surface": {"type": "Cylinder", "origin": [xc, yc, zm], "axis": [0.0, 0.0, 1.0],
+                            "radius_mm": r},
+                "point": [xc + u[0] / n * r, yc + u[1] / n * r, zm], "body": "Body1"}
+
+    def arc(z, up):                  # the round of the arc at the height z
+        d = [-math.sqrt(R * R - ym * ym) / R, ym / R]
+        zc = z + up * r
+        c = [d[0] * (R - r), d[1] * (R - r), zc]
+        e = [d[0] * R, d[1] * R, z]
+        u = [e[k] - c[k] for k in range(3)]
+        n = math.sqrt(sum(v * v for v in u))
+        return {"surface": {"type": "Torus", "origin": [0.0, 0.0, zc], "axis": [0.0, 0.0, 1.0],
+                            "major_radius_mm": R - r, "minor_radius_mm": r},
+                "point": [c[k] + u[k] / n * r for k in range(3)], "body": "Body1"}
+    picks = [[-math.sqrt(R * R - ym * ym), ym, wz1], [-math.sqrt(R * R - wy1 * wy1), wy1, zm],
+             [-math.sqrt(R * R - wy0 * wy0), wy0, zm], [-math.sqrt(R * R - ym * ym), ym, wz0]]
+    doc = design(name, [], [
+        {"index": 0, "name": "Base Feature1", "entity": "BaseFeature", "suppressed": False,
+         "state_step": {"file": name + ".base0.step", "scope": "feature", "bodies": ["Body1"]},
+         "bodies_after": [before]},
+        {"index": 1, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "edge_sets": [{"edge_points": picks, "kind": "ConstantRadiusFilletEdgeSet",
+                        "radius": {"expression": "4 mm", "value_mm": r}}],
+         "edge_count": 4, "edge_points": picks,
+         "bodies_after": [dict(before, faces=17, volume_mm3=vol)],
+         "x": {"props": {"type": "FilletFeature", "name": "Fillet1"}, "face_count": 4,
+               "faces": [arc(wz1, 1.0), upright(wy1), upright(wy0), arc(wz0, -1.0)]}}])
+    return doc, vol, 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
          case_constrained_sketch, case_counted_holes, case_named_dimension,
@@ -2919,7 +3016,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_sketch_moved_later, case_failed_fillet_no_op, case_grid_copy_switched_off,
          case_split_by_peg, case_split_by_sketch_line, case_loft_off_plane,
          case_loft_direction_ends, case_extrude_off_plane, case_join_shared_names,
-         case_shell_two_bodies]
+         case_shell_two_bodies, case_window_rim_straight_first]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
