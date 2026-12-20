@@ -1149,6 +1149,46 @@ def case_two_edges_one_pick():
     return doc, W * D * H - 2 * cut, 2
 
 
+def case_chamfer_given_face_rims():
+    """A plate with a hole through it, its top face chamfered 1 mm (Fusion was given the face, so
+    every edge of it is cut: the four rims and the hole's rim). The extractor recorded the face's
+    own point for the set (on no edge) and, as for a chamfer of more than 400 faces, only a point
+    on each bevel face, no surfaces. The hole's bevel is a full ring whose point lies on its seam,
+    where the hole's own seam is nearer than its rim: the hole's cylinder, recorded where the
+    plate was made, gives the rim."""
+    W, D, T, r, d = 20.0, 16.0, 5.0, 4.0, 1.0
+    c = (10.0, 8.0)
+    hole = math.pi * r * r
+    sk = sketch_rect(W, D)
+    sk["curves"].append({"type": "circle", "construction": False, "center": list(c),
+                         "radius_mm": r})
+    sk["profile_count"] = 2
+    drilled = solid("Body1", (0, 0, 0), (W, D, T), (W * D - hole) * T, faces=7)
+    rims = d * d / 2 * 2 * (W + D) - 4 * d ** 3 / 3            # the four top rims, mitred
+    ring = d * d / 2 * 2 * math.pi * (r + d / 3)               # the hole's rim (Pappus)
+    vol = drilled["volume_mm3"] - rims - ring
+    bevels = [[W / 2, d / 2, T - d / 2], [W / 2, D - d / 2, T - d / 2], [d / 2, D / 2, T - d / 2],
+              [W - d / 2, D / 2, T - d / 2], [c[0] + r + d / 2, c[1], T - d / 2]]
+    doc = design("ChamferGivenFaceRims", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [2.0, 2.0], "area_mm2": W * D - hole}],
+         "bodies_after": [drilled],
+         "x": {"props": {"type": "ExtrudeFeature", "name": "Extrude1"}, "face_count": 7,
+               "faces": [cyl_wall(c, r, 0.0, T, "Body1")]}},
+        {"index": 2, "name": "Chamfer1", "entity": "ChamferFeature", "suppressed": False,
+         "edge_sets": [{"edge_points": [[W / 2, D / 2 + 5.0, T]],
+                        "kind": "EqualDistanceChamferEdgeSet",
+                        "distance": {"expression": "1 mm", "value_mm": d}}],
+         "edge_count": 1, "edge_points": [[W / 2, D / 2 + 5.0, T]],
+         "face_count": len(bevels), "face_points": bevels, "face_pick_source": "faces",
+         "bodies_after": [dict(drilled, faces=12, volume_mm3=vol)],
+         "x": {"props": {"type": "ChamferFeature", "name": "Chamfer1"},
+               "face_count": len(bevels)}}])
+    return doc, vol, 3
+
+
 def case_pasted_occurrence():
     """An L-shaped bracket made in a component, then the component placed twice more (copied and
     pasted): once turned 30 degrees about Z and moved to (100, 50, 0) mm, where its recorded
@@ -3048,7 +3088,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_chamfer_at_angle, case_fillet_of_a_face, case_fillet_given_face,
          case_tube_corner_rounds,
          case_fillet_two_bodies, case_rim_in_two_sets, case_chamfer_off_the_rim,
-         case_two_edges_one_pick,
+         case_two_edges_one_pick, case_chamfer_given_face_rims,
          case_spline_jaw, case_pocket_start_offset, case_face_joins_neighbour,
          case_two_sketch_ones,
          case_sketch_leftovers, case_two_rectangle_loft, case_modelled_thread,

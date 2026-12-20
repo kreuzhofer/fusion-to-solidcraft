@@ -815,3 +815,24 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   each of 5 designs checked (2 of 3 in a sixth, smaller one); the others are refused because
   the body they work on, read from Fusion's state, already fails SolidCraft's check (frozen as
   before). Golden case CutBesideSurface.
+- A chamfer given a face is also tried on the points of the bevel faces it made, with the rim
+  of each hole or boss a bevel lies beside picked on the rim (`_bevel_rim_picks`, 20 Dec). Where
+  the extractor recorded only the given face's own point for the set (schema 27: on no edge, "no
+  edge at ...", or snapping to one edge of many), the bevel faces are the record of the edges
+  Fusion cut: `x.faces`, or for a chamfer of more than 400 faces only their points
+  (`face_points`, which no way used before). A bevel point picks its edge, except on the full
+  ring a hole's or a boss's rim was bevelled into: Fusion's point of that ring lies on its seam,
+  where the cylinder beside it has its own seam, nearer than the rim (d/2 against d/2 times the
+  square root of 2), and SolidCraft skips the pick as a smooth edge ("8 edges skipped") and leaves
+  the rim sharp. The cylinders Fusion made in earlier steps (axis, radius, box) and the circles of
+  earlier sketches give the rims: a bevel point d/2 off such a cylinder lies beside its rim, and a
+  point on the rim off the seam picks it (for a sketch circle, whose cylinder's ends are not
+  known, both places d/2 either side). It is the last way of an equal-distance chamfer, kept only
+  where the step changed each body's volume and its faces as Fusion's did (without the faces
+  check, a way that left 4 rims sharp passed the step check at 0.04 % of the volume), and never
+  kept unmatched. On the reference library, 3 quick-set designs of one family (a plate chamfered
+  on both faces, 496 to 528 bevels, 8 of them rims) had their one frozen step here; on SolidCraft
+  0.68 each now builds it with Fusion's volume and faces (frozen 1 -> 0). Their grade stays
+  partial-but-matching: each has a fillet suppressed in Fusion, which counts against coverage.
+  Golden case ChamferGivenFaceRims (also checked without the rim picks: the hole's rim stays
+  sharp and the step does not match).

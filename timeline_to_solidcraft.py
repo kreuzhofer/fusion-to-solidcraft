@@ -1863,6 +1863,99 @@ def _chamfer_shapes(step):
     return out
 
 
+def _bevel_rim_picks(step, ctx, d):
+    """The bevel faces' points of an equal-distance chamfer, with a pick on the rim of each
+    cylinder a bevel point lies beside -> [points] or None.
+
+    Crosslink 20 Dec. Where a chamfer was given a face (every edge of it is cut) and the extractor
+    recorded only the face's own point (schema 27: on no edge), the bevel faces it made are the
+    record of its edges: `x.faces`, or for more than 400 faces only their points (`face_points`).
+    A point on a bevel lies d/2 from both faces its edge joined, so it picks that edge, except on
+    the full ring a hole's or a boss's rim was bevelled into: there Fusion's point lies on the
+    ring's seam, at the angle where the cylinder beside it has its own seam, and the cylinder's
+    seam is nearer (d/2) than the rim (d/2 times the square root of 2): SolidCraft skips the pick
+    as a smooth edge ("8 edges skipped") and the rim is left sharp. The cylinders Fusion made in
+    earlier steps are recorded (axis, radius, box), and so are the circles of earlier sketches
+    (a hole or boss extruded from one): a bevel point d/2 off such a cylinder and d/2 from one of
+    its ends is beside that end's rim (for a circle, whose cylinder's ends are not known, both
+    places d/2 either side are picked: each lies on that rim or on the wall beside it, nearest
+    that rim), and a point on the rim d/2 along it from the
+    point's angle picks it (not a quarter turn: on the half circle of a slot's end, whose bevel
+    point lies in its middle, that is the corner where it meets the slot's side, "where 2 edges
+    meet"). Measured on a plate chamfered on both faces (496 bevels, 8 of them rims):
+    with those 8 rims picked so, its volume, area and faces are Fusion's.
+    """
+    x = step.get("x") or {}
+    if x.get("faces"):
+        pts = [f.get("point") for f in x["faces"]
+               if (f.get("surface") or {}).get("type") in ("Plane", "Cone") and f.get("point")]
+        src = "faces"
+    elif step.get("face_pick_source") == "faces" and step.get("face_points") and \
+            len(step["face_points"]) == x.get("face_count"):
+        pts, src = step["face_points"], "face_points"
+    else:
+        return None
+    if not pts or not d or d <= 0:
+        return None
+    tol = 1e-3 * max(1.0, d)
+    cyls = []
+    me = step.get("index")
+    for st in ctx.get("timeline") or []:
+        if me is None or st.get("index") is None or st["index"] >= me or st.get("suppressed"):
+            continue
+        for f in (st.get("x") or {}).get("faces") or []:
+            s = f.get("surface") or {}
+            a = _unit(s.get("axis") or [0.0, 0.0, 0.0])
+            bb = f.get("bbox_mm")
+            if s.get("type") != "Cylinder" or not a or not s.get("origin") or \
+                    not s.get("radius_mm") or not bb or len(bb) != 2:
+                continue
+            o = s["origin"]
+            hs = [_dot([(bb[i >> k & 1][k]) - o[k] for k in range(3)], a) for i in range(8)]
+            cyls.append((o, a, s["radius_mm"], (min(hs), max(hs))))
+        sk = st.get("sketch") if st.get("entity") == "Sketch" else None
+        fr = plane_frame(sk) if sk else None
+        if fr:
+            # a circle of a sketch: a hole or a boss extruded from it is a cylinder about its
+            # centre, along the sketch's normal; where it ends is not known (either side below)
+            a = _unit(_cross(fr["x_dir"], fr["y_dir"]))
+            for c in sk.get("curves") or []:
+                ctr, r = c.get("center"), c.get("radius_mm")
+                if c.get("type") != "circle" or c.get("construction") or not ctr or not r or not a:
+                    continue
+                o = [fr["origin"][k] + fr["x_dir"][k] * ctr[0] + fr["y_dir"][k] * ctr[1]
+                     for k in range(3)]
+                cyls.append((o, a, r, None))
+    rims = []
+    for p in pts:
+        for o, a, r, ends in cyls:
+            v = [p[k] - o[k] for k in range(3)]
+            h = _dot(v, a)
+            w = [v[k] - a[k] * h for k in range(3)]
+            rad = _dot(w, w) ** 0.5
+            if rad < 1e-9 or abs(abs(rad - r) - d / 2.0) > tol:
+                continue
+            u = [c / rad for c in w]
+            t = _cross(a, u)
+            if ends:
+                # a step along the rim off the seam (the face may be part of a ring)
+                phi = min(d / 2.0, r * math.pi / 8.0) / r
+                at = [e for e in ends if abs(abs(h - e) - d / 2.0) <= tol]
+            else:
+                phi = math.pi / 2.0     # a full circle: a quarter turn off the seam
+                at = [h - d / 2.0, h + d / 2.0]
+            cs, sn = math.cos(phi), math.sin(phi)
+            for end in at:
+                q = [round(o[k] + a[k] * end + (u[k] * cs + t[k] * sn) * r, 9) for k in range(3)]
+                if q not in rims:
+                    rims.append(q)
+    out = [list(p) for p in pts]
+    if src == "faces" and not rims:
+        return None                      # the bevel way of 17 Dec, as it is
+    out += [q for q in rims if q not in out]
+    return out if len(out) <= 1000 else None
+
+
 def emit_chamfer(step, out, ctx):
     sets = _sets_of(step, ("distance", "radius"))
     if not sets:
@@ -1938,6 +2031,25 @@ def emit_chamfer(step, out, ctx):
         if way != plain:
             detail["fallbacks"] = [way] + detail.get("fallbacks", [])
             detail["edges_from_given_faces"] = True
+    # Crosslink 20 Dec: the bevel faces' points with the rims beside them (_bevel_rim_picks),
+    # last of all ways, for a chamfer of one equal distance (its sets in one command).
+    dist = [(s.get("distance") or {}).get("value_mm")
+            for s in step.get("edge_sets") or [] if s.get("edge_points")] or \
+        [(step.get("distance") or {}).get("value_mm")]
+    if not any(shapes) and len(set(dist)) == 1 and dist[0] and \
+            len({json.dumps(dict(c["params"], edges=None), sort_keys=True) for c in plain}) == 1:
+        pick = _bevel_rim_picks(step, ctx, dist[0])
+        if pick:
+            way = [dict(plain[0], params=dict(plain[0]["params"], edges=pick))]
+            if way != plain and way not in detail.get("fallbacks", []):
+                detail["fallbacks"] = detail.get("fallbacks", []) + [way]
+                detail["edges_from_bevel_rims"] = True
+                # edges picked from what the step made, not from Fusion's record of them: kept
+                # only where the step changed each body's volume and faces as Fusion's did, and
+                # never kept unmatched (way k is tried as fb_next k + 1)
+                at = len(detail["fallbacks"])
+                detail["strict_ways"] = list(detail.get("strict_ways") or []) + [at]
+                detail["faces_ways"] = list(detail.get("faces_ways") or []) + [at]
     return detail
 
 
@@ -7391,7 +7503,8 @@ def translate(doc, with_constraints=True, cli=None):
             rec.update(status="carried" if detail.get("carried") else "translated",
                        commands=len(cmds) - mark,
                        **{k: v for k, v in detail.items()
-                          if k not in ("fallback", "fallbacks", "strict_ways", "kernel_ways")})
+                          if k not in ("fallback", "fallbacks", "strict_ways", "kernel_ways",
+                                       "faces_ways")})
             if cli and not detail.get("fallback") and not detail.get("carried"):
                 aimed = _with_targets(step, cmds[mark:], ctx)
                 if aimed:
