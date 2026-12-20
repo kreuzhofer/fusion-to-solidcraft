@@ -508,6 +508,25 @@ def case_cut_through_two_plates():
     return doc, 7200.0 - hole * 9, 3
 
 
+def case_cut_beside_surface():
+    """A cylinder cut through a plate in a design that also holds a surface body (here from a
+    linked design, written once in `linked_sets`). Fusion lists the surface body after every
+    step; it is no solid, so the plate is the only body before and after the cut: a cut, not
+    a new body."""
+    r, c = 2.5, (12.0, 8.0)
+    plate = solid("Body1", (0, 0, 0), (30, 16, 4), 1920.0)
+    drilled = dict(plate, faces=7, volume_mm3=1920.0 - math.pi * r * r * 4)
+    marker = {"linked_set": 1, "count": 1}
+    doc = design("CutBesideSurface", [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (30.0, 16.0, 4.0), [plate, marker]),
+        cyl_step(1, "CylinderPrimitive1", [cyl_wall(c, r, 0.0, 4.0, "Body1")],
+                 [drilled, marker])])
+    doc["linked_sets"] = {"1": [{"name": "Skin", "solid": False, "visible": True, "faces": 1,
+                                 "bbox_mm": [[0, 30, 0], [10, 30, 10]], "volume_mm3": 0.0,
+                                 "area_mm2": 100.0}]}
+    return doc, drilled["volume_mm3"], 2
+
+
 def case_boss_on_drilled_plate():
     """A boss joined over a drilled hole. Fusion lists the plate's far face among the boss's faces
     (it was merged into); the boss ends at the plate, it does not fill the hole."""
@@ -2989,7 +3008,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_hole_follows_face,
          case_sketch_after_face_extrude, case_join_apart_piece, case_marker_after_suppressed,
          case_step_takes_body_away,
-         case_cut_through_two_plates, case_boss_on_drilled_plate, case_block_and_slot,
+         case_cut_through_two_plates, case_cut_beside_surface, case_boss_on_drilled_plate,
+         case_block_and_slot,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
          case_chamfered_push_through_hole,
          case_moved_occurrence, case_captured_position, case_pasted_occurrence,

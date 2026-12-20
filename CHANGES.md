@@ -787,3 +787,17 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   its volume (12 steps checked alone; the whole designs are too big to run here), and for two of
   them also on the commands the rebuild makes before it (its first way refused as in the run), within 0.004 mm of Fusion's state after
   the step everywhere (inspect.compare). Golden case WindowRimStraightFirst.
+
+- A primitive (cylinder, box, sphere, torus) is read as a cut or a join, not as a new body,
+  where the only bodies Fusion lists after it beyond those before it are surface bodies (20 Dec).
+  Fusion records no operation for a primitive; whether it made a body is read from the number of
+  bodies before and after it, and the bodies before were counted as solids only, those after
+  with surface bodies too. A design with a linked component whose bodies include surface bodies
+  (23 of them in one family) then read every cylinder in it as a new body: built beside the body
+  it cuts or joins, one body more than Fusion, frozen. On the reference library 153 cylinder
+  steps in 11 night-set designs read differently (81 cuts, 72 joins), all of them frozen until
+  now; no other primitive step of either set reads differently. Checked alone on Fusion's state
+  before each step (SolidCraft 0.68, cadmpeg reader), 10 such steps match Fusion's bodies in
+  each of 5 designs checked (2 of 3 in a sixth, smaller one); the others are refused because
+  the body they work on, read from Fusion's state, already fails SolidCraft's check (frozen as
+  before). Golden case CutBesideSurface.
