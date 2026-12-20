@@ -5870,6 +5870,9 @@ def emit_untyped(step, out, ctx):
     as a file) goes in as a mesh body; anything else has nothing to translate from."""
     files = [m for m in step.get("mesh_files") or [] if m.get("file")]
     if not files:
+        moved = _untyped_translation(step, out, ctx)
+        if moved is not None:
+            return moved
         raise Skip("no mapping for Feature yet")
     for m in files:
         path = os.path.join(ctx.get("src_dir") or "", m["file"])
@@ -5887,6 +5890,105 @@ def emit_untyped(step, out, ctx):
             params["units"] = unit[0]
         out.append({"command": "file.insert_mesh", "params": params})
     return {"meshes": len(files)}
+
+
+def _face_has_point(f, p, tol):
+    """Does the face (a model.faces record) carry the point on its surface? Planes, cylinders and
+    spheres only; any other surface answers False."""
+    if f.get("plane_normal") and f.get("point"):
+        n, q = f["plane_normal"], f["point"]
+        return abs(_dot([p[k] - q[k] for k in range(3)], n)) <= tol
+    cyl = f.get("cylinder")
+    if cyl and cyl.get("axis") and cyl.get("origin") and cyl.get("radius"):
+        a, o = cyl["axis"], cyl["origin"]
+        d = [p[k] - o[k] for k in range(3)]
+        t = _dot(d, a) / max(_dot(a, a), 1e-12)
+        r = math.sqrt(max(_dot(d, d) - t * t * _dot(a, a), 0.0))
+        return abs(r - cyl["radius"]) <= tol
+    sph = f.get("sphere")
+    if sph and sph.get("center") and sph.get("radius"):
+        d = [p[k] - sph["center"][k] for k in range(3)]
+        return abs(math.sqrt(_dot(d, d)) - sph["radius"]) <= tol
+    return False
+
+
+def _untyped_translation(step, out, ctx):
+    """20 Dec: a step Fusion's API gives no type that moved whole bodies and nothing else.
+
+    Fusion's Move with faces picked instead of bodies is such a step ("Move Face"); with every
+    face of a body picked (a sphere has one), it carries the body along unchanged. What the step
+    did is read off Fusion's bodies before and after it: each body it changed has after it the
+    same volume, area, face count and extent size as before, its extent shifted by one vector.
+    The faces Fusion names as the step's own must lie, shifted back by that vector, on faces of
+    the same kind of the rebuilt body before the step (a turn that leaves the extent in place
+    is not taken for a shift). It is then written as a move of those bodies by that vector, and
+    checked after the step like any other. -> detail, or None where any of that does not hold."""
+    cli, x = ctx.get("cli"), _x(step)
+    before, after = ctx.get("fusion_bodies"), step.get("bodies_after")
+    if not cli or not isinstance(after, list) or not before or ctx.get("built") is None:
+        return None
+    after = _without_lost([b for b in after if b.get("solid") is not False])
+    if len(after) != len(before):
+        return None
+    old = list(before)
+    new = []
+    for b in after:
+        same = next((k for k, a in enumerate(old) if a.get("name") == b.get("name")
+                     and _sig(a) == _sig(b)), None)
+        if same is None:
+            new.append(b)
+        else:
+            old.pop(same)
+    if not new or len(new) != len(old):
+        return None
+    moves = []
+    for b in new:
+        hits = [a for a in old if a.get("name") == b.get("name")]
+        if len(hits) != 1:
+            return None
+        a = hits[0]
+        ba, bb = a.get("bbox_mm"), b.get("bbox_mm")
+        if not ba or not bb or a.get("faces") != b.get("faces"):
+            return None
+        size = max(max(ba[1][k] - ba[0][k] for k in range(3)), 1e-6)
+        tol = 1e-6 * size + 1e-6
+        if abs((a.get("volume_mm3") or 0) - (b.get("volume_mm3") or 0)) > 1e-6 * max(a.get("volume_mm3") or 0, 1.0) \
+                or abs((a.get("area_mm2") or 0) - (b.get("area_mm2") or 0)) > 1e-6 * max(a.get("area_mm2") or 0, 1.0):
+            return None
+        t = [bb[0][k] - ba[0][k] for k in range(3)]
+        if any(abs((bb[1][k] - ba[1][k]) - t[k]) > tol for k in range(3)) or max(abs(v) for v in t) <= tol:
+            return None
+        moves.append((a, [round(v, 9) for v in t], tol))
+    # the step's own faces, shifted back, on the rebuilt bodies before the step
+    own = [f for f in x.get("faces") or [] if f.get("point")]
+    if not own or len(x.get("bodies") or []) != len(moves):
+        return None
+    sc_of = {}
+    for a, t, tol in moves:
+        names = _sc_bodies_by_shape([a], ctx)
+        if not names or len(names[0]) != 1:
+            return None
+        sc_of[id(a)] = names[0][0]
+    res, err = _cli_json(cli, ["run", "--results"], list(out) + [
+        {"command": "model.faces", "params": {"body": sc_of[id(a)]}} for a, _t, _tol in moves])
+    if err or not isinstance(res, list) or len(res) < len(moves):
+        return None
+    faces_of = {sc_of[id(a)]: (r or {}).get("faces") or [] for (a, _t, _tol), r in zip(moves, res[-len(moves):])}
+    for f in own:
+        mv = [m for m in moves if m[0].get("name") == f.get("body")]
+        if len(mv) != 1:
+            return None
+        a, t, tol = mv[0]
+        p = [f["point"][k] - t[k] for k in range(3)]
+        kind = str((f.get("surface") or {}).get("type") or "").lower()
+        if not any(g.get("surface_type") == kind and _face_has_point(g, p, max(tol, 1e-5))
+                   for g in faces_of.get(sc_of[id(a)]) or []):
+            return None
+    for a, t, _tol in moves:
+        out.append({"command": "solid.move", "params": {
+            "bodies": [sc_of[id(a)]],
+            "matrix": [1.0, 0.0, 0.0, t[0], 0.0, 1.0, 0.0, t[1], 0.0, 0.0, 1.0, t[2], 0.0, 0.0, 0.0, 1.0]}})
+    return {"bodies": [a.get("name") for a, _t, _tol in moves], "moved_whole": [t for _a, t, _tol in moves]}
 
 
 def emit_carried(step, out, ctx):

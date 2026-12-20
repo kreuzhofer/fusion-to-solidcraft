@@ -787,3 +787,18 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   its volume (12 steps checked alone; the whole designs are too big to run here), and for two of
   them also on the commands the rebuild makes before it (its first way refused as in the run), within 0.004 mm of Fusion's state after
   the step everywhere (inspect.compare). Golden case WindowRimStraightFirst.
+
+- A step Fusion's API gives no type ("Feature") that moved whole bodies and changed nothing else
+  is written as a move of those bodies (20 Dec). Fusion's Move with faces picked instead of
+  bodies ("Move Face") is such a step when every face of a body is picked (a sphere has one
+  face). The vector is read off Fusion's bodies before and after the step: each body it changed
+  has the same volume, area, face count and extent size, its extent shifted by one vector. The
+  faces Fusion names as the step's own, shifted back by that vector, must lie on faces of the
+  same kind of the rebuilt body before the step, so a body turned half round (same extent, same
+  volume, and the step check passes on it) is not taken for a shifted one; then the step is
+  checked as any other. On the reference library 3 of the 7 Move Face steps are such moves
+  (2 designs of the quick set; one of them now rebuilds without a frozen step). The other 4
+  are not: 2 moved faces by nothing Fusion measured (their timeline has no health yet), and
+  2 (one step in two copies of one big assembly) moved 2 faces of a body, which needs the
+  body's faces before the step (not recorded). Golden cases FacesMovedWhole and
+  FacesTurnedNotMoved.

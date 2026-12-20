@@ -508,6 +508,39 @@ def case_cut_through_two_plates():
     return doc, 7200.0 - hole * 9, 3
 
 
+def _faces_moved_doc(name, turned):
+    """A drilled block whose every face a step with no API type (Fusion's Move with faces picked)
+    carries 5 mm along x, -3 along y, 2 up. `turned`: the block was turned half round as well,
+    so the hole sits at the other end; its extent is the same either way."""
+    r, c, t = 3.0, (10.0, 10.0), (5.0, -3.0, 2.0)
+    hole = math.pi * r * r * 10.0
+    block = solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)
+    drilled = dict(block, faces=7, volume_mm3=8000.0 - hole)
+    moved = dict(drilled, bbox_mm=[[t[0], t[1], t[2]], [40 + t[0], 20 + t[1], 10 + t[2]]])
+    at = (40.0 - c[0] if turned else c[0]) + t[0], c[1] + t[1]
+    return design(name, [], [
+        box_step(0, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0), [block]),
+        cyl_step(1, "CylinderPrimitive1", [cyl_wall(c, r, 0.0, 10.0, "Body1")], [drilled]),
+        {"index": 2, "name": "MoveFace1", "entity": "Feature", "suppressed": False,
+         "bodies_after": [moved],
+         "x": {"props": {"type": "Feature", "name": "MoveFace1"}, "body_count": 1,
+               "bodies": [dict(moved)], "face_count": 1,
+               "faces": [cyl_wall(at, r, t[2], 10.0 + t[2], "Body1")]}}]), 8000.0 - hole
+
+
+def case_faces_moved_whole():
+    """Every face of a body moved by one vector is the body moved: a move by that vector."""
+    doc, vol = _faces_moved_doc("FacesMovedWhole", False)
+    return doc, vol, 3
+
+
+def case_faces_turned_not_moved():
+    """The same extents after a turn: the hole's face, shifted back, is not on the hole, and the
+    step is not taken for a move."""
+    doc, vol = _faces_moved_doc("FacesTurnedNotMoved", True)
+    return doc, vol, 2
+
+
 def case_boss_on_drilled_plate():
     """A boss joined over a drilled hole. Fusion lists the plate's far face among the boss's faces
     (it was merged into); the boss ends at the plate, it does not fill the hole."""
@@ -3016,7 +3049,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_sketch_moved_later, case_failed_fillet_no_op, case_grid_copy_switched_off,
          case_split_by_peg, case_split_by_sketch_line, case_loft_off_plane,
          case_loft_direction_ends, case_extrude_off_plane, case_join_shared_names,
-         case_shell_two_bodies, case_window_rim_straight_first]
+         case_shell_two_bodies, case_window_rim_straight_first,
+         case_faces_moved_whole, case_faces_turned_not_moved]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
