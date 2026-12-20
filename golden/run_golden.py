@@ -1204,6 +1204,40 @@ def case_pasted_two_bodies():
     return doc, 2 * vol, 6
 
 
+def case_copy_placed_at_step():
+    """The L-shaped bracket of PastedOccurrence placed again turned 37 degrees about Z and moved to
+    (100, 50, 0) mm, then dragged elsewhere later (its last placement is turned 0 degrees at
+    (-60, 80, 0)). No turn between recorded placements or along the axes fits one body, and one
+    body's centre and point do not fix a turn; a read of schema 29 records where both occurrences
+    stood right after the step (`placement_at_step`), and that motion is the copy's."""
+    doc, _vol, _n = case_pasted_occurrence()
+    vol = 600.0 * 8.0
+    c, s = math.cos(math.radians(37.0)), math.sin(math.radians(37.0))
+    one = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    turned = [c, -s, 0.0, 100.0, s, c, 0.0, 50.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    later = [1.0, 0.0, 0.0, -60.0, 0.0, 1.0, 0.0, 80.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+
+    def cm(m):
+        return [v / 10.0 if k in (3, 7, 11) else v for k, v in enumerate(m)]
+    b1 = doc["timeline"][2]["bodies_after"][0]
+    b2 = dict(b1)
+    for key in ("center_of_mass", "pick"):
+        p = b1[key]
+        b2[key] = [sum(turned[i * 4 + k] * p[k] for k in range(3)) + turned[i * 4 + 3] for i in range(3)]
+    box = b1["bbox_mm"]
+    corners = [[sum(turned[i * 4 + k] * q[k] for k in range(3)) + turned[i * 4 + 3] for i in range(3)]
+               for q in ([box[a][0], box[b][1], box[d][2]] for a in (0, 1) for b in (0, 1) for d in (0, 1))]
+    b2["bbox_mm"] = [[min(q[k] for q in corners) for k in range(3)], [max(q[k] for q in corners) for k in range(3)]]
+    doc["name"], doc["id"], doc["path"] = "CopyPlacedAtStep", "CopyPlacedAtStep", "Golden/CopyPlacedAtStep"
+    doc["timeline"] = doc["timeline"][:3] + [
+        {"index": 3, "name": "Bracket:2", "entity": "Occurrence", "component": "Bracket",
+         "full_path": "Bracket:2", "bodies": 1, "bodies_after": [b1, b2], "transform": cm(later),
+         "placement_at_step": {"transform": cm(turned),
+                               "same_component": {"Bracket:1": cm(one), "Bracket:2": cm(turned)}}}]
+    doc["components"] = [{"name": "CopyPlacedAtStep"}, {"name": "Bracket"}]
+    return doc, 2 * vol, 4
+
+
 def _bspline(cps, knots, deg, u):
     """A point of a clamped B-spline (de Boor)."""
     n = len(cps) - 1
@@ -3016,7 +3050,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_sketch_moved_later, case_failed_fillet_no_op, case_grid_copy_switched_off,
          case_split_by_peg, case_split_by_sketch_line, case_loft_off_plane,
          case_loft_direction_ends, case_extrude_off_plane, case_join_shared_names,
-         case_shell_two_bodies, case_window_rim_straight_first]
+         case_shell_two_bodies, case_window_rim_straight_first, case_copy_placed_at_step]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
@@ -3284,6 +3318,123 @@ def kernel_ways_check():
     return out
 
 
+def linked_design_docs():
+    """An L-shaped bracket (its own design, two steps) and a plate design that links it in twice.
+    The first placement is turned a quarter turn about Z and moved to (60, 10, 5) mm, where a read
+    of schema 29 records it at its step (`placement_at_step`, `link`); its last placement, after a
+    later move, is elsewhere. The second, read with schema 28, has no such record: it is turned
+    half a turn to (110, 70, 5) mm, where its last placement still has it, and the linked design is
+    found by its name. Both arrive with the bracket's body and no recipe for it."""
+    pts = [[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [10.0, 10.0], [10.0, 30.0], [0.0, 30.0]]
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "curves": [{"type": "line", "construction": False, "start": pts[i], "end": pts[(i + 1) % 6]}
+                     for i in range(6)],
+          "constraints": [], "dimensions": [], "profile_count": 1}
+    vol, com, pick, box = 600.0 * 8.0, [15.0, 10.0, 4.0], [40.0, 5.0, 4.0], [[0.0, 0.0, 0.0], [40.0, 30.0, 8.0]]
+
+    def placed(m, name="Body1", comp="LinkedBracket"):
+        def pt(p):
+            return [sum(m[i * 4 + k] * p[k] for k in range(3)) + m[i * 4 + 3] for i in range(3)]
+        corners = [pt([box[a][0], box[b][1], box[c][2]]) for a in (0, 1) for b in (0, 1) for c in (0, 1)]
+        return {"name": name, "component": comp, "solid": True, "visible": True, "faces": 8,
+                "volume_mm3": vol, "area_mm2": 2 * 600.0 + 8.0 * 140.0, "center_of_mass": pt(com),
+                "pick": pt(pick), "bbox_mm": [[min(p[k] for p in corners) for k in range(3)],
+                                              [max(p[k] for p in corners) for k in range(3)]]}
+
+    def cm(m):
+        return [v / 10.0 if k in (3, 7, 11) else v for k, v in enumerate(m)]
+    one = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    quarter = [0.0, -1.0, 0.0, 60.0, 1.0, 0.0, 0.0, 10.0, 0.0, 0.0, 1.0, 5.0, 0.0, 0.0, 0.0, 1.0]
+    later = [1.0, 0.0, 0.0, -200.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 50.0, 0.0, 0.0, 0.0, 1.0]
+    half = [-1.0, 0.0, 0.0, 110.0, 0.0, -1.0, 0.0, 70.0, 0.0, 0.0, 1.0, 5.0, 0.0, 0.0, 0.0, 1.0]
+    b0 = placed(one)
+    src = design("LinkedBracket", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk,
+         "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "8 mm", "value_mm": 8.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [20.0, 5.0], "area_mm2": 600.0,
+                       "centroid_model": [15.0, 10.0, 0.0]}],
+         "bodies_after": [b0]}])
+    src["final_bodies"] = [b0]
+    plate = {"name": "Body1", "component": "LinkedPlate", "solid": True, "visible": True, "faces": 6,
+             "volume_mm3": 120.0 * 80.0 * 5.0, "bbox_mm": [[0.0, 0.0, 0.0], [120.0, 80.0, 5.0]],
+             "center_of_mass": [60.0, 40.0, 2.5], "pick": [120.0, 40.0, 2.5]}
+    b1 = dict(placed(quarter), linked="LinkedBracket:1")
+    b2 = dict(placed(half), linked="LinkedBracket:2")
+    host = design("LinkedPlate", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(120.0, 80.0), "bodies_after": []},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "5 mm", "value_mm": 5.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [60.0, 40.0], "area_mm2": 9600.0}],
+         "bodies_after": [plate]},
+        {"index": 2, "name": "LinkedBracket:1", "entity": "Occurrence", "component": "LinkedBracket",
+         "full_path": "LinkedBracket:1", "referenced": True, "bodies": 1, "transform": cm(later),
+         "link": {"id": "LinkedBracket", "version": 1, "latest_version": 1, "out_of_date": False},
+         "placement_at_step": {"transform": cm(quarter),
+                               "same_component": {"LinkedBracket:1": cm(quarter)}},
+         "bodies_after": [plate, b1]},
+        {"index": 3, "name": "LinkedBracket:2", "entity": "Occurrence", "component": "LinkedBracket",
+         "full_path": "LinkedBracket:2", "referenced": True, "bodies": 1, "transform": cm(half),
+         "bodies_after": [plate, b1, b2]}])
+    host["final_bodies"] = [plate, b1, b2]
+    return src, host, plate["volume_mm3"] + 2 * vol
+
+
+def linked_design_check():
+    """A design linked into another one is linked in again (`component.insert_design` of its
+    migrated file) and placed where Fusion had it at that step, checked against Fusion's bodies;
+    without it the two steps are only frozen or left out."""
+    import shutil
+    src, host, want = linked_design_docs()
+    lib = os.path.join(HERE, "_linked_library")
+    out, exp = lib + "_out", lib + "_export"
+    for d in (lib, out, exp):
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+    for doc in (src, host):
+        with open(os.path.join(lib, doc["name"] + ".timeline.json"), "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+    with open(os.path.join(exp, "manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump({"designs": [{"step": d["name"] + ".step", "measure": {"volume_mm3": v}}
+                               for d, v in ((src, 4800.0), (host, want))]}, fh)
+    p = run([sys.executable, TRANSLATOR, lib, "--all", "--outdir", out, "--verify", "--against", exp,
+             "--cli", CLI, "--jobs", "1"])
+    fails = []
+    try:
+        with open(os.path.join(out, "rebuild-report.json"), encoding="utf-8") as fh:
+            rep = {r["stem"]: r for r in json.load(fh)["designs"]}
+    except (OSError, ValueError):
+        print("  translator failed: FAIL")
+        return [("LinkedDesign", "no report: " + (p.stderr or p.stdout or "")[-300:])]
+    r = rep.get("LinkedPlate") or {}
+    steps = {s.get("index"): s for s in r.get("steps") or []}
+    for i, how in ((2, "recorded at the step"), (3, "Fusion's last placement")):
+        s = steps.get(i) or {}
+        ok = (s.get("status") == "translated" and (s.get("lockstep") or {}).get("ok") is True
+              and s.get("linked_placement") == how)
+        print("  linked occurrence {} ({}): {} {}".format(i, how, s.get("status"), "pass" if ok else "FAIL"))
+        if not ok:
+            fails.append(("LinkedDesign", "step {}: {} {} {}".format(
+                i, s.get("status"), s.get("reason") or "", s.get("linked_placement"))))
+    with open(os.path.join(out, "LinkedPlate.json"), encoding="utf-8") as fh:
+        cmds = json.load(fh)["commands"]
+    ins = [c for c in cmds if c["command"] == "component.insert_design"]
+    reuse = len(ins) == 2 and ins[1]["params"].get("reuse") is True
+    d, err = measure(os.path.join(out, "LinkedPlate.json"))
+    got = (d or {}).get("total", {}).get("volume_mm3") or 0.0
+    ok = reuse and abs(got - want) / want <= TOL and r.get("fidelity") == "exact"
+    print("  linked plate: {} links, volume {:.1f} of {:.1f}, {}: {}".format(
+        len(ins), got, want, r.get("fidelity"), "pass" if ok else "FAIL"))
+    if not ok:
+        fails.append(("LinkedDesign", "links {}, reuse {}, volume {} (err {}), grade {}".format(
+            len(ins), reuse, got, err, r.get("fidelity"))))
+    for d in (lib, out, exp):
+        shutil.rmtree(d, ignore_errors=True)
+    return fails
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("solidcraft-cli not found at " + CLI)
@@ -3375,6 +3526,9 @@ def main():
 
     print("\nkernel ways check")
     failures.extend(kernel_ways_check())
+
+    print("\nlinked design check")
+    failures.extend(linked_design_check())
 
     print("\n" + "=" * 78)
     if failures:

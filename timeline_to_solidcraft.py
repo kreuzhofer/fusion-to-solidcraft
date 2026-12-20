@@ -3029,6 +3029,12 @@ def emit_occurrence(step, out, ctx):
                     return _occurrence_copy(step, before, _without_lost(solid), out, ctx)
                 except Skip as e:
                     why = ": " + str(e)
+            elif len(solid) > len(before) and LIBRARY.get("root"):
+                # 20 Dec: a design linked in from the library, which this run migrates too
+                try:
+                    return _linked_insert(step, before, _without_lost(solid), out, ctx)
+                except Skip as e:
+                    why = ": " + str(e)
             raise Skip("component arrives with {} bodies and no recipe for them{}{}".format(
                 len(solid) - len(before), " (linked design)" if step.get("referenced") else "", why))
     elif step.get("bodies") or step.get("referenced"):
@@ -3090,6 +3096,63 @@ def _occurrence_copy(step, before, after, out, ctx):
             raise Skip("not copies of bodies the design has")
         cands.append(c)
 
+    hit = _copy_at_step(step, before, new, cands)
+    if hit is not None:
+        found = [(-1, hit[0], hit[1])]
+    else:
+        found = _copy_fitted(step, before, new, cands, ctx)
+    _ti, m, srcs = found[0]
+    pairs = getattr(ctx.get("names"), "pairs", None)
+    if not isinstance(pairs, list) or len(pairs) != len(before):
+        raise Skip("the bodies before this step are not paired with the rebuild")
+    bodies = []
+    for k in range(len(new)):
+        got = pairs[srcs[k]]
+        if not got:
+            raise Skip("body {} has no counterpart in the rebuild".format(before[srcs[k]].get("name")))
+        bodies.extend(x for x in got if x not in bodies)
+    out.append({"command": "solid.move", "params": {
+        "bodies": bodies, "copy": True, "matrix": [round(v, 12) for v in _m_orthonormal(m)]}})
+    detail = {"copied_bodies": len(new), "copy_of_occurrence": True}
+    if hit is not None:
+        detail["copy_placement"] = "recorded at the step"
+    return detail
+
+
+def _copy_at_step(step, before, new, cands):
+    """20 Dec (schema 29): the motion of a copy from where Fusion had this occurrence and its
+    component's others right after the step (`placement_at_step`): the new placement against
+    each other one in turn, the first that carries every new body onto a body of the design
+    (centre of mass, point, box). Only occurrences at the top of the design (a nested one's
+    matrix may be its parent's). -> (matrix, {new index: source index}) or None"""
+    at = step.get("placement_at_step") if isinstance(step.get("placement_at_step"), dict) else {}
+    mine, others = at.get("transform"), at.get("same_component")
+    own = step.get("full_path") or ""
+    if not (isinstance(mine, list) and len(mine) >= 12 and isinstance(others, dict)) or "+" in own:
+        return None
+    mine = _m_cm(mine, 10.0)
+    for path, w in sorted(others.items()):
+        if path == own or "+" in path or not (isinstance(w, list) and len(w) >= 12):
+            continue
+        m = _m_mul(mine, _m_inv(_m_cm(w, 10.0)))
+        if not _m_rigid(m):
+            continue
+        srcs, used = {}, set()
+        for k, b in enumerate(new):
+            s = next((i for i in cands[k] if i not in used and any(
+                _same_place(f, m) for f in _rigid_fits([(before[i], b)], [m]))), None)
+            if s is None:
+                break
+            srcs[k] = s
+            used.add(s)
+        if len(srcs) == len(new):
+            return m, srcs
+    return None
+
+
+def _copy_fitted(step, before, new, cands, ctx):
+    """The motion of a copy fitted to Fusion's bodies (see _occurrence_copy).
+    -> [(turn index, matrix, {new index: source index})], exactly one"""
     # turns: between this placement and the component's other placements, then those seen
     # elsewhere for it, then the world axes'
     comp = step.get("component")
@@ -3147,19 +3210,7 @@ def _occurrence_copy(step, before, after, out, ctx):
         found = [f for f in found if f[0] < n_likely]
         if len(found) != 1:
             raise Skip("several motions carry the bodies onto the new ones")
-    _ti, m, srcs = found[0]
-    pairs = getattr(ctx.get("names"), "pairs", None)
-    if not isinstance(pairs, list) or len(pairs) != len(before):
-        raise Skip("the bodies before this step are not paired with the rebuild")
-    bodies = []
-    for k in range(len(new)):
-        got = pairs[srcs[k]]
-        if not got:
-            raise Skip("body {} has no counterpart in the rebuild".format(before[srcs[k]].get("name")))
-        bodies.extend(x for x in got if x not in bodies)
-    out.append({"command": "solid.move", "params": {
-        "bodies": bodies, "copy": True, "matrix": [round(v, 12) for v in _m_orthonormal(m)]}})
-    return {"copied_bodies": len(new), "copy_of_occurrence": True}
+    return found
 
 
 def _copy_by_points(before, new, cands, order, s0):
@@ -3248,6 +3299,243 @@ def occurrence_worlds(doc):
         if m is not None and _m_rigid(m) and s.get("component"):
             out.setdefault(s["component"], {})[path] = m
     return out
+
+
+# ---------------------------------------------------------------------------
+# Crosslink 20 Dec: linked designs
+# ---------------------------------------------------------------------------
+# A component linked in from another Fusion design (Insert into Current Design) arrives in the
+# timeline as one Occurrence step with all of that design's bodies and no recipe for them: the
+# recipe is the other design's own timeline. When the run migrates that design too (it is in
+# the library), its SolidCraft file is linked in the same way, with `component.insert_design`,
+# and placed where Fusion had the occurrence at that step. The step is checked against Fusion's
+# bodies like every other; where it does not match, the step is frozen as before.
+# The linked design is found by the id and version a read of schema 29 records (`link`), and in
+# older files by its name, which is the component's name; the bodies it has must be the bodies
+# Fusion placed. The placement is the one a read of schema 29 records at the step
+# (`placement_at_step`), else the motion that carries the linked design's bodies onto Fusion's,
+# fitted as for a pasted copy; where several fit, only Fusion's last placement of the occurrence
+# is taken, and none if it is not among them.
+LIBRARY = {"root": None, "index": None, "built": {}, "docs": {}}
+LINK_WAYS = 3          # placements tried per linked step
+
+
+def library_index(root=None):
+    """{"by_id": {design id: stem}, "by_name": {design name: [stems]}, "version": {stem: version}}
+    of every timeline under the library's root (read from the top of each file only)."""
+    root = root or LIBRARY.get("root")
+    if LIBRARY.get("index") is not None and LIBRARY["index"].get("_root") == root:
+        return LIBRARY["index"]
+    idx = {"_root": root, "by_id": {}, "by_name": {}, "version": {}}
+    # glob, not os.walk: a caller may narrow os.walk to the designs it runs (see main)
+    for path in sorted(glob.glob(os.path.join(glob.escape(root), "**", "*.timeline.json"), recursive=True)):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                head = fh.read(16384)
+        except OSError:
+            continue
+        stem = os.path.relpath(path, root).replace("\\", "/")[: -len(".timeline.json")]
+        got = {}
+        for key in ("name", "id"):
+            m = re.search(r'"{}":\s*("(?:[^"\\]|\\.)*")'.format(key), head)
+            if m:
+                try:
+                    got[key] = json.loads(m.group(1))
+                except ValueError:
+                    pass
+        m = re.search(r'"version":\s*(\d+)', head)
+        if got.get("id"):
+            idx["by_id"][got["id"]] = stem
+        if got.get("name"):
+            idx["by_name"].setdefault(got["name"], []).append(stem)
+        if m:
+            idx["version"][stem] = int(m.group(1))
+    LIBRARY["index"] = idx
+    return idx
+
+
+def linked_source(step, own=None):
+    """The library stem of the design a linked occurrence comes from. Skip if it is not there."""
+    idx = library_index()
+    link = step.get("link") if isinstance(step.get("link"), dict) else {}
+    if link.get("id"):
+        stem = idx["by_id"].get(link["id"])
+        if stem is None:
+            raise Skip("the linked design is not in the library")
+    else:
+        stems = idx["by_name"].get(step.get("component")) or []
+        if len(stems) != 1:
+            raise Skip("no design of the library has the linked component's name" if not stems
+                       else "{} designs of the library have the linked component's name".format(len(stems)))
+        stem = stems[0]
+    if stem == own:
+        raise Skip("the design links itself")
+    return stem
+
+
+def linked_sources_of(path, root):
+    """Stems of the designs a timeline file links in (empty when it links none)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
+        if not re.search(r'"referenced":\s*true', raw):
+            return []
+        doc = json.loads(raw)
+    except (OSError, ValueError):
+        return []
+    own = os.path.relpath(path, root).replace("\\", "/")[: -len(".timeline.json")]
+    out = []
+    for s in doc.get("timeline") or []:
+        if s.get("entity") == "Occurrence" and s.get("referenced") and not s.get("suppressed"):
+            try:
+                stem = linked_source(s, own)
+            except Skip:
+                continue
+            if stem not in out:
+                out.append(stem)
+    return out
+
+
+def register_built(stem, report, outdir):
+    """Note a migrated design's SolidCraft file for the designs that link it."""
+    sc = os.path.join(outdir, stem + ".sc")
+    geo = os.path.join(outdir, stem + ".geometry.sc")
+    gs = report.get("geometry_sc") or {}
+    LIBRARY["built"][stem] = {
+        "grade": report.get("fidelity"),
+        "sc": os.path.abspath(sc) if report.get("sc_file") and os.path.exists(sc) else None,
+        "geometry_sc": os.path.abspath(geo) if gs.get("file") and gs.get("matches") and os.path.exists(geo) else None}
+
+
+def _linked_bodies(stem):
+    """The solid bodies of a library design at the end of its timeline, as Fusion measured them."""
+    if stem not in LIBRARY["docs"]:
+        path = os.path.join(LIBRARY["root"], stem + ".timeline.json")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            expand_linked(doc)
+            fb = doc.get("final_bodies")
+            LIBRARY["docs"][stem] = ([b for b in fb if isinstance(b, dict) and b.get("solid") is not False]
+                                     if isinstance(fb, list) else None)
+        except (OSError, ValueError):
+            LIBRARY["docs"][stem] = None
+    return LIBRARY["docs"][stem]
+
+
+def _linked_places(step, src, new):
+    """Placements (4 x 4, mm) that put the linked design's bodies `src` where Fusion has `new`,
+    in the order they are tried. -> (placements, how)"""
+    at = (step.get("placement_at_step") or {}).get("transform")
+    if isinstance(at, list) and len(at) >= 12 and "+" not in (step.get("full_path") or ""):
+        m = _m_cm(at, 10.0)
+        if _m_rigid(m):
+            return [m], "recorded at the step"
+    last = step.get("transform")
+    last = _m_cm(last, 10.0) if isinstance(last, list) and len(last) >= 12 else None
+    if last is not None and not _m_rigid(last):
+        last = None
+    # the motion: the first new body on each of its possible sources, turned as Fusion's last
+    # placement or along the world axes; then every new body must be carried onto one of its own
+    by_vol = collections.defaultdict(list)
+    for j, s in enumerate(src):
+        if _placed(s) and s.get("volume_mm3") is not None:
+            by_vol[round(s["volume_mm3"], 2)].append(j)
+
+    def sources_of(b):
+        v = b.get("volume_mm3")
+        if v is None:
+            return []
+        out = []
+        for key in (round(v, 2), round(v, 2) - 0.01, round(v, 2) + 0.01):
+            out.extend(j for j in by_vol.get(round(key, 2), []) if j not in out and _same_vol(src[j], b)
+                       and src[j].get("faces") == b.get("faces"))
+        return out
+
+    def carries(m):
+        used = set()
+        for b in new:
+            q = None
+            for j in sources_of(b):
+                if j in used:
+                    continue
+                p = _m_pt(m, src[j]["center_of_mass"])
+                if max(abs(p[k] - b["center_of_mass"][k]) for k in range(3)) <= 1e-3:
+                    q = j
+                    break
+            if q is None:
+                return False
+            used.add(q)
+        return True
+
+    order = sorted(range(len(new)), key=lambda k: (len(sources_of(new[k])), -(new[k].get("volume_mm3") or 0)))
+    first = new[order[0]]
+    turns = ([_turn_of(last)] if last is not None else []) + list(AXIS_TURNS)
+    fits = []
+    for j in sources_of(first)[:20]:
+        for f in _rigid_fits([(src[j], first)], turns):
+            if not any(_same_place(f, g) for g in fits) and carries(f):
+                fits.append(f)
+    if not fits and len(new) > 1:
+        cands = [sources_of(b) for b in new]
+        if all(cands):
+            for s0 in cands[order[0]][:20]:
+                hit = _copy_by_points(src, new, cands, order, s0)
+                if hit and carries(hit[0]):
+                    fits.append(hit[0])
+                    break
+    if len(fits) > 1:
+        # a part that looks the same turned: Fusion's last placement decides, if it is one of them
+        fits = [f for f in fits if last is not None and _same_place(f, last)]
+        if len(fits) != 1:
+            raise Skip("several placements carry the linked design's bodies onto Fusion's (a read of "
+                       "schema 29 records the one at this step)")
+        return fits, "Fusion's last placement"
+    if fits:
+        return fits, ("Fusion's last placement" if last is not None and _same_place(fits[0], last)
+                      else "fitted to the bodies")
+    return [], None
+
+
+def _linked_insert(step, before, after, out, ctx):
+    """A linked design's occurrence: its SolidCraft file linked in and placed (see above)."""
+    stem = linked_source(step, ctx.get("own_stem"))
+    got = LIBRARY["built"].get(stem)
+    if got is None:
+        raise Skip("the linked design is not migrated in this run")
+    path = got["sc"] if got.get("grade") in GOOD_GRADES and got.get("sc") else got.get("geometry_sc")
+    if not path or not os.path.exists(path):
+        raise Skip("the linked design's own migration does not match Fusion ({})".format(got.get("grade")))
+    link = step.get("link") if isinstance(step.get("link"), dict) else {}
+    have = library_index()["version"].get(stem)
+    if link.get("version") and have and link["version"] != have:
+        raise Skip("links version {} of the design; the library holds version {}".format(link["version"], have))
+    src = _linked_bodies(stem)
+    if not src:
+        raise Skip("the linked design's bodies are not recorded")
+    new, left = _bodies_kept(before, after)
+    if left:
+        raise Skip("bodies that stood before changed at the same step")
+    if len(new) != len(src) or not all(_placed(b) for b in new):
+        raise Skip("the linked design has {} bodies, Fusion placed {}".format(len(src), len(new)))
+    places, how = _linked_places(step, src, new)
+    if not places:
+        raise Skip("no placement carries the linked design's bodies onto Fusion's")
+    comp = step.get("component")
+    linked = ctx.setdefault("linked_components", {})
+    ways = []
+    for m in places[:LINK_WAYS]:
+        prm = {"path": path, "name": comp, "matrix": [round(v, 12) for v in _m_orthonormal(m)]}
+        if linked.get(comp) == path:
+            prm["reuse"] = True
+        ways.append([{"command": "component.insert_design", "params": prm}])
+    out.extend(ways[0])
+    linked[comp] = path
+    detail = {"linked_design": stem, "linked_grade": got.get("grade"), "linked_placement": how,
+              "linked_file": "design" if path == got.get("sc") else "geometry"}
+    if len(ways) > 1:
+        detail["fallbacks"] = ways[1:]
+    return detail
 
 
 # ---------------------------------------------------------------------------
@@ -6053,7 +6341,7 @@ class BuildCache(object):
         h.update(json.dumps([kind, self.stamps.setdefault(cli, self._stamp(cli))]).encode())
         h.update(json.dumps(cmds, sort_keys=True, separators=(",", ":")).encode())
         for c in cmds:
-            if (c.get("command") or "").startswith("file."):
+            if (c.get("command") or "").startswith("file.") or c.get("command") == "component.insert_design":
                 fp = (c.get("params") or {}).get("path")
                 if isinstance(fp, str):
                     h.update(self._stamp(fp).encode())
@@ -7132,7 +7420,7 @@ def translate(doc, with_constraints=True, cli=None):
     steps = []
     cmd_end = []      # len(cmds) after each step
     ctx = {"sketches": set(), "constraints": with_constraints, "cli": cli,
-           "src_dir": doc.get("_dir"), "timeline": doc.get("timeline") or []}
+           "src_dir": doc.get("_dir"), "timeline": doc.get("timeline") or [], "own_stem": doc.get("_stem")}
     vol_offset[threading.get_ident()] = {}
     import_lost[threading.get_ident()] = []
 
@@ -8101,6 +8389,8 @@ def one(path, out_path, cli, do_verify, with_constraints=True, export_step=None)
     lockstep_stats.pop(threading.get_ident(), None)
     end_session()
     doc["_dir"] = os.path.dirname(os.path.abspath(path))
+    if LIBRARY.get("root"):
+        doc["_stem"] = os.path.relpath(os.path.abspath(path), LIBRARY["root"]).replace("\\", "/")[: -len(".timeline.json")]
     script, report = translate(doc, with_constraints,
                                cli if cli and os.path.exists(cli) else None)
     # Crosslink 2026-11-15 (evening): a design without a timeline (direct modelling, or an
@@ -8374,6 +8664,38 @@ def main():
             )
         files.sort()
 
+        # Crosslink 20 Dec: a design that links other designs of the library is built after them,
+        # so their SolidCraft files are there to be linked (see _linked_insert). A linked design
+        # the run would leave out is built too.
+        LIBRARY["root"] = root
+        LIBRARY["built"].clear()
+        library_index(root)
+        norm = {os.path.normcase(os.path.abspath(f)): f for f in files}
+        deps, todo, added = {}, list(files), []
+        while todo:
+            f = todo.pop()
+            deps[f] = []
+            for stem in linked_sources_of(f, root):
+                d = os.path.join(root, *(stem + ".timeline.json").split("/"))
+                d = norm.setdefault(os.path.normcase(os.path.abspath(d)), d)
+                if not os.path.exists(d):
+                    continue
+                deps[f].append(d)
+                if d not in deps and d not in todo and d not in files and d not in added:
+                    added.append(d)
+                    todo.append(d)
+        if added:
+            print("{} design(s) linked by others added to the run\n".format(len(added)), flush=True)
+            files = sorted(set(files) | set(added))
+        level = {}
+
+        def level_of(f, path=()):
+            if f not in level:
+                level[f] = 0 if f in path else 1 + max([level_of(d, path + (f,)) for d in deps.get(f) or []]
+                                                       + [-1])
+            return level[f]
+        waves = [[f for f in files if level_of(f) == n] for n in range(max(map(level_of, files), default=0) + 1)]
+
         volumes = fusion_volumes(args.against) if args.verify else {}
         if args.verify:
             print("{} designs have a Fusion volume to check against\n".format(len(volumes))
@@ -8390,6 +8712,14 @@ def main():
         # designs this is minutes instead of hours. --full builds everything.
         run_meta = run_fingerprint(args)
         previous = {} if args.full else unchanged_results(args, root, files, run_meta)
+        rel_of = lambda f: os.path.relpath(f, root).replace("\\", "/")
+        dropped = True
+        while dropped:
+            # a design is built again when a design it links is
+            dropped = [f for f in files if rel_of(f) in previous and
+                       any(rel_of(d) not in previous for d in deps.get(f) or [])]
+            for f in dropped:
+                previous.pop(rel_of(f))
         if previous:
             print("{} of {} designs unchanged since the last run: taken from its report "
                   "(--full builds them again)\n".format(len(previous), len(files)), flush=True)
@@ -8409,6 +8739,7 @@ def main():
                     if volumes:
                         compare_to_fusion(r, stem, volumes)
                     geometry_fallback(f, out_path, r, args.cli, os.path.join(args.against, stem + ".step"))
+                    register_built(stem, r, args.outdir)
                 print("done {}".format(stem), file=sys.stderr, flush=True)
                 return rel, stem, r, None
             except Exception as e:
@@ -8419,11 +8750,17 @@ def main():
         def work_or_reuse(f):
             rel = os.path.relpath(f, root).replace("\\", "/")
             if rel in previous:
+                if args.verify:
+                    register_built(rel[: -len(".timeline.json")], previous[rel], args.outdir)
                 return rel, rel[: -len(".timeline.json")], previous[rel], None
             return work(f)
 
+        done = {}
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            results = list(pool.map(work_or_reuse, files))
+            for wave in waves:      # the designs others link first (see above)
+                for f, res in zip(wave, pool.map(work_or_reuse, wave)):
+                    done[f] = res
+        results = [done[f] for f in files]
 
         # Crosslink 2026-11-21: a build that runs out of time under load (several jobs, a busy
         # machine) usually finishes when the design is built alone. Try those designs again one
