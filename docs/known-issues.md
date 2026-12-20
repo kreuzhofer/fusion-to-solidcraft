@@ -75,8 +75,14 @@ on 0.66.0, 0.67.0 and 0.68.0.
 - **Surface-body split tools**: no state file for the tool body.
 - **Designs with more than 300 steps** are not read again for schema 28 (it would take hours
   each); they keep their schema-27 data (`CONCERNS_28_MAX_STEPS` in the extractor).
-- **Components with bodies and no recipe** (often from linked designs; night set: about 360
-  steps, most of them in a few big assemblies).
+- **Components with bodies and no recipe** (night set: about 360 steps, most of them in a few big
+  assemblies). Counted on 20 Dec: 45 of the 411 such steps of both sets are linked designs (22
+  designs); the other 363 (3 big assemblies of imported parts) are a component placed again whose
+  motion could not be fitted ("no one motion", "several motions") or whose first placement is not
+  in the rebuild. Linked designs are now linked in again when the run migrates them (every linked
+  design of the reference library is in it). Schema 29 records which design and version is linked
+  and where each occurrence stood right after its step; until a design is read with it, a linked
+  single-body part that looks the same turned stays frozen, and a copy is fitted as before.
 
 ## 4. Translator gaps (ours)
 

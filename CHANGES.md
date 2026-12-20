@@ -836,3 +836,41 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   partial-but-matching: each has a fillet suppressed in Fusion, which counts against coverage.
   Golden case ChamferGivenFaceRims (also checked without the rim picks: the hole's rim stays
   sharp and the step does not match).
+- Linked designs (20 Dec). A component linked in from another Fusion design (Insert into Current
+  Design) arrives as one Occurrence step with all of that design's bodies and no recipe for them;
+  the translator could only freeze it. When the run migrates the linked design too, its SolidCraft
+  file is now linked in the same way (`component.insert_design`, SolidCraft's own linked component)
+  and placed where Fusion had the occurrence at that step, and the step is checked against Fusion's
+  bodies like every other; where it does not match it is frozen as before. The linked design is the
+  library design with the id a read of schema 29 records (`link`), in older files the one design
+  whose name is the component's (unique in the reference library for all 17 linked designs); its
+  file is the migrated `.sc` when its own grade is good, else its `.geometry.sc` when that matches,
+  else nothing is tried. The placement is the one recorded at the step (schema 29), else the motion
+  that carries the linked design's bodies onto Fusion's, fitted as for a pasted copy; where several
+  fit only Fusion's last placement of the occurrence is taken. A run with `--all` builds the designs
+  others link first, adds a linked design it would leave out, and builds a design again when one it
+  links is. The build cache stamps the linked file like an imported one. Golden check "linked
+  design" (an invented L bracket linked twice into a plate: once placed by the record at its step,
+  its last placement being elsewhere, once found by name and placed by its last placement).
+  On SolidCraft 0.68 (quick set, with the linked designs built in the same run): designs 19 and 133
+  go from exact with 1 frozen step to exact, design 164 from 3 frozen steps to 2; design 57 keeps
+  its frozen step (the linked design has a surface body besides its solids, which the step check
+  counts as a body Fusion does not have; the step is frozen as before). Night set, each linked step
+  checked alone (the linked design's file linked in and compared with the bodies Fusion placed):
+  8 more steps match (5 designs; 4 of them had no state and stayed untranslated); 12 steps of 12
+  designs link a part that fits two ways turned and wait for a read of schema 29; the rest link a
+  design whose own migration does not match (2 big boards) or that has surface bodies (2 steps).
+- A pasted copy of a component (another occurrence of a component the design has) takes its motion
+  from where Fusion had this occurrence and its component's others right after the step, when a
+  read of schema 29 recorded it (`placement_at_step`), before fitting it to the bodies (20 Dec).
+  Golden case CopyPlacedAtStep (the bracket copied turned 37 degrees and dragged elsewhere later).
+- ExtractTimeline schema 29 (20 Dec): for a linked occurrence the design it comes from (`link`: the
+  DocumentReference's DataFile id, the version linked, the latest version, whether it is out of date;
+  the old `ref_id`/`ref_name` read properties a DocumentReference does not have, so no file held it),
+  and for every Occurrence step its placement and its component's other placements read with the
+  marker just after the step (`placement_at_step`). Read again only for designs that place a linked
+  design or a component again (`concerns_29`, the rule `f2s_buckets.placements_wanted`);
+  `next_pass.py --schema-pass` lists exactly those for a night-loop list run (`--also` adds others).
+  A list run (`SELECT = "list"`) now reads every listed design an older schema wrote, also where
+  `still_current` would keep it: the night loop already counted such a design as work, and a list
+  that names it means to have it read.

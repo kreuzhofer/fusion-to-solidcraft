@@ -178,7 +178,8 @@ Resumable: a design already read is skipped, so a run that was stopped simply co
 again. A design is read again when it was saved in Fusion since it was read, when a newer `SCHEMA`
 changes something for it (`still_current` lists what each schema changed), or when the rebuild asks
 for a frozen state its file does not hold yet (step 5). A design read again keeps the frozen states it
-had. A design whose version or bucket changed since the inventory is listed in the final message
+had. A list run (`SELECT = "list"`) reads every listed design an older schema wrote; after a schema change,
+`python3 next_pass.py --schema-pass` lists the designs the new schema concerns. A design whose version or bucket changed since the inventory is listed in the final message
 (and `summary.json`): run InventoryHub again then.
 
 **Unattended (recommended):** install the add-in (`python3 install.py --addin`), run InventoryHub
