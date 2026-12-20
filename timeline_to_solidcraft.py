@@ -4205,10 +4205,12 @@ def _sv(sb):
     return v * (1.0 - (vol_offset.get(threading.get_ident()) or {}).get(sb.get("name"), 0.0))
 
 
-def match_bodies(fusion, built, fresh=()):
+def match_bodies(fusion, built, fresh=(), closed=False):
     """Pair Fusion's bodies with the rebuild's by extent and volume. -> ({fusion: built}, ok)
 
-    fresh: names of rebuilt bodies that just came in from Fusion's state file (looser volume)."""
+    fresh: names of rebuilt bodies that just came in from Fusion's state file (looser volume).
+    closed: an open rebuilt body (no volume) never stands for a Fusion solid; for the judgement
+    of a design's end result (see the note at the test below)."""
     names, used = Names(), set()
     names.pairs = [None] * len(fusion)
     for fi, fb in enumerate(fusion):
@@ -4239,8 +4241,13 @@ def match_bodies(fusion, built, fresh=()):
                 continue
             # 19 Dec: SolidCraft measures every closed body it builds; a rebuilt body with no
             # volume is open (a state file read as a shell of 94 of its 96 faces). It is not
-            # Fusion's solid body, however well its extent fits: the next step then failed on it.
-            if vol and sv is None:
+            # Fusion's solid body, however well its extent fits.
+            # 20 Dec: only where the end result is judged. In the step check such a body is
+            # nearly always Fusion's own state read as a shell (bought parts of a linked design,
+            # a derived board: both STEP readers leave them open), and refusing it there refused
+            # the frozen step and every step after it (three night designs lost their grade,
+            # one 39 of 66 step checks).
+            if closed and vol and sv is None:
                 continue
             if best_d is None or d < best_d:
                 best, best_d = sb.get("name"), d
@@ -7655,7 +7662,8 @@ def translate(doc, with_constraints=True, cli=None):
         # The last step's bodies are the design's final state only with the marker at the end.
         "final_bodies_match": bool(ctx.get("built") is not None and ctx.get("fusion_bodies")
                                    and not (rolled and "features_kept" not in rolled)
-                                   and match_bodies(ctx["fusion_bodies"], ctx["built"])[1]),
+                                   and match_bodies(ctx["fusion_bodies"], ctx["built"],
+                                                    closed=True)[1]),
         "body_names_shared_across_components": shared_names,
         "steps_placed_in_occurrence": sum(1 for s in steps if s.get("occurrence_place")
                                           and not s["occurrence_place"].startswith("not used")),
@@ -8141,14 +8149,14 @@ def one(path, out_path, cli, do_verify, with_constraints=True, export_step=None)
                 # the reader's import counts only when it pairs with Fusion's bodies
                 fast = _with_reader(cmds, STEP_READER)
                 b1, e1 = lockstep(cli, fast)
-                if not e1 and match_bodies(fb, b1)[1]:
+                if not e1 and match_bodies(fb, b1, closed=True)[1]:
                     cmds[:] = fast
                     report["step_reader"] = STEP_READER
             built, err = lockstep(cli, cmds)
             if not err:
                 # surface bodies (a sheet of an imported assembly) come through STEP as well,
                 # so all of Fusion's bodies are compared here, not only the solids
-                names, ok, _g = match_bodies(fb, built)
+                names, ok, _g = match_bodies(fb, built, closed=True)
                 unmeasured = 0
                 if not ok:
                     # A surface body SolidCraft imports but cannot measure (no extent, no

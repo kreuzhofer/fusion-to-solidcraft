@@ -770,6 +770,11 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   is open: a state file read as a shell of 94 of its 96 faces passed the check by its extent
   alone, and the next step failed on it. Golden: "group faces check" (an open shell with a
   cube's extent is not the cube; the closed cube is).
+  20 Dec: this holds only where the end result is judged (the final body comparison, a design
+  imported as it is, and the choice of STEP reader for it). In the step check such a body is
+  nearly always Fusion's own state read open, and refusing it refused the frozen step and every
+  step after it: three night-set designs lost their grade. The golden check now also pairs an
+  open shell in the step check.
 
 - A fillet that rounds straight edges and curved ones together is also tried as two commands, the
   straight edges first (19 Dec), after the ways tried before: the rim of a window cut through a

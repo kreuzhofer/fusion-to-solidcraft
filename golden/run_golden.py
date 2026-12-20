@@ -3066,11 +3066,18 @@ def group_faces_check():
     if not ok_lumps:
         out.append(("group faces", "a body's two lumps were not paired"))
     # 19 Dec: an open body (no volume measured) with a solid body's extent is not that body
+    # where the end result is judged (closed=True); 20 Dec: the step check still pairs it by
+    # its extent, as it is mostly Fusion's own state read open (see match_bodies)
     one = [{"name": "Body1", "faces": 6, "volume_mm3": 1000.0,
             "bbox_mm": [[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]]}]
     shell = dict(cube("S", 0.0, faces=5), volume_mm3=None)
-    ok_open = t.match_bodies(one, [shell])[1]
-    ok_closed = t.match_bodies(one, [cube("C", 0.0)])[1]
+    ok_open = t.match_bodies(one, [shell], closed=True)[1]
+    ok_closed = t.match_bodies(one, [cube("C", 0.0)], closed=True)[1]
+    ok_step = t.match_bodies(one, [shell])[1]
+    print("  open shell in the step check: {}  {}".format(
+        "paired" if ok_step else "not paired", "pass" if ok_step else "FAIL"))
+    if not ok_step:
+        out.append(("group faces", "the step check refused an open body with the extent of Fusion's"))
     print("  open shell for a solid: {}  the closed cube: {}  {}".format(
         "paired" if ok_open else "not paired", "paired" if ok_closed else "not paired",
         "pass" if (not ok_open and ok_closed) else "FAIL"))
