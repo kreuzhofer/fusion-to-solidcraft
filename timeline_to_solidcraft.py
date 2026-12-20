@@ -2488,6 +2488,9 @@ def _new_or_join(step, ctx):
     after = step.get("bodies_after")
     if not isinstance(after, list):
         return "new"
+    # Counted as the bodies before are (ctx["fusion_bodies"]): solids only. A linked design's
+    # surface bodies stand in every list after a step and made a cut or join read as "new".
+    after = [b for b in after if b.get("solid") is not False]
     if len(after) > len(before):
         return "new"
     vb = sum(b.get("volume_mm3") or 0 for b in before)
