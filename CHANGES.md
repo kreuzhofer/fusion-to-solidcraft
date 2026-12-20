@@ -874,3 +874,32 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   A list run (`SELECT = "list"`) now reads every listed design an older schema wrote, also where
   `still_current` would keep it: the night loop already counted such a design as work, and a list
   that names it means to have it read.
+- Steps switched off in Fusion (suppressed in its timeline) are translated and switched off in the
+  rebuild as well (`timeline.suppress`), so the SolidCraft history has the step where Fusion has it,
+  off, ready to be switched on (20 Dec, owner's decision; `_switched_off`). Until now such a step was
+  left out (`skipped`), and a design with one stayed partial-but-matching however well the rest
+  matched. The step is written by its own handler on the model as it stands before it; that must
+  build (a feature that fails is refused; an engine warning is kept and reported as
+  `on_state_warning`, and a pattern of a feature that is itself switched off, which builds "nothing
+  to copy", is built once more with the switched-off steps before it on, `built_on_with`). Then the
+  features it made are switched off and the model must match Fusion's bodies after the step, the
+  normal lockstep check. The step counts as translated and is marked `switched_off: true,
+  on_state_checked: false`; the report counts them (`steps_switched_off`). What the step makes when
+  it is switched on is not checked against Fusion and cannot be: Fusion never computed it (its
+  `x.faces` is empty for every switched-off step). Where the step cannot be written, does not build,
+  or does not match switched off, it is left out as before, the script unchanged, and the reason is
+  in `switch_off_failed`. Steps whose Fusion health says suppressed or error with the flag off stay
+  carried as before (`_failed_no_op`). What the extractor records for a switched-off step: its
+  inputs (profiles, distances and start of an extrude, a hole's position face and point, a
+  pattern's source features, count and elements, an offset's faces, a move's transform and bodies,
+  a fillet's edges read with the timeline rolled back, a pipe's path) and the bodies before and
+  after; no faces it made. On SolidCraft 0.68 (quick set, the 8 designs with switched-off steps,
+  13 such steps): 10 are now translated and switched off; designs 181, 204, 205 and 206 go from
+  partial-but-matching to exact, 113 and 168 to exact-with-frozen-steps, 115 gains 3 steps and 114
+  one (both stay partial-but-matching: a pipe along a fitted spline, whose curve gets no id in the
+  rebuilt sketch, and a text whose outline the extractor read as one unread Curve3DVector, are
+  left out as before). No other step and no volume changed. One switched-off text cut builds with
+  SolidCraft's warning that it removes no material (its sketch lies on the body's bottom face and
+  it points away from the body). Golden cases SwitchedOffRound (a plate's fillet switched off;
+  switched on again it rounds the plate) and SwitchedOffTooBig (a fillet SolidCraft refuses stays
+  left out); MarkerAfterSuppressed now translates its suppressed fillet (4 steps, not 3).
