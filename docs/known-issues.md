@@ -45,7 +45,10 @@ on 0.66.0, 0.67.0 and 0.68.0.
   volume mismatch 10 → 9, translated steps 1762 → 1769, frozen steps 296 → 294, no design worse
   and none with fewer translated steps. The gains: one design whose Offset Face steps 0.66
   refused now builds (5 steps), plus one Offset Face and one fillet elsewhere. The eleven kernel
-  repros fail as before; the golden suite passes. The 0.67 loss of 5 steps does not occur.
+  repros fail as before; the golden suite passes. Correction (20 Dec): the 0.67 loss of 5 steps
+  is still there on 0.68 (vertex tolerance over 1 mm on a body from a Fusion state); in that first
+  comparison the design had already diverged for another reason, which hid it. Measured with the
+  translator of 20 Dec, quick set on 0.68: exact 52, frozen steps 308.
 - **STEP import speed:** the default STEP reader of 0.62 to 0.67 is several times slower than 0.59's
   (a 6 MB file: 88 s on 0.59, over 300 s on 0.66). The `cadmpeg` reader takes 6 s; in 2 of 30
   files it gives open shells. The translator's `--step-reader cadmpeg` checks every import and
