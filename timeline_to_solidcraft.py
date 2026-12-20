@@ -6444,6 +6444,174 @@ def _failed_no_op(step, ctx):
     return out
 
 
+# Most of a handler's ways tried for a step switched off in Fusion (each costs two builds).
+SWITCH_OFF_WAYS = 3
+
+
+def _switched_off(step, pos, places, cmds, ctx, cli):
+    """Crosslink 20 Dec (owner's decision): a step switched off (suppressed) in Fusion's timeline
+    is written into the rebuild all the same and switched off there too (`timeline.suppress`),
+    so the rebuild's history reads as Fusion's: the step is there, off, and can be switched on.
+    Until now it was left out ("skipped"), and a design with one such step stayed
+    partial-but-matching however well the rest matched.
+
+    The step is written by its own handler on the model as it stands before it, and that must
+    build: every feature it makes computed without an error. A warning of the engine is kept
+    and reported (`on_state_warning`; a text cut whose sketch lies on the body's face and that
+    points away from it "removes no material"); a pattern of a feature that is itself switched
+    off builds "nothing to copy" and is built once more with the switched-off steps before it
+    switched on, which is reported instead where it builds clean. Then the features it made are
+    switched off, and the model must match Fusion's bodies after the step, as after any step
+    (they are Fusion's bodies before it: a switched-off step changes nothing). What the step
+    makes when it is switched on is NOT checked against Fusion: Fusion never computed it, its
+    timeline has no faces and no bodies of it (`x.faces` is empty for every switched-off step).
+    -> the step's record fields (status translated, `switched_off`), with cmds holding the step
+    and its switch-off; or None, with cmds and ctx as they were: the step is skipped as before
+    (the reason in ctx["switch_off_failed"])."""
+    import copy
+    kind = step.get("entity") or "unknown"
+    handler = HANDLERS.get(kind)
+    fb = step.get("bodies_after")
+    st0 = step.get("state_step") or {}
+    why = None
+    if not cli:
+        why = "no SolidCraft to check it"
+    elif handler is None:
+        why = "no mapping for {} yet".format(kind)
+    elif kind == "Sketch":
+        # a sketch switched off is no shape; a later feature must not reach for it
+        why = "a sketch"
+    elif not isinstance(fb, list):
+        why = "no bodies recorded after the step"
+    elif st0.get("covered_by") is not None or st0.get("mesh_base"):
+        why = "in a mesh base"
+    if why:
+        ctx["switch_off_failed"] = why
+        return None
+    saved = {k: (copy.copy(v) if isinstance(v, (dict, list, set)) else v) for k, v in ctx.items()}
+    mark = len(cmds)
+
+    def undo(reason):
+        del cmds[mark:]
+        ctx.clear()
+        ctx.update(saved)
+        ctx["switch_off_failed"] = reason
+        return None
+
+    ways, detail = [], {}
+    try:
+        ctx["out"] = cmds
+        place = places.get(pos) if kind in PLACED_KINDS else None
+        wstep = placed_step(step, place[0]) if place else None
+        if wstep is not None:
+            try:
+                detail = _placed_emit(handler, wstep, cmds, ctx) or {}
+                ways.append(list(cmds[mark:]))
+            except Skip:
+                pass
+            del cmds[mark:]
+        if not ways:
+            detail = handler(step, cmds, ctx) or {}
+            ways.append(list(cmds[mark:]))
+        else:
+            try:
+                handler(step, cmds, ctx)
+                ways.append(list(cmds[mark:]))
+            except Skip:
+                pass
+        del cmds[mark:]
+    except Skip as e:
+        return undo("the step cannot be written: {}".format(e))
+    except Exception as e:
+        return undo("{}: {}".format(type(e).__name__, e))
+    if detail.get("carried"):
+        return undo("nothing to switch off")
+    for w in detail.get("fallbacks") or ([detail["fallback"]] if detail.get("fallback") else []):
+        if w not in ways:
+            ways.append(list(w))
+    ways = [w for w in ways if w][:SWITCH_OFF_WAYS]
+    fusion = _without_lost([b for b in fb if b.get("solid") is not False])
+    seen = ctx.get("sc_tl_len", 0)
+    earlier = ctx.get("switched_off_cmds") or []
+    tid = threading.get_ident()
+    last = "no way to write the step"
+    for k, way in enumerate(ways):
+        made, on_with, warned = None, None, None
+        for on_cmds, tag in ((cmds + way, None),
+                             ([c for c in cmds if not any(c is s for s in earlier)] + way,
+                              "the switched-off steps before it switched on")):
+            if tag and not earlier:
+                break
+            _b, err = lockstep(cli, on_cmds)
+            if err:
+                if tag is None:
+                    last = "does not build: {}".format(err[:200])
+                break      # switched on, the step is refused: no use switching others on
+            tl = lockstep_timeline.get(tid) or []
+            mine = [t for t in tl[seen:] if t.get("type") != "Sketch"] if tag is None else \
+                [t for t in tl if t.get("name") in {m.get("name") for m in made or []}]
+            if tag is None:
+                made = mine
+            if not made:
+                last = "made no feature to switch off"
+                break
+            bad = [t for t in mine if t.get("error") or t.get("warning")]
+            if any(t.get("error") for t in bad):
+                if tag is None:
+                    last = "does not build: {}".format(str(bad[0].get("error"))[:200])
+                break
+            if not bad:
+                on_with, warned = tag or "as it stands", None
+                break
+            # built, with the engine's warning (a cut that removes nothing, a pattern of a
+            # feature switched off): kept and reported, unless the step builds without one
+            # with the switched-off steps before it switched on
+            if tag is None:
+                on_with, warned = "as it stands", str(bad[0].get("warning"))[:200]
+        if on_with is None:
+            continue
+        names_off = [t.get("name") for t in made]
+        tl_names = [t.get("name") for t in lockstep_timeline.get(tid) or []]
+        if not all(names_off) or any(tl_names.count(n) != 1 for n in names_off):
+            last = "its features have no names of their own"
+            continue
+        off = {"command": "timeline.suppress", "params": {"features": names_off, "suppressed": True}}
+        built, err = lockstep(cli, cmds + way + [off])
+        if err:
+            last = "cannot be switched off: {}".format(err[:200])
+            continue
+        tl = lockstep_timeline.get(tid) or []
+        if not all(t.get("suppressed") for t in tl if t.get("name") in names_off):
+            last = "stays on after timeline.suppress"
+            continue
+        names, ok, groups = match_bodies(fusion, built)
+        if not ok:
+            last = "switched off, the bodies differ from Fusion's: {}".format(
+                json.dumps(explain_mismatch(fusion, built, names, groups))[:200])
+            continue
+        cmds.extend(way)
+        cmds.append(off)
+        ctx["switched_off_cmds"] = list(earlier) + [off]
+        ctx["built"], ctx["names"], ctx["groups"] = built, names, groups
+        ctx["sc_tl_len"] = len(tl)
+        ctx.setdefault("sc_features", {})[step.get("name")] = names_off
+        ctx.pop("switch_off_failed", None)
+        rec = {k2: v for k2, v in detail.items()
+               if k2 not in ("fallback", "fallbacks", "strict_ways", "kernel_ways", "faces_ways")}
+        rec.update(status="translated", commands=len(way) + 1, switched_off=True,
+                   on_state_checked=False, switched_off_features=len(names_off),
+                   lockstep={"fusion_bodies": len(fusion), "built_bodies": len(built),
+                             "matched": names.matched, "ok": True})
+        if on_with != "as it stands":
+            rec["built_on_with"] = on_with
+        if warned:
+            rec["on_state_warning"] = warned
+        if k:
+            rec["fallbacks_used"] = k
+        return rec
+    return undo(last)
+
+
 # Fit points per curved piece of a letter outline. 17 instead of 9 changed no letter's volume
 # on a business card design and made the build several times slower.
 TEXT_SPLINE_POINTS = 9
@@ -7734,7 +7902,17 @@ def translate(doc, with_constraints=True, cli=None):
         rec = {"index": step.get("index"), "name": step.get("name"), "entity": kind}
 
         if step.get("suppressed"):
-            rec.update(status="skipped", reason="suppressed in Fusion")
+            # Crosslink 20 Dec: written and switched off as in Fusion where that builds and
+            # matches (_switched_off), else left out as before
+            off = _switched_off(step, pos, places, cmds, ctx, cli)
+            if off is not None:
+                rec.update(off)
+            else:
+                rec.update(status="skipped", reason="suppressed in Fusion",
+                           switch_off_failed=ctx.pop("switch_off_failed", None))
+            if off is not None and isinstance(step.get("bodies_after"), list):
+                ctx["fusion_bodies"] = _without_lost(
+                    [b for b in step["bodies_after"] if b.get("solid") is not False])
             steps.append(rec)
             cmd_end.append(len(cmds))   # one entry per step: the marker roll counts on it
             continue
@@ -8155,6 +8333,8 @@ def translate(doc, with_constraints=True, cli=None):
         "steps_total": len(steps),
         "steps_translated": done,
         "steps_frozen": frozen,
+        # translated and switched off, as Fusion has them (counted among the translated)
+        "steps_switched_off": sum(1 for s in steps if s.get("switched_off")),
         "coverage": round(done / len(steps), 4) if steps else 0.0,
         "commands": len(cmds),
         "substituted_model_params": substituted,

@@ -6,9 +6,10 @@ Each case hand-authors a timeline exactly as ExtractTimeline.py emits it, for a 
 can be computed by hand. The translator builds it and we compare against that analytic value, so a
 regression shows up as a number rather than as a part that merely looks plausible.
 
-Includes negative controls: a feature type with no mapping, and a suppressed feature. A translator
-that silently "handles" those would be worse than one that admits the gap, so the suite fails if
-they come back translated.
+Includes negative controls: a feature type with no mapping, and a suppressed feature with no
+bodies recorded after it (a suppressed step is written and switched off only where the rebuild can
+be checked against Fusion's bodies after it). A translator that silently "handles" those would be
+worse than one that admits the gap, so the suite fails if they come back translated.
 
     python run_golden.py
 """
@@ -111,7 +112,8 @@ def case_parametric_rebuild():
 
 
 def case_negative_controls():
-    """A feature with no mapping and a suppressed one must both be reported, not absorbed."""
+    """A feature with no mapping and a suppressed one must both be reported, not absorbed (the
+    suppressed one has no bodies after it to check its switch-off against)."""
     W, H = 30.0, 20.0
     doc = design("NegativeControls", [], [
         {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
@@ -418,7 +420,39 @@ def case_marker_after_suppressed():
          "bodies_after": block(12000.0, 15.0)}])
     doc["marker_position"], doc["timeline_count"] = 3, 4
     doc["final_bodies"] = block(8000.0, 10.0)
-    return doc, 8000.0, 3
+    # the suppressed fillet is written and switched off as in Fusion (_switched_off): 4 steps
+    return doc, 8000.0, 4
+
+
+def _switched_off_doc(name, radius):
+    """A 60 x 40 x 10 plate whose four upright edges have a fillet that is switched off in
+    Fusion's timeline: Fusion's bodies after the fillet are the plate's, its x.faces empty."""
+    W, H, T = 60.0, 40.0, 10.0
+    plate = [{"name": "Body1", "solid": True, "visible": True, "faces": 6,
+              "bbox_mm": [[0.0, 0.0, 0.0], [W, H, T]], "volume_mm3": W * H * T}]
+    return design(name, [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}],
+         "bodies_after": plate},
+        {"index": 2, "name": "Fillet1", "entity": "FilletFeature", "suppressed": True,
+         "radius": {"expression": "{:g} mm".format(radius), "value_mm": radius}, "edge_count": 4,
+         "edge_points": [[0, 0, T / 2], [W, 0, T / 2], [W, H, T / 2], [0, H, T / 2]],
+         "x": {"faces": [], "face_count": 0}, "bodies_after": plate}])
+
+
+def case_switched_off_round():
+    """A fillet switched off in Fusion is written and switched off in the rebuild: 3 steps
+    translated (2 when it is left out, as before 20 Dec), the plate's volume. That switched on
+    it is the fillet is checked in switched_off_check."""
+    return _switched_off_doc("SwitchedOffRound", 5.0), 60.0 * 40.0 * 10.0, 3
+
+
+def case_switched_off_too_big():
+    """A switched-off fillet SolidCraft refuses (25 mm on a 40 mm side) stays left out."""
+    return _switched_off_doc("SwitchedOffTooBig", 25.0), 60.0 * 40.0 * 10.0, 2
 
 
 def case_step_takes_body_away():
@@ -3142,7 +3176,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_split_by_peg, case_split_by_sketch_line, case_loft_off_plane,
          case_loft_direction_ends, case_extrude_off_plane, case_join_shared_names,
          case_shell_two_bodies, case_window_rim_straight_first,
-         case_faces_moved_whole, case_faces_turned_not_moved, case_copy_placed_at_step]
+         case_faces_moved_whole, case_faces_turned_not_moved, case_copy_placed_at_step,
+         case_switched_off_round, case_switched_off_too_big]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
@@ -3474,6 +3509,53 @@ def linked_design_docs():
     return src, host, plate["volume_mm3"] + 2 * vol
 
 
+def switched_off_check():
+    """The cases SwitchedOffRound and SwitchedOffTooBig (built in the case loop above): the
+    first's fillet is in the script, switched off, marked so, and switched on again it rounds
+    the plate's four upright edges; the second's fillet SolidCraft refuses, so it stays left out
+    as before (skipped), and its script has nothing switched off."""
+    fails = []
+    W, H, T, R = 60.0, 40.0, 10.0, 5.0
+    for name, want_off in (("SwitchedOffRound", True), ("SwitchedOffTooBig", False)):
+        sj = os.path.join(HERE, name + ".json")
+        try:
+            with open(os.path.splitext(sj)[0] + ".coverage.json", encoding="utf-8") as fh:
+                cov = json.load(fh)
+            with open(sj, encoding="utf-8") as fh:
+                script = json.load(fh)
+        except (OSError, ValueError) as e:
+            fails.append((name, "no output: {}".format(e)))
+            continue
+        st = (cov.get("steps") or [{}])[-1]
+        offs = [c for c in script.get("commands") or [] if c.get("command") == "timeline.suppress"]
+        if want_off:
+            ok = (st.get("status") == "translated" and st.get("switched_off") is True
+                  and st.get("on_state_checked") is False and cov.get("steps_switched_off") == 1
+                  and len(offs) == 1 and (st.get("lockstep") or {}).get("ok") is True)
+            print("  {}: fillet translated and switched off: {}".format(name, "pass" if ok else "FAIL"))
+            if not ok:
+                fails.append((name, "step {}, {} switch-off commands".format(st.get("status"), len(offs))))
+                continue
+            on = dict(offs[0], params=dict(offs[0]["params"], suppressed=False))
+            tj = os.path.join(HERE, "_switched_on.json")
+            with open(tj, "w", encoding="utf-8") as fh:
+                json.dump({"commands": script["commands"] + [on]}, fh)
+            d, err = measure(tj)
+            want = W * H * T - 4 * (R * R - math.pi * R * R / 4) * T
+            got = ((d or {}).get("total") or {}).get("volume_mm3")
+            ok = got is not None and abs(got - want) / want <= TOL
+            print("  {}: switched on, the plate is rounded ({:.1f} of {:.1f}): {}".format(
+                name, got or 0.0, want, "pass" if ok else "FAIL"))
+            if not ok:
+                fails.append((name, "switched on: {} not {} ({})".format(got, want, err)))
+        else:
+            ok = st.get("status") == "skipped" and st.get("switch_off_failed") and not offs
+            print("  {}: refused fillet left out: {}".format(name, "pass" if ok else "FAIL"))
+            if not ok:
+                fails.append((name, "step {}, {} switch-off commands".format(st.get("status"), len(offs))))
+    return fails
+
+
 def linked_design_check():
     """A design linked into another one is linked in again (`component.insert_design` of its
     migrated file) and placed where Fusion had it at that step, checked against Fusion's bodies;
@@ -3621,6 +3703,9 @@ def main():
 
     print("\nlinked design check")
     failures.extend(linked_design_check())
+
+    print("\nswitched-off steps check")
+    failures.extend(switched_off_check())
 
     print("\n" + "=" * 78)
     if failures:
