@@ -1882,7 +1882,7 @@ def _bevel_rim_picks(step, ctx, d):
     that rim), and a point on the rim d/2 along it from the
     point's angle picks it (not a quarter turn: on the half circle of a slot's end, whose bevel
     point lies in its middle, that is the corner where it meets the slot's side, "where 2 edges
-    meet"). Measured on a pegboard chamfered on both faces (496 bevels, 8 of them rims):
+    meet"). Measured on a plate chamfered on both faces (496 bevels, 8 of them rims):
     with those 8 rims picked so, its volume, area and faces are Fusion's.
     """
     x = step.get("x") or {}
