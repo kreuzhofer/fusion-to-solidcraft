@@ -28,7 +28,7 @@ SKETCH_GEOMETRY = True   # curve-by-curve sketch contents (the bulk of the outpu
 
 # Bumped whenever the captured shape changes, so re-running upgrades older files in place
 # instead of skipping them -- a resumable run should not also mean a stale one.
-SCHEMA = 28   # 28 = 27 plus what the rebuild of 16 Dec found missing: each step's health (healthState, its message), why an input did not read (input_errors), Delete Face's deleted faces, loft end conditions with angle and weight, mirror and pattern elements (transform, suppressed), what a fillet or chamfer edge set was given (faces, features), sketch curves off their sketch's plane (z, normal), split tools that are sketch curves or bodies, sketch texts used as profiles found by place (see still_current for which designs are read again) # 27 = 26 with before-step inputs resumed on the next visit (inputs_pending) # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
+SCHEMA = 29   # 29 = 28 plus linked designs and placed components (20 Dec): which design and version a linked occurrence comes from (link: the DocumentReference's DataFile), and where an occurrence and the other occurrences of its component stood right after its step (placement_at_step); read again only for designs with such a step (see still_current) # 28 = 27 plus what the rebuild of 16 Dec found missing: each step's health (healthState, its message), why an input did not read (input_errors), Delete Face's deleted faces, loft end conditions with angle and weight, mirror and pattern elements (transform, suppressed), what a fillet or chamfer edge set was given (faces, features), sketch curves off their sketch's plane (z, normal), split tools that are sketch curves or bodies, sketch texts used as profiles found by place (see still_current for which designs are read again) # 27 = 26 with before-step inputs resumed on the next visit (inputs_pending) # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
 
 # Crosslink 2026-11-15 (schema 22): steps whose result the rebuild could not reproduce. The
 # translator writes this list after a run ({"<path under OUT_DIR without suffix>": [step, ...]});
@@ -322,6 +322,10 @@ def load_buckets():
             spec = importlib.util.spec_from_file_location("f2s_buckets", p)
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
+            if not hasattr(mod, "placements_wanted"):
+                # schema 29 asks it which designs to read again (concerns_29)
+                raise ImportError("f2s_buckets.py next to ExtractTimeline.py is older than the script: "
+                                  "run install.py again")
             return mod
     raise ImportError("f2s_buckets.py is missing next to ExtractTimeline.py: run install.sh again")
 
@@ -1404,6 +1408,7 @@ def still_current(seen):
       26      mesh bases (designs modelled after their last mesh step)
       27      before-step inputs that the old wall-clock budget cut off (inputs_lost)
       28      the data the rebuild of 16 Dec missed (concerns_28)
+      29      linked designs and placed components (concerns_29)
     """
     schema = seen.get("schema", 0)
     if schema >= SCHEMA:
@@ -1424,7 +1429,20 @@ def still_current(seen):
         return False
     if schema < 28 and concerns_28(seen):
         return False
+    if schema < 29 and concerns_29(seen):
+        return False
     return True
+
+
+def concerns_29(seen):
+    """True if a schema 29 read would give this design's rebuild something it lacks: the design
+    places a linked design, or places a component again with its bodies (f2s_buckets.
+    placements_wanted, the rule next_pass.py --schema-pass lists by). Not a design that is never
+    rolled back: its placements cannot be read at their steps. On the reference library of 20 Dec
+    this asks for 24 of 215 designs; three of them have about 500 steps (two hours or more each)."""
+    if seen.get("rollback_skipped") or _B is None:
+        return False
+    return _B.placements_wanted(seen.get("timeline"))
 
 
 # Schema 28: kinds whose before-step inputs a schema 28 read writes differently (deleted faces,
@@ -2564,6 +2582,60 @@ def describe_occurrence(ent):
             v = get(ref, attr)
             if isinstance(v, str):
                 rec[key] = v
+        # Schema 29: the names above are not properties of a DocumentReference, so no file of
+        # schema 28 or older says which design a linked component comes from (the translator
+        # matched it by the component's name). Its DataFile does: the design's id (the same as
+        # a timeline file's `id` and the inventory's), the version this design links to, and
+        # the latest one.
+        link = {}
+        df = get(ref, "dataFile")
+        for key, obj, attr in (("id", df, "id"), ("version", df, "versionNumber"),
+                               ("version_id", df, "versionId"), ("latest_version", df, "latestVersionNumber"),
+                               ("name", df, "name"), ("ref_version", ref, "version"),
+                               ("out_of_date", ref, "isOutOfDate")):
+            v = get(obj, attr) if obj is not None else None
+            if isinstance(v, (str, int, float, bool)):
+                link[key] = v
+        if link:
+            rec["link"] = link
+    return rec
+
+
+PLACEMENT_CAP = 500   # occurrences of one component listed per step (schema 29)
+
+
+def occurrence_placement(design, occ):
+    """Schema 29: where an occurrence stands right after its own step, and where every other
+    occurrence of its component stands at that moment. Call with the marker just after the step.
+
+    `transform` above is the occurrence's last placement. A later step (a captured position, a
+    joint) can move it, and then neither a linked design nor a copy of a component placed at
+    this step can be put where Fusion had it from that matrix: the rebuild fitted the motion to
+    the bodies, which fails or is ambiguous for a symmetric part. Raw Matrix3D arrays, translation
+    in cm, like `transform`. -> {"transform", "same_component": {full path: matrix}}"""
+    rec = {}
+    for attr in ("transform2", "transform"):
+        m = matrix_of(occ, attr)
+        if m:
+            rec["transform"] = m
+            break
+    comp = get(occ, "component")
+    if comp is None:
+        return rec
+    others = {}
+    try:
+        occs = design.rootComponent.allOccurrencesByComponent(comp)
+        for k in range(min(occs.count, PLACEMENT_CAP)):
+            o = occs.item(k)
+            p = get(o, "fullPathName")
+            m = matrix_of(o, "transform2", "transform")
+            if isinstance(p, str) and m:
+                others[p] = m
+        if occs.count > PLACEMENT_CAP:
+            rec["same_component_capped"] = occs.count
+    except Exception as e:
+        rec["same_component_error"] = str(e)[:120]
+    rec["same_component"] = others
     return rec
 
 
@@ -3352,6 +3424,12 @@ def describe_design(design, data_file, parts):
                             out["x"] = feature_extra(ent)
                         except Exception as e:
                             out["x"] = {"error": str(e)[:120]}
+                    if type(ent).__name__ == "Occurrence":
+                        # schema 29: its placement, and its component's others, at this step
+                        try:
+                            out["placement"] = occurrence_placement(design, ent)
+                        except Exception as e:
+                            out["placement"] = {"error": str(e)[:120]}
                     # Schema 22: which solid bodies did this step make or change?
                     keys = None
                     if isinstance(out.get("bodies"), list) and isinstance(prev["bodies"], list):
@@ -3420,6 +3498,8 @@ def describe_design(design, data_file, parts):
                         rec["mesh_files"] = r["mesh_files"]
                     if r.get("meshes"):
                         rec["meshes_after"] = len(r["meshes"])
+                    if r.get("placement"):
+                        rec["placement_at_step"] = r["placement"]
                     prev["bodies"] = r.get("bodies") if isinstance(r.get("bodies"), list) else None
                     prev["meshes"] = r.get("meshes") or []
                     if "x" in r:
@@ -3805,7 +3885,11 @@ def run(context):
                         seen = json.load(fh)
                         # Crosslink 2026-11-22: a design saved again since it was read is read again
                         same = seen.get("version") in (None, get(data_file, "versionNumber"))
-                        if (same and still_current(seen) and not seen.get("states_pending")
+                        # 20 Dec: a list run (SELECT = "list") reads every listed design that an
+                        # older schema wrote, also where still_current would keep it: a list names
+                        # the designs to read (fusion/nightloop.py counts such a design as work)
+                        listed_old = key == "list" and seen.get("schema", 0) < SCHEMA
+                        if (same and still_current(seen) and not listed_old and not seen.get("states_pending")
                                 and not seen.get("inputs_pending") and not states_missing(dest, seen)):
                             skipped += 1
                             continue
