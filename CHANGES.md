@@ -903,3 +903,24 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   it points away from the body). Golden cases SwitchedOffRound (a plate's fillet switched off;
   switched on again it rounds the plate) and SwitchedOffTooBig (a fillet SolidCraft refuses stays
   left out); MarkerAfterSuppressed now translates its suppressed fillet (4 steps, not 3).
+- Copies inside another occurrence placed by the matrices at their step (22 Dec). A component
+  placed again inside a sub-assembly (a screw, a bearing, a whole roller set copied within a
+  frame) took no motion from `placement_at_step`: the step's own `transform` is its placement in
+  its parent component, and the component's other placements are listed from the design's top
+  (`allOccurrencesByComponent`, full paths like "A:1+B:1+C:3", matrices in the design's space),
+  which the copy skipped as nested. The occurrence's own entry among them is the one path that
+  ends in its name; that matrix against each other one gives the motion, checked as before (each
+  new body carried onto a body of the design). For a turn that is not along the world axes the box
+  Fusion measured must lie inside the turned box of the source (the box of a turned body is
+  smaller than the turned box of its box, so the old equal-box test refused every such copy:
+  "no one motion carries bodies the design has onto the new ones"); centre of mass and pick point
+  are held as before, and the step check after the step is unchanged. Fitting to the bodies stays
+  the fallback, and an occurrence at the top tries the top placements first as before. Night set
+  on SolidCraft 0.68: 554 Occurrence steps of designs 40, 42 and 199 now find their motion at the
+  step (only these three designs change; no other design's copy steps change); every copy whose
+  source could be read alone from a Fusion state (122 in 40, 122 in 42, 152 in 199) was moved by
+  that motion and matched Fusion's new bodies. Design 40 run alone: 295 -> 418 steps translated,
+  17 -> 98 steps matching Fusion, volume drift 4.8 % -> 2.4 %, still volume-mismatch (the first
+  difference is now a bearing cage read from a Fusion state 0.6 % off, a reader matter). Golden
+  case CopyNestedAtStep (the bracket copied into a frame 10 mm up, turned 37 degrees, with
+  Fusion's own box of the turned bracket; without the change the step is untranslated).
