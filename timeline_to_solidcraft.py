@@ -7553,6 +7553,92 @@ def _same_measure(a, b):
         return False
 
 
+REPAIR_MAX = 8     # open bodies one design's end result has repaired (see below)
+
+
+def repair_open_bodies(cli, cmds, fusion, built):
+    """22 Dec: the rebuilt bodies that stand for a Fusion solid but came in from Fusion's STEP
+    file open (no volume), closed by SolidCraft's `body.repair`, which sews free edges that
+    pair up within its gap and adds no face (`patch_holes` stays off). Both STEP readers of
+    SolidCraft 0.68 leave such a body open when a face of Fusion's has a loop that encloses no
+    area (a sliver of a bought part: 3 of 990 faces); the faces next to it then have edges
+    that lie within a few thousandths of a millimetre of each other, and sewing them gives the
+    body Fusion's volume (2,638.3151 mm3 for Fusion's 2,638.3149). Since 19 Dec an open body
+    never stands for a Fusion solid in the judgement of the end result, so one such body cost a
+    design its grade.
+    Only bodies paired with a Fusion solid by extent, whose name is the only one of its kind,
+    are tried. A repair SolidCraft refuses is left out (a body whose free edges bound a hole is
+    refused: a face is missing, and patching one in would make geometry Fusion does not have).
+    A repair is kept only where its body comes out closed and pairs with its Fusion solid under
+    the end-result rule, and every other body is as it was.
+    -> (commands, bodies, record) with the repairs; (None, None, record) where none is kept;
+    None where there is nothing to repair"""
+    if not cli or not fusion or not built or match_bodies(fusion, built, closed=True)[1]:
+        return None
+    names, _ok, _g = match_bodies(fusion, built)
+    count = collections.Counter(b.get("name") for b in built)
+    by = {b.get("name"): b for b in built}
+    want = [pair[0] for fb, pair in zip(fusion, names.pairs or [])
+            if pair and len(pair) == 1 and fb.get("volume_mm3") and fb.get("solid") is not False
+            and (by.get(pair[0]) or {}).get("volume_mm3") is None and count[pair[0]] == 1]
+    if not want:
+        return None
+    rec = {"open": len(want), "tried": min(len(want), REPAIR_MAX)}
+    tries, refused = want[:REPAIR_MAX], []
+
+    def same(a, b):
+        # a build measures a body it did not touch the same, up to the last bits of a sum
+        va, vb = a.get("volume_mm3"), b.get("volume_mm3")
+        if a.get("faces") != b.get("faces") or (va is None) != (vb is None):
+            return False
+        if va is not None and abs(va - vb) > 1e-9 * max(1.0, abs(va)):
+            return False
+        ba, bb = a.get("bbox") or {}, b.get("bbox") or {}
+        try:
+            return all(abs(ba[k][i] - bb[k][i]) <= 1e-6 for k in ("min", "max") for i in range(3))
+        except (KeyError, IndexError, TypeError):
+            return ba == bb
+
+    before = {b.get("name"): b for b in built}
+    for _ in range(REPAIR_MAX + 2):
+        if not tries:
+            break
+        new = cmds + [{"command": "body.repair", "params": {"body": nm}} for nm in tries]
+        now, err = lockstep(cli, new)
+        if err:
+            m = re.match(r"error: step (\d+) \(", err)
+            k = int(m.group(1)) - 1 - len(cmds) if m else -1
+            if not 0 <= k < len(tries):
+                rec["error"] = err[:200]
+                tries = []
+                break
+            refused.append(err[:200])
+            del tries[k]
+            continue
+        nb = {b.get("name"): b for b in now}
+        cn, _ok2, _g2 = match_bodies(fusion, now, closed=True)
+        paired = {p[0] for p in cn.pairs or [] if p and len(p) == 1}
+        bad = [nm for nm in tries if nm not in nb or nb[nm].get("volume_mm3") is None or nm not in paired]
+        others_same = (len(now) == len(built) and
+                       all(nm in tries or (nm in nb and same(nb[nm], b)) for nm, b in before.items()))
+        if not others_same:
+            rec["error"] = "a repair changed other bodies"
+            tries = []
+            break
+        if bad:
+            tries = [nm for nm in tries if nm not in bad]
+            refused.extend("{} not closed or not Fusion's".format(nm) for nm in bad)
+            continue
+        rec["repaired"] = len(tries)
+        if refused:
+            rec["refused"] = refused[:6]
+        return new, now, rec
+    if refused:
+        rec["refused"] = refused[:6]
+    rec["repaired"] = 0
+    return None, None, rec
+
+
 def _created_component_ids(cli, cmds):
     """The ids SolidCraft gives the components the script creates. -> {name: id}; a name
     created twice is left out (its id would be a guess)."""
@@ -8298,6 +8384,15 @@ def translate(doc, with_constraints=True, cli=None):
         steps.append(rec)
         cmd_end.append(len(cmds))
 
+    # 22 Dec: bodies Fusion's state files brought in open, closed where SolidCraft can sew them
+    # (see repair_open_bodies); at the end, so every step and its check stay as they were
+    repaired = None
+    if cli and ctx.get("built") and marker is None:
+        repaired = repair_open_bodies(cli, cmds, ctx.get("fusion_bodies") or [], ctx["built"])
+        if repaired and repaired[0]:
+            cmds[:] = repaired[0]
+            ctx["built"] = repaired[1]
+            ctx["names"], _, ctx["groups"] = match_bodies(ctx.get("fusion_bodies") or [], ctx["built"])
     finish = finish_structure(cmds, ctx, cli) if cli and ctx.get("built") else {}
 
     # Crosslink 2026-11-30: a design saved with its timeline marker rolled back is, in Fusion,
@@ -8351,6 +8446,8 @@ def translate(doc, with_constraints=True, cli=None):
                                    and match_bodies(ctx["fusion_bodies"], ctx["built"],
                                                     closed=True)[1]),
         "body_names_shared_across_components": shared_names,
+        # bodies that came in open, closed by body.repair at the end (repair_open_bodies)
+        "open_bodies_repaired": repaired[2] if repaired else None,
         "steps_placed_in_occurrence": sum(1 for s in steps if s.get("occurrence_place")
                                           and not s["occurrence_place"].startswith("not used")),
         "steps": steps,
@@ -8840,11 +8937,28 @@ def one(path, out_path, cli, do_verify, with_constraints=True, export_step=None)
                 if not e1 and match_bodies(fb, b1, closed=True)[1]:
                     cmds[:] = fast
                     report["step_reader"] = STEP_READER
+                elif not e1:
+                    # 22 Dec: or with the bodies it brings in open sewn closed (repair_open_bodies):
+                    # the default reader can measure another body of the same file apart from
+                    # Fusion (0.36 % on 9.7 mm3) where this one does not
+                    got = repair_open_bodies(cli, fast, fb, b1)
+                    if got and got[0] and match_bodies(fb, got[1], closed=True)[1]:
+                        cmds[:] = got[0]
+                        report["step_reader"] = STEP_READER
+                        report["open_bodies_repaired"] = got[2]
             built, err = lockstep(cli, cmds)
             if not err:
                 # surface bodies (a sheet of an imported assembly) come through STEP as well,
                 # so all of Fusion's bodies are compared here, not only the solids
                 names, ok, _g = match_bodies(fb, built, closed=True)
+                if not ok:
+                    # 22 Dec: bodies the file brings in open, closed where SolidCraft can sew them
+                    got = repair_open_bodies(cli, cmds, fb, built)
+                    if got:
+                        report["open_bodies_repaired"] = got[2]
+                        if got[0]:
+                            cmds[:], built = got[0], got[1]
+                            names, ok, _g = match_bodies(fb, built, closed=True)
                 unmeasured = 0
                 if not ok:
                     # A surface body SolidCraft imports but cannot measure (no extent, no
