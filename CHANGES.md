@@ -916,11 +916,17 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   "no one motion carries bodies the design has onto the new ones"); centre of mass and pick point
   are held as before, and the step check after the step is unchanged. Fitting to the bodies stays
   the fallback, and an occurrence at the top tries the top placements first as before. Night set
-  on SolidCraft 0.68: 554 Occurrence steps of designs 40, 42 and 199 now find their motion at the
+  on SolidCraft 0.68: 532 Occurrence steps of designs 40, 42 and 199 (170, 170, 192) now find their motion at the
   step (only these three designs change; no other design's copy steps change); every copy whose
   source could be read alone from a Fusion state (122 in 40, 122 in 42, 152 in 199) was moved by
   that motion and matched Fusion's new bodies. Design 40 run alone: 295 -> 418 steps translated,
   17 -> 98 steps matching Fusion, volume drift 4.8 % -> 2.4 %, still volume-mismatch (the first
-  difference is now a bearing cage read from a Fusion state 0.6 % off, a reader matter). Golden
+  difference is now a bearing cage read from a Fusion state 0.6 % off, a reader matter; the 22
+  copy steps still without a recipe copy that cage). Design 42 alone, the same: 306 -> 429, 17 -> 98
+  matching, drift 4.8 % -> 2.4 %. Design
+  199 run alone: 409 -> 482 steps translated, frozen 1 -> 0, every step checked matches Fusion
+  (162 of 410 -> 482 of 482), drift 5.4 % -> 1.6 %; still volume-mismatch: its last 9 steps model
+  on a body inserted from a Fusion state that SMLib's check fails, and have no state of their
+  own yet (`state-wanted.json` asks for them). Golden
   case CopyNestedAtStep (the bracket copied into a frame 10 mm up, turned 37 degrees, with
   Fusion's own box of the turned bracket; without the change the step is untranslated).
