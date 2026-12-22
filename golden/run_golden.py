@@ -3609,6 +3609,119 @@ def linked_design_check():
     return fails
 
 
+def write_open_shell_step(path, gap=0.0, top=True):
+    """A 30 x 20 x 10 box as a STEP file the way some of Fusion's states bring a solid in: as an
+    open shell (SHELL_BASED_SURFACE_MODEL), which both of SolidCraft's readers leave open. The top
+    face stops `gap` short of the front wall's top edge (gap 0: it meets it); top=False leaves the
+    top face out, so the shell has a hole. No pcurves, tolerance 0.01 mm, as Fusion writes it."""
+    L, W, H = 30.0, 20.0, 10.0
+    V = [(0, 0, 0), (L, 0, 0), (L, W, 0), (0, W, 0), (0, 0, H), (L, 0, H), (L, W, H), (0, W, H),
+         (0, gap, H), (L, gap, H)]
+    if gap:      # the top face's front edge 8-9 lies `gap` in from the wall's top edge 4-5
+        faces = [([0, 3, 2, 1], (0, 0, -1)), ([0, 1, 5, 4], (0, -1, 0)), ([2, 3, 7, 6], (0, 1, 0)),
+                 ([0, 4, 8, 7, 3], (-1, 0, 0)), ([1, 2, 6, 9, 5], (1, 0, 0)), ([8, 9, 6, 7], (0, 0, 1))]
+    else:
+        faces = [([0, 3, 2, 1], (0, 0, -1)), ([0, 1, 5, 4], (0, -1, 0)), ([2, 3, 7, 6], (0, 1, 0)),
+                 ([0, 4, 7, 3], (-1, 0, 0)), ([1, 2, 6, 5], (1, 0, 0)), ([4, 5, 6, 7], (0, 0, 1))]
+    if not top:
+        faces = faces[:-1]
+    out = []
+
+    def ent(s):
+        out.append("#{}={};".format(len(out) + 1, s))
+        return "#{}".format(len(out))
+    num = lambda v: repr(float(v)).replace("e", "E")
+    pt = lambda q: ent("CARTESIAN_POINT('',({}))".format(",".join(num(c) for c in q)))
+    dr = lambda d: ent("DIRECTION('',({}))".format(",".join(num(c) for c in d)))
+    app = ent("APPLICATION_CONTEXT('automotive design')")
+    ent("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,{})".format(app))
+    prod = ent("PRODUCT('Body1','Body1','',({}))".format(ent("PRODUCT_CONTEXT('',{},'mechanical')".format(app))))
+    pd = ent("PRODUCT_DEFINITION('design','',{},{})".format(
+        ent("PRODUCT_DEFINITION_FORMATION('','',{})".format(prod)),
+        ent("PRODUCT_DEFINITION_CONTEXT('part definition',{},'design')".format(app))))
+    pds = ent("PRODUCT_DEFINITION_SHAPE('','',{})".format(pd))
+    lu = ent("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))")
+    au = ent("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))")
+    su = ent("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())")
+    um = ent("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.01),{},'distance_accuracy_value','')".format(lu))
+    ctx = ent("(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT(({}))"
+              "GLOBAL_UNIT_ASSIGNED_CONTEXT(({},{},{}))REPRESENTATION_CONTEXT('',''))".format(um, lu, au, su))
+    vp = [ent("VERTEX_POINT('',{})".format(pt(v))) for v in V]
+    edges, fs = {}, []
+    for loop, nrm in faces:
+        oes = []
+        for k in range(len(loop)):
+            i, j = loop[k], loop[(k + 1) % len(loop)]
+            a, b = min(i, j), max(i, j)
+            if (a, b) not in edges:
+                d = [V[b][c] - V[a][c] for c in range(3)]
+                n = math.sqrt(sum(c * c for c in d))
+                ln = ent("LINE('',{},{})".format(pt(V[a]), ent("VECTOR('',{},{})".format(
+                    dr([c / n for c in d]), num(n)))))
+                edges[(a, b)] = ent("EDGE_CURVE('',{},{},{},.T.)".format(vp[a], vp[b], ln))
+            oes.append(ent("ORIENTED_EDGE('',*,*,{},{})".format(edges[(a, b)], ".T." if i == a else ".F.")))
+        ref = (1, 0, 0) if abs(nrm[0]) < 0.5 else (0, 1, 0)
+        pl = ent("PLANE('',{})".format(ent("AXIS2_PLACEMENT_3D('',{},{},{})".format(pt(V[loop[0]]), dr(nrm), dr(ref)))))
+        bound = ent("FACE_OUTER_BOUND('',{},.T.)".format(ent("EDGE_LOOP('',({}))".format(",".join(oes)))))
+        fs.append(ent("ADVANCED_FACE('',({}),{},.T.)".format(bound, pl)))
+    model = ent("SHELL_BASED_SURFACE_MODEL('Body1',({}))".format(ent("OPEN_SHELL('',({}))".format(",".join(fs)))))
+    origin = ent("AXIS2_PLACEMENT_3D('',{},{},{})".format(pt((0, 0, 0)), dr((0, 0, 1)), dr((1, 0, 0))))
+    rep = ent("MANIFOLD_SURFACE_SHAPE_REPRESENTATION('',({},{}),{})".format(origin, model, ctx))
+    ent("SHAPE_DEFINITION_REPRESENTATION({},{})".format(pds, rep))
+    with open(path, "w", encoding="ascii", newline="\n") as fh:
+        fh.write("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('golden'),'2;1');\n"
+                 "FILE_NAME('golden.step','2026-12-22T00:00:00',(''),(''),'','','');\n"
+                 "FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;\n")
+        fh.write("\n".join(out) + "\nENDSEC;\nEND-ISO-10303-21;\n")
+
+
+def open_state_body_check():
+    """A body Fusion has as a solid that its state file brings in open (both readers leave it
+    so): OpenShellSewn's top face stops 0.004 mm short of the wall it meets, and the end result
+    sews it closed (`body.repair`, no face added) with the box's volume, so the design matches;
+    OpenShellHole lacks its top face, its free edges bound a hole, the repair is refused and no
+    face is patched in: the body stays open and the design does not match."""
+    fails = []
+    for name, gap, top in (("OpenShellSewn", 0.004, True), ("OpenShellHole", 0.0, False)):
+        write_open_shell_step(os.path.join(HERE, name + ".base0.step"), gap, top)
+        doc = design(name, [], [
+            {"index": 0, "name": "Base Feature1", "entity": "BaseFeature", "suppressed": False,
+             "state_step": {"file": name + ".base0.step", "scope": "feature", "bodies": ["Body1"]},
+             "bodies_after": [solid("Body1", (0, 0, 0), (30, 20, 10), 6000.0)]}])
+        tj, sj = os.path.join(HERE, name + ".timeline.json"), os.path.join(HERE, name + ".json")
+        with open(tj, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+        # the fast reader, as the runs use it (the default reader's reading sews worse)
+        p = run([sys.executable, TRANSLATOR, tj, "-o", sj, "--step-reader", "cadmpeg"])
+        try:
+            with open(os.path.splitext(sj)[0] + ".coverage.json", encoding="utf-8") as fh:
+                cov = json.load(fh)
+            with open(sj, encoding="utf-8") as fh:
+                cmds = json.load(fh)["commands"]
+        except (OSError, ValueError):
+            print("  {}: translator failed: FAIL".format(name))
+            fails.append((name, "translator failed: " + (p.stderr or "")[-200:]))
+            continue
+        rep = cov.get("open_bodies_repaired") or {}
+        repairs = sum(1 for c in cmds if c.get("command") == "body.repair")
+        if top:
+            d, err = measure(sj)
+            got = ((d or {}).get("total") or {}).get("volume_mm3") or 0.0
+            ok = (rep.get("repaired") == 1 and repairs == 1 and cov.get("final_bodies_match") is True
+                  and abs(got - 6000.0) / 6000.0 <= TOL)
+            print("  {}: repaired {}, final match {}, volume {:.4f} of 6000: {}".format(
+                name, rep.get("repaired"), cov.get("final_bodies_match"), got, "pass" if ok else "FAIL"))
+        else:
+            ok = (rep.get("repaired") == 0 and repairs == 0 and cov.get("final_bodies_match") is False
+                  and not any((c.get("params") or {}).get("patch_holes") for c in cmds))
+            print("  {}: repaired {}, final match {}, {} repairs in the script: {}".format(
+                name, rep.get("repaired"), cov.get("final_bodies_match"), repairs, "pass" if ok else "FAIL"))
+        if not ok:
+            fails.append((name, "record {}, {} repairs, final match {}".format(
+                rep, repairs, cov.get("final_bodies_match"))))
+    return fails
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("solidcraft-cli not found at " + CLI)
@@ -3706,6 +3819,9 @@ def main():
 
     print("\nswitched-off steps check")
     failures.extend(switched_off_check())
+
+    print("\nopen state body check")
+    failures.extend(open_state_body_check())
 
     print("\n" + "=" * 78)
     if failures:
