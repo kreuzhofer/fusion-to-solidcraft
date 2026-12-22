@@ -7554,12 +7554,16 @@ def _same_measure(a, b):
 
 
 REPAIR_MAX = 8     # open bodies one design's end result has repaired (see below)
+REPAIR_BUILDS = 4  # builds spent on it: a big assembly's build takes minutes
+REPAIR_GAP_MM = 0.01   # free edges sewn only this close: the tolerance Fusion writes its STEP files with
 
 
 def repair_open_bodies(cli, cmds, fusion, built):
     """22 Dec: the rebuilt bodies that stand for a Fusion solid but came in from Fusion's STEP
     file open (no volume), closed by SolidCraft's `body.repair`, which sews free edges that
-    pair up within its gap and adds no face (`patch_holes` stays off). Both STEP readers of
+    pair up within 0.01 mm (the tolerance of Fusion's STEP files, and the width below which both
+    readers already leave a face out and make its two sides one edge) and adds no face
+    (`patch_holes` stays off). Both STEP readers of
     SolidCraft 0.68 leave such a body open when a face of Fusion's has a loop that encloses no
     area (a sliver of a bought part: 3 of 990 faces); the faces next to it then have edges
     that lie within a few thousandths of a millimetre of each other, and sewing them gives the
@@ -7600,10 +7604,11 @@ def repair_open_bodies(cli, cmds, fusion, built):
             return ba == bb
 
     before = {b.get("name"): b for b in built}
-    for _ in range(REPAIR_MAX + 2):
+    for _ in range(REPAIR_BUILDS):
         if not tries:
             break
-        new = cmds + [{"command": "body.repair", "params": {"body": nm}} for nm in tries]
+        new = cmds + [{"command": "body.repair", "params": {"body": nm, "gap": REPAIR_GAP_MM}}
+                      for nm in tries]
         now, err = lockstep(cli, new)
         if err:
             m = re.match(r"error: step (\d+) \(", err)
