@@ -1362,6 +1362,46 @@ def case_copy_placed_at_step():
     return doc, 2 * vol, 4
 
 
+def case_copy_nested_at_step():
+    """The L-shaped bracket of PastedOccurrence placed again inside a frame component that stands
+    10 mm up, turned 37 degrees about Z, at (100, 50, 0) mm in the design. The occurrence's own
+    `transform` is its placement in the frame (z -10 mm); the component's placements Fusion lists
+    at the step are the design's ("Frame:1+Bracket:2"), and the copy's motion is the turn between
+    those. Fusion's box of the turned bracket is the bracket's own box (from its six corners),
+    smaller than the turned box of the bracket's box."""
+    doc, _vol, _n = case_pasted_occurrence()
+    vol = 600.0 * 8.0
+    c, s = math.cos(math.radians(37.0)), math.sin(math.radians(37.0))
+    one = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    frame = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0, 0.0, 1.0]
+    turned = [c, -s, 0.0, 100.0, s, c, 0.0, 50.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    in_frame = list(turned)
+    in_frame[11] = -10.0
+
+    def cm(m):
+        return [v / 10.0 if k in (3, 7, 11) else v for k, v in enumerate(m)]
+
+    def pt(m, p):
+        return [sum(m[i * 4 + k] * p[k] for k in range(3)) + m[i * 4 + 3] for i in range(3)]
+    b1 = doc["timeline"][2]["bodies_after"][0]
+    b2 = dict(b1)
+    for key in ("center_of_mass", "pick"):
+        b2[key] = pt(turned, b1[key])
+    ell = [[0.0, 0.0], [40.0, 0.0], [40.0, 10.0], [10.0, 10.0], [10.0, 30.0], [0.0, 30.0]]
+    corners = [pt(turned, [x, y, z]) for x, y in ell for z in (0.0, 8.0)]
+    b2["bbox_mm"] = [[min(q[k] for q in corners) for k in range(3)], [max(q[k] for q in corners) for k in range(3)]]
+    doc["name"], doc["id"], doc["path"] = "CopyNestedAtStep", "CopyNestedAtStep", "Golden/CopyNestedAtStep"
+    doc["timeline"] = doc["timeline"][:3] + [
+        {"index": 3, "name": "Frame:1", "entity": "Occurrence", "component": "Frame",
+         "full_path": "Frame:1", "bodies": 0, "bodies_after": [b1], "transform": cm(frame)},
+        {"index": 4, "name": "Bracket:2", "entity": "Occurrence", "component": "Bracket",
+         "full_path": "Bracket:2", "bodies": 1, "bodies_after": [b1, b2], "transform": cm(in_frame),
+         "placement_at_step": {"transform": cm(in_frame),
+                               "same_component": {"Bracket:1": cm(one), "Frame:1+Bracket:2": cm(turned)}}}]
+    doc["components"] = [{"name": "CopyNestedAtStep"}, {"name": "Bracket"}, {"name": "Frame"}]
+    return doc, 2 * vol, 5
+
+
 def _bspline(cps, knots, deg, u):
     """A point of a clamped B-spline (de Boor)."""
     n = len(cps) - 1
@@ -3177,6 +3217,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_loft_direction_ends, case_extrude_off_plane, case_join_shared_names,
          case_shell_two_bodies, case_window_rim_straight_first,
          case_faces_moved_whole, case_faces_turned_not_moved, case_copy_placed_at_step,
+         case_copy_nested_at_step,
          case_switched_off_round, case_switched_off_too_big]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).

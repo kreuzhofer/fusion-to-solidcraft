@@ -3238,16 +3238,28 @@ def _copy_at_step(step, before, new, cands):
     """20 Dec (schema 29): the motion of a copy from where Fusion had this occurrence and its
     component's others right after the step (`placement_at_step`): the new placement against
     each other one in turn, the first that carries every new body onto a body of the design
-    (centre of mass, point, box). Only occurrences at the top of the design (a nested one's
-    matrix may be its parent's). -> (matrix, {new index: source index}) or None"""
+    (centre of mass, point, box). -> (matrix, {new index: source index}) or None
+
+    22 Dec: also for an occurrence inside another one. The step's own `transform` is then its
+    placement in its parent component, but the component's other placements are read from the
+    design's top (`allOccurrencesByComponent`: full paths like "A:1+B:1+C:3", matrices in the
+    design's space). The occurrence's own entry among them is the one path that ends in its
+    name; that matrix and the others' give the motion in the design's space."""
     at = step.get("placement_at_step") if isinstance(step.get("placement_at_step"), dict) else {}
     mine, others = at.get("transform"), at.get("same_component")
     own = step.get("full_path") or ""
     if not (isinstance(mine, list) and len(mine) >= 12 and isinstance(others, dict)) or "+" in own:
         return None
     mine = _m_cm(mine, 10.0)
-    for path, w in sorted(others.items()):
-        if path == own or "+" in path or not (isinstance(w, list) and len(w) >= 12):
+    nested = [p for p in others if "+" in p and p.endswith("+" + own)]
+    if nested:
+        w = others[nested[0]]
+        if len(nested) != 1 or own in others or not (isinstance(w, list) and len(w) >= 12):
+            return None
+        own, mine = nested[0], _m_cm(w, 10.0)
+    # (those at the top first, as before for an occurrence at the top)
+    for path, w in sorted(others.items(), key=lambda pw: ("+" in pw[0], pw[0])):
+        if path == own or not (isinstance(w, list) and len(w) >= 12):
             continue
         m = _m_mul(mine, _m_inv(_m_cm(w, 10.0)))
         if not _m_rigid(m):
@@ -3255,7 +3267,7 @@ def _copy_at_step(step, before, new, cands):
         srcs, used = {}, set()
         for k, b in enumerate(new):
             s = next((i for i in cands[k] if i not in used and any(
-                _same_place(f, m) for f in _rigid_fits([(before[i], b)], [m]))), None)
+                _same_place(f, m) for f in _rigid_fits([(before[i], b)], [m], turned_box=True))), None)
             if s is None:
                 break
             srcs[k] = s
@@ -3780,11 +3792,17 @@ def _place_fits(step, comp, turns):
     return _rigid_fits(pairs, turns)
 
 
-def _rigid_fits(pairs, turns):
+def _rigid_fits(pairs, turns, turned_box=False):
     """The motions (rotation from `turns`, translation from the first centre of mass) that carry
-    each first body of the pairs onto the second: centre of mass, pick point and box."""
+    each first body of the pairs onto the second: centre of mass, pick point and box.
+
+    22 Dec: `turned_box` for a turn Fusion recorded (a copy placed by the matrices at its step).
+    A turn that is not one of the world axes' carries a body's box onto a larger box than the
+    turned body's own (the box of a turned box): for such a turn the box Fusion measured must lie
+    inside the turned one, rather than be it. Centre of mass and pick point are held as before."""
     fits = []
     for r in turns:
+        axial = all(min(abs(v), abs(abs(v) - 1.0)) <= 1e-9 for k in (0, 1, 2) for v in r[4 * k:4 * k + 3])
         lc, wc = pairs[0][0]["center_of_mass"], pairs[0][1]["center_of_mass"]
         rc = _m_dir(r, lc)
         m = list(r)
@@ -3801,7 +3819,10 @@ def _rigid_fits(pairs, turns):
             if ok and bb and wbb:
                 got = _box_of(m, bb)
                 btol = 1e-3 * size + 1e-2
-                if max(abs(got[i][k] - wbb[i][k]) for i in (0, 1) for k in range(3)) > btol:
+                if turned_box and not axial:
+                    if any(got[0][k] > wbb[0][k] + btol or got[1][k] < wbb[1][k] - btol for k in range(3)):
+                        ok = False
+                elif max(abs(got[i][k] - wbb[i][k]) for i in (0, 1) for k in range(3)) > btol:
                     ok = False
             if not ok:
                 break
