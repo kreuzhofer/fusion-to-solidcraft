@@ -64,6 +64,21 @@ on 0.66.0, 0.67.0 and 0.68.0.
   designs went from "imported as is" to "volume mismatch" and 1 design from "exact with frozen
   steps" to "volume mismatch" (its first step is such a body). Those grades had not been
   measured; the new ones are.
+  22 Dec, what each such body is (SolidCraft 0.68, both readers, `body.repair` tried on each):
+  - a sliver face (a strip 0.004 mm wide on a fillet of 0.1 mm, or a loop that "encloses no
+    (u, v) area") is left out and its neighbours' edges lie within a few thousandths of a
+    millimetre: `body.repair` sews them closed with Fusion's volume (2 bodies of 990 faces in a
+    linked board, 1 of 1,078 in a bought part). The translator now does
+    that at the end of the script (`repair_open_bodies`, CHANGES).
+  - a face is left out because the file itself disagrees by far more than its tolerance (an
+    edge's vertex 1.42 mm off its curve in a base feature, pcurves that fail on 2 of 96 faces):
+    the free edges bound a hole, the repair is refused, and patching a face in would be
+    geometry Fusion does not have, or the sewn body is still open. The grade stays "volume
+    mismatch" (quick-set design 73 from its first step on; designs 195, 196, 200).
+  - a bought part's body of 1,057 faces of which 11 are left out: SMLib's stitch refuses ("SMLib
+    cannot build this exactly") at every gap from 0.01 to 1 mm, with and without patches; the
+    other reader does not import it at all. An engine limit (designs 160 and 162; the derived
+    copy in 162 and its source 160 have the same two bodies).
 
 ## 3. Fusion does not give the data
 

@@ -903,3 +903,39 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   it points away from the body). Golden cases SwitchedOffRound (a plate's fillet switched off;
   switched on again it rounds the plate) and SwitchedOffTooBig (a fillet SolidCraft refuses stays
   left out); MarkerAfterSuppressed now translates its suppressed fillet (4 steps, not 3).
+- A body Fusion has as a solid that came in open from one of its STEP files (no volume) is sewn
+  closed at the end of the script (22 Dec, `repair_open_bodies`). Since 19 Dec such a body never
+  stands for a Fusion solid in the judgement of the end result, and designs whose every step
+  matched lost their grade to it. Both of SolidCraft 0.68's readers leave a body open when one of
+  Fusion's faces is a sliver they cannot read (a strip 0.004 mm wide on a fillet of 0.1 mm, "loop
+  encloses no (u, v) area"); the faces beside it then have edges within a few thousandths of a
+  millimetre of each other. `body.repair` with a gap of 0.01 mm (the tolerance Fusion writes its
+  STEP files with) sews them and adds no face: the 990-face bodies of a linked board come out at
+  2,638.3151 mm3 for Fusion's 2,638.3149. A repair is kept only where its body comes out closed,
+  pairs with its Fusion solid under the end-result rule, and every other body measures as before.
+  One SolidCraft refuses is left out: where the free edges bound a hole a face is missing, and
+  patching one in (`patch_holes`) would be geometry Fusion does not have; that body stays open and
+  the grade says so. Only bodies with a name of their own, at most 8, in at most 4 builds; at the
+  end of the script (not with a rolled-back marker), so every step and its check are built exactly
+  as before. A design imported as is first tries the fast reader's reading with its open bodies
+  sewn, then the default reader as before (the default reader measures another body of the same
+  file 0.36 % off Fusion's). The other reader is no way out here: no body that one reader leaves
+  open is read closed by the other. On SolidCraft 0.68: night-set design 69 goes from volume
+  mismatch to imported as is (1,092 of 1,092 bodies), 162 from volume mismatch to exact with
+  frozen steps (67 translated, 5 frozen, as before; volume 0.93 % off before, 0.02 % now: one
+  body of 1,078 faces sewn; two of 1,057 faces, 63 mm3 each, stay open, so its bodies do not all
+  pair under the end-result rule and the grade comes from the total volume alone, as the grading
+  has it for every design within 0.1 %); quick-set design 163 from
+  volume mismatch to imported as is (its one body 0.04 % under Fusion's after sewing, 152 of 154
+  faces). Designs 89 and 90 checked alone: their scripts of the night run with the two sewn
+  bodies at the end build no open body and come within 0.005 % of Fusion's volume (0.36 %
+  before), which is exact with frozen steps. A whole run of 89 with 69 (which it links) was
+  stopped after 90 minutes: with 69 now matching, its step 138 can link 69's migrated file
+  instead of freezing it, and everything after that step was built anew; that is not measured.
+  Unchanged (the repair refused): 73, 160, 195, 196, 200 (free edges around holes, or SMLib's stitch
+  refusing a 1,057-face body). Golden check "open state body": OpenShellSewn (a box's state written
+  as an open shell whose top face stops 0.004 mm short of the wall it meets, sewn closed to its
+  6,000 mm3) and OpenShellHole (the same box without its top face: the repair refused, nothing
+  patched, the design not matching). The sliver face itself could not be written as an invented
+  file: both readers heal every one written by hand (flat and on a cylinder, convex and concave,
+  0.004 mm wide and of no width, as a strip, a lens and a bump).
