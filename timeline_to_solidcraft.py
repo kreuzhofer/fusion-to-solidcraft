@@ -220,8 +220,8 @@ def emit_sketch(step, out, ctx):
     # circles, a1 for arcs -- and addresses their points as "l1.start", "c1.center". Counting
     # as we emit therefore tells us the id of every curve without having to read anything back,
     # which is what lets a constraint be written in the same script that creates its operands.
-    seq = {"line": 0, "circle": 0, "arc": 0}
-    prefix = {"line": "l", "circle": "c", "arc": "a"}
+    seq = {"line": 0, "circle": 0, "arc": 0, "spline": 0, "ellipse": 0}
+    prefix = {"line": "l", "circle": "c", "arc": "a", "spline": "s", "ellipse": "e"}
     ids = {}  # Fusion entity token -> SolidCraft curve id
 
     for c in curves:
@@ -275,11 +275,20 @@ def emit_sketch(step, out, ctx):
             else:
                 raise ValueError("no mapping")
             made += 1
-            if kind in seq:
+            curve_id = None
+            if kind in ("fitted_spline", "fixed_spline", "control_spline", "conic"):
+                seq["spline"] += 1
+                curve_id = "s{}".format(seq["spline"])
+            elif kind == "ellipse":
+                seq["ellipse"] += 1
+                seq["line"] += 2
+                curve_id = "e{}".format(seq["ellipse"])
+            elif kind in seq:
                 seq[kind] += 1
-                tok = c.get("token")
-                if tok:
-                    ids[tok] = "{}{}".format(prefix[kind], seq[kind])
+                curve_id = "{}{}".format(prefix[kind], seq[kind])
+            tok = c.get("token")
+            if tok and curve_id:
+                ids[tok] = curve_id
         except Exception as e:
             unsupported[kind] = unsupported.get(kind, 0) + 1
             del e
@@ -289,6 +298,7 @@ def emit_sketch(step, out, ctx):
             ", ".join("{}x{}".format(v, k) for k, v in unsupported.items()) or "empty"))
 
     ctx["sketches"].add(sk.get("name"))
+    ctx.setdefault("sketch_curve_ids", {})[sk.get("name")] = ids
     ctx.setdefault("fusion_frames", {})[sk.get("name")] = plane_frame(sk)
     ctx.setdefault("curve_bounds", {})[sk.get("name")] = curve_bounds(curves)
     ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
@@ -538,6 +548,13 @@ def profiles_param(step, ctx):
         idx = match_profiles(profs, ctx)
         if idx:
             return idx
+    for name in wanted:
+        found = target_profiles(name, ctx)
+        if found == []:
+            raise Skip("sketch {} has no readable profiles".format(name))
+        requested = sum(1 for p in profs if p.get("sketch") == name)
+        if found and len(found) < requested:
+            raise Skip("sketch {} has fewer profiles than recorded".format(name))
     pts = [{"point": q} for q in (profile_point(p, ctx) for p in profs) if q]
     return pts or "all"
 
