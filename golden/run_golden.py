@@ -127,6 +127,24 @@ def case_negative_controls():
 
 
 
+def case_through_all_cut():
+    """Fusion's "Through all" extent: no distance and no target, the extrude runs on through
+    every body -- the engine's through_all, here as a cut of a rectangular hole."""
+    W, H, T, w, h = 40.0, 20.0, 10.0, 10.0, 10.0
+    doc = design("ThroughAllCut", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(W, H)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(w, h, name="Sketch2", x0=15.0, y0=5.0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "extent_definition": "ThroughAllExtentDefinition", "operation": "1",
+         "profiles": [{"sketch": "Sketch2", "point": [20.0, 10.0], "area_mm2": w * h}]}])
+    return doc, W * H * T - w * h * T, 4
+
+
 def case_constrained_sketch():
     """Re-applying Fusion's constraints must not change the solid, or over-constrain it."""
     W, H, T = 45.0, 25.0, 10.0
@@ -153,7 +171,7 @@ def case_constrained_sketch():
 
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
-         case_constrained_sketch]
+         case_constrained_sketch, case_through_all_cut]
 
 
 def run(cmd):

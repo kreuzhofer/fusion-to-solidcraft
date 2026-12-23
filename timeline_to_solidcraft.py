@@ -564,12 +564,19 @@ def emit_extrude(step, out, ctx):
 def _emit_extrude_one(step, out, ctx):
     d = expr(step.get("distance"))
     to = step.get("to_point")
-    if not d and not to:
+    extent = step.get("extent_definition")
+    # Fusion's "Through all" extent carries neither a distance nor a target: the extrude runs on
+    # until it has passed through every body, and the engine's through_all says the same.
+    through_all = (not d and not to
+                   and extent in ("ThroughAllExtentDefinition", "AllExtentDefinition"))
+    if not d and not to and not through_all:
         raise Skip("no distance expression and no target ({})".format(
-            step.get("extent_definition") or "unknown extent"))
+            extent or "unknown extent"))
 
     if d:
         params = {"distance": d}
+    elif through_all:
+        params = {"through_all": True}
     else:
         # "To object": the extrude runs until it meets something. Saying where that something is
         # keeps the intent -- it still lands on the face rather than near where the face was.
