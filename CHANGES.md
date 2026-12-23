@@ -87,6 +87,7 @@ Which designs are read:
 
 - Builds each step in an open SolidCraft session (`solidcraft-cli mcp --headless`) and compares the rebuilt bodies
   with Fusion's after every step (lockstep); a step the engine refuses is taken out so the rest still builds.
+- Translates full-length cosmetic and modeled threads when a cylindrical face and thread designation are recorded; partial threads remain frozen.
 - Profile picks: the right sketch point for sketches off the XY plane, and profiles matched to SolidCraft's own
   regions by area and centroid.
 - Many more features: Box, Cylinder, Sphere, Move, Combine, Hole (simple, counterbore, countersink, clearance,

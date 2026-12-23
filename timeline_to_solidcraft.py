@@ -821,6 +821,47 @@ def emit_revolve(step, out, ctx):
     return {"axis": name}
 
 
+def _flag(value):
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return bool(value)
+
+
+def emit_thread(step, out, ctx):
+    x = _x(step)
+    props = x.get("props") or {}
+    thread = step.get("thread") or {}
+    full = thread.get("full_length", props.get("isFullLength"))
+    if not _flag(full):
+        raise Skip("partial thread length or start location is not mapped")
+    cylinders = [f for f in x.get("faces") or []
+                 if (f.get("surface") or {}).get("type") == "Cylinder"
+                 and f.get("point") and f.get("body")]
+    if not cylinders:
+        raise Skip("thread has no recorded cylindrical face")
+    faces = []
+    for face in cylinders:
+        body = face["body"]
+        if (ctx.get("groups") or {}).get(body):
+            raise Skip("thread face body has several rebuilt lumps")
+        faces.append({"body": sc_body(body, ctx), "point": face["point"]})
+    designation = thread.get("designation") or (props.get("threadInfo") or {}).get("threadDesignation")
+    if not designation:
+        raise Skip("thread has no designation")
+    if "isRightHanded" not in props:
+        raise Skip("thread handedness is not recorded")
+    params = {"faces": faces, "designation": designation,
+              "modeled": _flag(props.get("isModeled")),
+              "hand": "right" if _flag(props.get("isRightHanded")) else "left"}
+    thread_class = thread.get("class") or (props.get("threadInfo") or {}).get("threadClass")
+    if thread_class:
+        params["class"] = thread_class
+    if len(faces) == 1:
+        params["single_face_selection"] = True
+    out.append({"command": "solid.thread", "params": params})
+    return {"faces": len(faces), "designation": designation}
+
+
 def emit_offset_faces(step, out, ctx):
     pts = step.get("face_points")
     # Crosslink 2026-11-15: prefer the faces read before the step. The older points lie on the
@@ -2416,6 +2457,7 @@ HANDLERS = {
     "Occurrence": emit_occurrence,
     "BaseFeature": emit_state_step,
     "DeriveFeature": emit_state_step,
+    "ThreadFeature": emit_thread,
     "ConstructionPlane": emit_carried,
     "ConstructionAxis": emit_carried,
     "ConstructionPoint": emit_carried,
