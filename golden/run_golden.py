@@ -151,9 +151,33 @@ def case_constrained_sketch():
     return doc, W * H * T, 2
 
 
+def case_loft_sections():
+    W, H, T = 20.0, 10.0, 10.0
+    def section_sketch(name, z):
+        sk = sketch_rect(W, H, name=name)
+        sk["plane"] = {"name": "Custom"}
+        sk["transform"] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, z / 10.0]
+        return sk
+    sections = [{"entity": {"_": "profile", "sketch": name,
+                            "area_mm2": W * H, "centroid_raw": [W / 2, H / 2, 0]},
+                 "endCondition": {"type": "LoftFreeEndCondition"}}
+                for name in ("Sketch1", "Sketch2")]
+    doc = design("LoftSections", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": section_sketch("Sketch1", 0)},
+        {"index": 1, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": section_sketch("Sketch2", T)},
+        {"index": 2, "name": "Loft1", "entity": "LoftFeature", "suppressed": False,
+         "operation": 3,
+         "x": {"props": {"type": "LoftFeature", "isSolid": True,
+                         "centerLineOrRails": {"items": []}},
+               "inputs": {"loftSections": {"items": sections}}}}])
+    return doc, W * H * T, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
-         case_constrained_sketch]
+         case_constrained_sketch, case_loft_sections]
 
 
 def run(cmd):

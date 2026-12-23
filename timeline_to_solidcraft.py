@@ -821,6 +821,65 @@ def emit_revolve(step, out, ctx):
     return {"axis": name}
 
 
+def _profile_with_point(profile):
+    p = dict(profile)
+    if not p.get("point") and p.get("centroid_raw"):
+        c = p["centroid_raw"]
+        if len(c) >= 2:
+            p["point"] = c[:2]
+    return p
+
+
+def _loft_section_param(section, ctx):
+    entity = section.get("entity") or {}
+    profiles = [entity] if entity.get("_") == "profile" else (entity.get("items") or [])
+    if not profiles:
+        raise Skip("loft section has no readable profile")
+    names = {p.get("sketch") for p in profiles if isinstance(p, dict)}
+    if len(names) != 1 or None in names:
+        raise Skip("loft section does not name one sketch")
+    name = next(iter(names))
+    if name not in ctx.get("sketches", set()) or name not in ctx.get("sc_sketch", {}):
+        raise Skip("loft needs sketch {}, which was not translated".format(name))
+    normalized = []
+    for profile in profiles:
+        p = _profile_with_point(profile)
+        if not p.get("point") and not p.get("centroid_model"):
+            raise Skip("loft section has no profile pick")
+        normalized.append(p)
+    ctx.pop("use_sketch", None)
+    selected = profiles_param({"profiles": normalized}, ctx)
+    sketch = ctx.get("use_sketch") or ctx["sc_sketch"][name]
+    ctx.pop("use_sketch", None)
+    result = {"sketch": sketch}
+    if selected not in (None, "all"):
+        result["profiles"] = selected
+    return result
+
+
+def emit_loft(step, out, ctx):
+    x = _x(step)
+    props = x.get("props") or {}
+    if props.get("isSolid") is False:
+        raise Skip("surface loft is not mapped")
+    if (props.get("centerLineOrRails") or {}).get("items"):
+        raise Skip("loft rails and centerlines are not mapped")
+    if props.get("connectors") or props.get("loftConnectors"):
+        raise Skip("loft connectors are not mapped")
+    sections = ((x.get("inputs") or {}).get("loftSections") or
+                props.get("loftSections") or {}).get("items") or []
+    if len(sections) < 2:
+        raise Skip("loft has fewer than two recorded sections")
+    emitted = []
+    for section in sections:
+        if (section.get("endCondition") or {}).get("type") != "LoftFreeEndCondition":
+            raise Skip("loft end condition is not mapped")
+        emitted.append(_loft_section_param(section, ctx))
+    out.append({"command": "solid.loft", "params": {
+        "sections": emitted, "operation": op_of(step, "new")}})
+    return {"sections": len(emitted)}
+
+
 def emit_offset_faces(step, out, ctx):
     pts = step.get("face_points")
     # Crosslink 2026-11-15: prefer the faces read before the step. The older points lie on the
@@ -2405,6 +2464,7 @@ HANDLERS = {
     "CombineFeature": emit_combine,
     "HoleFeature": emit_hole,
     "RemoveFeature": emit_remove,
+    "LoftFeature": emit_loft,
     "ScaleFeature": emit_scale,
     "MirrorFeature": emit_mirror,
     "SplitBodyFeature": emit_split,
