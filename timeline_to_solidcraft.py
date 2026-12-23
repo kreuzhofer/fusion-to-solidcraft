@@ -220,8 +220,8 @@ def emit_sketch(step, out, ctx):
     # circles, a1 for arcs -- and addresses their points as "l1.start", "c1.center". Counting
     # as we emit therefore tells us the id of every curve without having to read anything back,
     # which is what lets a constraint be written in the same script that creates its operands.
-    seq = {"line": 0, "circle": 0, "arc": 0}
-    prefix = {"line": "l", "circle": "c", "arc": "a"}
+    seq = {"line": 0, "circle": 0, "arc": 0, "spline": 0, "ellipse": 0}
+    prefix = {"line": "l", "circle": "c", "arc": "a", "spline": "s", "ellipse": "e"}
     ids = {}  # Fusion entity token -> SolidCraft curve id
 
     for c in curves:
@@ -275,11 +275,20 @@ def emit_sketch(step, out, ctx):
             else:
                 raise ValueError("no mapping")
             made += 1
-            if kind in seq:
+            curve_id = None
+            if kind in ("fitted_spline", "fixed_spline", "control_spline", "conic"):
+                seq["spline"] += 1
+                curve_id = "s{}".format(seq["spline"])
+            elif kind == "ellipse":
+                seq["ellipse"] += 1
+                seq["line"] += 2
+                curve_id = "e{}".format(seq["ellipse"])
+            elif kind in seq:
                 seq[kind] += 1
-                tok = c.get("token")
-                if tok:
-                    ids[tok] = "{}{}".format(prefix[kind], seq[kind])
+                curve_id = "{}{}".format(prefix[kind], seq[kind])
+            tok = c.get("token")
+            if tok and curve_id:
+                ids[tok] = curve_id
         except Exception as e:
             unsupported[kind] = unsupported.get(kind, 0) + 1
             del e
@@ -289,6 +298,7 @@ def emit_sketch(step, out, ctx):
             ", ".join("{}x{}".format(v, k) for k, v in unsupported.items()) or "empty"))
 
     ctx["sketches"].add(sk.get("name"))
+    ctx.setdefault("sketch_curve_ids", {})[sk.get("name")] = ids
     ctx.setdefault("fusion_frames", {})[sk.get("name")] = plane_frame(sk)
     ctx.setdefault("curve_bounds", {})[sk.get("name")] = curve_bounds(curves)
     ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
@@ -538,6 +548,13 @@ def profiles_param(step, ctx):
         idx = match_profiles(profs, ctx)
         if idx:
             return idx
+    for name in wanted:
+        found = target_profiles(name, ctx)
+        if found == []:
+            raise Skip("sketch {} has no readable profiles".format(name))
+        requested = sum(1 for p in profs if p.get("sketch") == name)
+        if found and len(found) < requested:
+            raise Skip("sketch {} has fewer profiles than recorded".format(name))
     pts = [{"point": q} for q in (profile_point(p, ctx) for p in profs) if q]
     return pts or "all"
 
@@ -819,6 +836,109 @@ def emit_revolve(step, out, ctx):
         params["direction"] = "symmetric"
     out.append({"command": "solid.revolve", "params": params})
     return {"axis": name}
+
+
+def _profile_with_point(profile):
+    p = dict(profile)
+    if not p.get("point") and p.get("centroid_raw"):
+        c = p["centroid_raw"]
+        if len(c) >= 2:
+            p["point"] = c[:2]
+    return p
+
+
+def _sweep_path(step, ctx):
+    x = _x(step)
+    items = ((x.get("inputs") or {}).get("path") or {}).get("items") or []
+    if not items:
+        raise Skip("sweep has no recorded path")
+    flipped = bool((x.get("props") or {}).get("isDirectionFlipped"))
+    if all((item.get("entity") or {}).get("_") == "sketch_entity" for item in items):
+        ids = ctx.get("sketch_curve_ids") or {}
+        path = []
+        for item in items:
+            entity = item.get("entity") or {}
+            sketch, token = entity.get("sketch"), entity.get("token")
+            curve = (ids.get(sketch) or {}).get(token)
+            if not curve or sketch not in ctx.get("sc_sketch", {}):
+                raise Skip("sweep path curve was not translated")
+            path.append((sketch, curve))
+        sketches = {sketch for sketch, _ in path}
+        if len(sketches) != 1:
+            raise Skip("sweep path spans several sketches")
+        if flipped:
+            path.reverse()
+        return {"path_sketch": ctx["sc_sketch"][next(iter(sketches))],
+                "path": [curve for _, curve in path]}
+    if all((item.get("entity") or {}).get("_") == "edge" for item in items):
+        edges = [(item.get("entity") or {}).get("edge") or {} for item in items]
+        bodies = {edge.get("body") for edge in edges}
+        if len(bodies) != 1 or None in bodies:
+            raise Skip("sweep path does not name one body")
+        points = [edge.get("point") for edge in edges]
+        if not all(points):
+            raise Skip("sweep path edge has no point")
+        if flipped:
+            points.reverse()
+        return {"path_body": sc_body(next(iter(bodies)), ctx), "path_edges": points}
+    raise Skip("sweep path mixes unsupported entity types")
+
+
+def _zero_param(value):
+    if not value:
+        return True
+    if isinstance(value, dict):
+        if value.get("value") not in (None, 0, 0.0):
+            return False
+        expression = (value.get("expression") or "").strip()
+        return not expression or re.fullmatch(
+            r"0(?:\.0+)?(?:\s*(?:mm|cm|m|deg|rad|°))?", expression) is not None
+    return not value
+
+
+def emit_sweep(step, out, ctx):
+    x = _x(step)
+    if (step.get("state_step") or {}).get("unchanged"):
+        after = step.get("bodies_after")
+        previous = ctx.get("fusion_bodies")
+        if isinstance(after, list) and isinstance(previous, list) and len(after) == len(previous) and all(
+                a.get("name") == b.get("name") and _sig(a) == _sig(b)
+                for a, b in zip(after, previous)):
+            raise Skip("sweep changes no solid body in Fusion")
+    props = x.get("props") or {}
+    if props.get("orientation") != 1:
+        raise Skip("sweep orientation is not recorded as perpendicular")
+    if (props.get("guideSurfaces") or {}).get("items"):
+        raise Skip("sweep guide surfaces are not mapped")
+    if not _zero_param(props.get("profileScaling")):
+        raise Skip("sweep profile scaling is not mapped")
+    if not _zero_param(props.get("taperAngle")) or not _zero_param(props.get("twistAngle")):
+        raise Skip("sweep taper or twist is not mapped")
+    profiles = step.get("profiles") or []
+    if not profiles:
+        profile = (x.get("inputs") or {}).get("profile") or props.get("profile")
+        profiles = [profile] if isinstance(profile, dict) else []
+    if not profiles:
+        raise Skip("sweep has no readable profile")
+    profiles = [_profile_with_point(p) for p in profiles]
+    names = {p.get("sketch") for p in profiles if isinstance(p, dict)}
+    if len(names) != 1 or None in names:
+        raise Skip("sweep does not name one profile sketch")
+    name = next(iter(names))
+    if name not in ctx.get("sketches", set()) or name not in ctx.get("sc_sketch", {}):
+        raise Skip("sweep needs sketch {}, which was not translated".format(name))
+    if any(not p.get("point") and not p.get("centroid_model") for p in profiles):
+        raise Skip("sweep profile has no pick")
+    ctx.pop("use_sketch", None)
+    selected = profiles_param({"profiles": profiles}, ctx)
+    sketch = ctx.get("use_sketch") or ctx["sc_sketch"][name]
+    ctx.pop("use_sketch", None)
+    params = _sweep_path(step, ctx)
+    params.update({"sketch": sketch, "operation": op_of(step, "new")})
+    if selected not in (None, "all"):
+        params["profiles"] = selected
+    out.append({"command": "solid.sweep", "params": params})
+    return {"profiles": len(profiles)}
 
 
 def emit_offset_faces(step, out, ctx):
@@ -2405,6 +2525,7 @@ HANDLERS = {
     "CombineFeature": emit_combine,
     "HoleFeature": emit_hole,
     "RemoveFeature": emit_remove,
+    "SweepFeature": emit_sweep,
     "ScaleFeature": emit_scale,
     "MirrorFeature": emit_mirror,
     "SplitBodyFeature": emit_split,
