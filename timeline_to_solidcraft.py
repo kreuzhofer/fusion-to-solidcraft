@@ -821,6 +821,20 @@ def emit_revolve(step, out, ctx):
     return {"axis": name}
 
 
+def emit_snapshot(step, out, ctx):
+    after = step.get("bodies_after")
+    previous = ctx.get("fusion_bodies")
+    if isinstance(after, list) and previous is not None:
+        same = len(after) == len(previous) and all(
+            a.get("name") == b.get("name") and _sig(a) == _sig(b)
+            for a, b in zip(after, previous))
+        if same:
+            return {"carried": True}
+    if (step.get("state_step") or {}).get("file"):
+        return emit_state_step(step, out, ctx)
+    raise Skip("snapshot has no matching preceding state or exported state")
+
+
 def emit_offset_faces(step, out, ctx):
     pts = step.get("face_points")
     # Crosslink 2026-11-15: prefer the faces read before the step. The older points lie on the
@@ -2416,6 +2430,7 @@ HANDLERS = {
     "Occurrence": emit_occurrence,
     "BaseFeature": emit_state_step,
     "DeriveFeature": emit_state_step,
+    "Snapshot": emit_snapshot,
     "ConstructionPlane": emit_carried,
     "ConstructionAxis": emit_carried,
     "ConstructionPoint": emit_carried,
