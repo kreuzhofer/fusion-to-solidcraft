@@ -1132,6 +1132,32 @@ def emit_remove(step, out, ctx):
     return {"bodies": names}
 
 
+def emit_delete_face(step, out, ctx):
+    """Fusion's Delete Face: the recorded faces go, and the neighbours heal across the gap.
+    The engine's face.delete heals by default, the same way; the recorded points pick the faces,
+    as everywhere here, and the body they were recorded on names it where that body is known."""
+    x = _x(step)
+    faces = x.get("faces") or []
+    if not faces:
+        raise Skip("delete face has no recorded faces ({} faces on the body)".format(
+            x.get("face_count", "?")))
+    count = x.get("face_count")
+    if isinstance(count, int) and count != len(faces):
+        raise Skip("only {} of {} faces were recorded".format(len(faces), count))
+    groups = {}
+    for f in faces:
+        if not (isinstance(f, dict) and f.get("point")):
+            raise Skip("a face to delete has no point on it")
+        groups.setdefault(f.get("body"), []).append(f["point"])
+    for body_name, pts in groups.items():
+        params = {"faces": pts}
+        got = (ctx.get("names") or {}).get(body_name) if body_name else None
+        if got:
+            params["body"] = got
+        out.append({"command": "face.delete", "params": params})
+    return {"faces": len(faces)}
+
+
 def emit_scale(step, out, ctx):
     x = _x(step)
     p, ins = x.get("props") or {}, x.get("inputs") or {}
@@ -2405,6 +2431,7 @@ HANDLERS = {
     "CombineFeature": emit_combine,
     "HoleFeature": emit_hole,
     "RemoveFeature": emit_remove,
+    "DeleteFaceFeature": emit_delete_face,
     "ScaleFeature": emit_scale,
     "MirrorFeature": emit_mirror,
     "SplitBodyFeature": emit_split,

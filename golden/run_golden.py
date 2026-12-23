@@ -151,9 +151,38 @@ def case_constrained_sketch():
     return doc, W * H * T, 2
 
 
+def case_delete_face():
+    """Delete Face on a fillet: the engine heals the neighbours across the gap and the sharp
+    edge comes back, so the volume is the unfilleted box's."""
+    S, T, R = 20.0, 10.0, 5.0
+    d = R / math.sqrt(2)  # the blend's 45-degree point, R/sqrt(2) from each tangent edge
+    doc = design("DeleteFace", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(S, S)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [S / 2, S / 2], "area_mm2": S * S}]},
+        {"index": 2, "name": "Fillet1", "entity": "FilletFeature", "suppressed": False,
+         "radius": {"expression": "5 mm", "value_mm": R}, "edge_count": 1,
+         "edge_points": [[S / 2, 0, T]]},
+        {"index": 3, "name": "DeleteFace1", "entity": "DeleteFaceFeature", "suppressed": False,
+         "x": {"props": {"type": "DeleteFaceFeature", "name": "DeleteFace1",
+                         "timeline_index": "3", "isParametric": "True",
+                         "isSuppressed": "False"},
+               "body_count": 1,
+               "bodies": [{"name": "Body1",
+                          "volume_mm3": S * S * T - (R * R - math.pi * R * R / 4) * S}],
+               "face_count": 1,
+               "faces": [{"point": [S / 2, R - d, T - R + d],
+                         "area_mm2": math.pi * R / 2 * S,
+                         "body": "Body1",
+                          "surface": {"type": "Cylinder"}}]}}])
+    return doc, S * S * T, 4
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
-         case_constrained_sketch]
+         case_constrained_sketch, case_delete_face]
 
 
 def run(cmd):
