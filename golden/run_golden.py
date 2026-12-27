@@ -151,9 +151,38 @@ def case_constrained_sketch():
     return doc, W * H * T, 2
 
 
+def case_driven_sketch():
+    """Dimensions between points and lines land on what Fusion measured, and drive the part.
+
+    The rectangle stands away from the origin and is held by four dimensions; a fifth one says
+    again what the first says. That one has to be left out alone, not take the sketch with it."""
+    W, H, T, X, Y = 45.0, 25.0, 10.0, 10.0, 5.0
+    sk = sketch_rect(W, H, x0=X, y0=Y)
+    for i, c in enumerate(sk["curves"]):
+        c["token"] = "L%d" % i
+        c["point_tokens"] = {"start": "P%d" % i, "end": "P%d" % ((i + 1) % 4)}
+    sk["points"] = [{"token": "O", "at": [0.0, 0.0]}]
+    sk["constraints"] = [{"type": t, "refs": [r]} for t, r in (
+        ("horizontal", "L0"), ("vertical", "L1"), ("horizontal", "L2"), ("vertical", "L3"))]
+    sk["dimensions"] = [
+        {"type": "linear", "expression": "part_w", "value_mm": W, "refs": ["P0", "P1"]},
+        {"type": "offset", "expression": "25 mm", "value_mm": H, "refs": ["L0", "P2"]},
+        {"type": "linear", "expression": "10 mm", "value_mm": X, "refs": ["O", "P0"]},
+        {"type": "linear", "expression": "5 mm", "value_mm": Y, "refs": ["O", "P0"]},
+        {"type": "linear", "expression": "part_w", "value_mm": W, "refs": ["P3", "P2"]},
+    ]
+    doc = design("DrivenSketch", [
+        {"name": "part_w", "expression": "45 mm", "unit": "mm", "value": 4.5, "comment": ""}], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [X + W / 2, Y + H / 2], "area_mm2": W * H}]}])
+    return doc, W * H * T, 2
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
-         case_constrained_sketch]
+         case_constrained_sketch, case_driven_sketch]
 
 
 def run(cmd):
@@ -187,7 +216,7 @@ def main():
             json.dump(doc, fh, indent=2)
 
         argv = [sys.executable, TRANSLATOR, tj, "-o", sj]
-        if name == "ConstrainedSketch":
+        if name in ("ConstrainedSketch", "DrivenSketch"):
             argv.append("--constraints")
         p = run(argv)
         if p.returncode != 0:
@@ -201,6 +230,12 @@ def main():
         if cov["steps_translated"] != expected_steps:
             failures.append((name, "translated {} steps, expected {}".format(
                 cov["steps_translated"], expected_steps)))
+
+        if name == "DrivenSketch":
+            rel = cov["steps"][0].get("relations") or {}
+            print("  relations: " + json.dumps(rel))
+            if rel.get("dimensions") != 4 or rel.get("refused") != 1 or rel.get("geometry_unchecked"):
+                failures.append((name, "expected 4 dimensions and 1 refused: " + json.dumps(rel)))
 
         d, err = measure(sj)
         if err:
@@ -216,29 +251,33 @@ def main():
         print("{:<20} {:>14.4f} {:>14.4f} {:>10.2e}  {}".format(
             name, expected_vol, got, drift, "pass" if ok else "FAIL"))
 
-    # The parametric case must actually rebuild when the parameter changes.
+    # The parametric cases must actually rebuild when the parameter changes: once a feature's
+    # depth, once a sketch dimension.
     print("\nparametric rebuild check")
-    sj = os.path.join(HERE, "ParametricPlate.json")
-    bump = os.path.join(HERE, "_bump.json")
-    with open(bump, "w", encoding="utf-8") as fh:
-        json.dump({"commands": [{"command": "parameters.change",
-                                 "params": {"name": "thk", "expression": "20 mm"}}]}, fh)
-    out = os.path.join(HERE, "_bumped.json")
-    run([CLI, "run", os.path.abspath(sj), "--quiet", "--save", os.path.abspath(out)])
-    run([CLI, "run", os.path.abspath(bump), "--in", os.path.abspath(out),
-         "--quiet", "--save", os.path.abspath(out)])
-    d, err = measure(out)
-    want = 50.0 * 25.0 * 20.0
-    if err or not d:
-        failures.append(("ParametricPlate", "rebuild failed: " + str(err)))
-        print("  FAILED: {}".format(err))
-    else:
+    for case, param, value, want in (("ParametricPlate", "thk", 20, 50.0 * 25.0 * 20.0),
+                                     ("DrivenSketch", "part_w", 70, 70.0 * 25.0 * 10.0)):
+        sj = os.path.join(HERE, case + ".json")
+        bump = os.path.join(HERE, "_bump.json")
+        with open(bump, "w", encoding="utf-8") as fh:
+            json.dump({"commands": [{"command": "parameters.change",
+                                     "params": {"name": param, "expression": "{} mm".format(value)}}]}, fh)
+        out = os.path.join(HERE, "_bumped.json")
+        if os.path.exists(out):
+            os.remove(out)       # never measure the case before this one
+        run([CLI, "run", os.path.abspath(sj), "--quiet", "--save", os.path.abspath(out)])
+        run([CLI, "run", os.path.abspath(bump), "--in", os.path.abspath(out),
+             "--quiet", "--save", os.path.abspath(out)])
+        d, err = measure(out)
+        if err or not d:
+            failures.append((case, "rebuild failed: " + str(err)))
+            print("  {} FAILED: {}".format(case, err))
+            continue
         got = d["total"]["volume_mm3"]
         ok = abs(got - want) / want <= TOL
-        print("  thk 8mm -> 20mm: expected {:.1f}, got {:.4f}  {}".format(
-            want, got, "pass" if ok else "FAIL"))
+        print("  {} {} -> {} mm: expected {:.1f}, got {:.4f}  {}".format(
+            case, param, value, want, got, "pass" if ok else "FAIL"))
         if not ok:
-            failures.append(("ParametricPlate", "rebuild gave {} not {}".format(got, want)))
+            failures.append((case, "rebuild gave {} not {}".format(got, want)))
 
     print("\n" + "=" * 78)
     if failures:

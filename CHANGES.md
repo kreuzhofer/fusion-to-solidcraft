@@ -109,6 +109,11 @@ Which designs are read:
   (`lost_on_import` per step, `bodies_lost_on_import` per design) and left out of every later comparison, so one
   refused body no longer stops every later state from being used. Such a design is graded at best
   `partial-but-matching` (`fidelity_capped`): it is short of those bodies.
+- `--constraints` puts sketch dimensions on what Fusion measured. A dimension from a line to a point lost the point
+  and set the line's own length instead; point-to-point dimensions and horizontal, vertical, coincident and midpoint
+  constraints were not carried over. Every relation is now tried on its own: one that SolidCraft refuses or that
+  moves the sketch is left out and counted (`relations` per step), where before it cost the whole sketch. A design
+  that does worse with relations than without gives them up sketch by sketch (`relations_given_up`).
 
 ## Documentation
 
