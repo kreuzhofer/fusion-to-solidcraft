@@ -68,10 +68,10 @@ def run_cli(cli, args, timeout=300):
     return p.returncode, p.stdout, p.stderr
 
 
-def measure(cli, path):
+def measure(cli, path, timeout=300):
     """Measure one file, returning (totals, error)."""
     try:
-        code, out, err = run_cli(cli, ["eval", path])
+        code, out, err = run_cli(cli, ["eval", path], timeout=timeout)
     except subprocess.TimeoutExpired:
         return None, "timeout"
     text = (out or "").strip()
@@ -87,7 +87,7 @@ def measure(cli, path):
     return d, None
 
 
-def check(cli, step_path, expected, out_dir, rel, convert, thumbs):
+def check(cli, step_path, expected, out_dir, rel, convert, thumbs, timeout=300):
     """Import and verify one design. Returns a result record."""
     rec = {
         "design": rel,
@@ -98,7 +98,7 @@ def check(cli, step_path, expected, out_dir, rel, convert, thumbs):
         "fusion": expected,
     }
 
-    d, err = measure(cli, step_path)
+    d, err = measure(cli, step_path, timeout=timeout)
     if err:
         rec["status"] = "import-failed"
         rec["notes"].append(err)
@@ -145,14 +145,14 @@ def check(cli, step_path, expected, out_dir, rel, convert, thumbs):
 
     if convert:
         native = stem + ".solidcraft"
-        code, out, err = run_cli(cli, ["run", "--in", step_path, "--save", native, "--quiet"])
+        code, out, err = run_cli(cli, ["run", "--in", step_path, "--save", native, "--quiet"], timeout=timeout)
         if not os.path.exists(native):
             rec["status"] = "convert-failed" if rec["status"] == "ok" else rec["status"]
             rec["notes"].append("save failed: {}".format((err or out or "").strip()[:200]))
         else:
             rec["native"] = native
             # A conversion that silently changed the solid is worse than one that failed.
-            nd, nerr = measure(cli, native)
+            nd, nerr = measure(cli, native, timeout=timeout)
             if nerr:
                 rec["status"] = "convert-failed"
                 rec["notes"].append("native unreadable: {}".format(nerr))
@@ -164,7 +164,7 @@ def check(cli, step_path, expected, out_dir, rel, convert, thumbs):
 
     if thumbs:
         png = stem + ".png"
-        run_cli(cli, ["snapshot", step_path, "--out", png, "--width", "640", "--height", "480"])
+        run_cli(cli, ["snapshot", step_path, "--out", png, "--width", "640", "--height", "480"], timeout=timeout)
         if os.path.exists(png):
             rec["thumb"] = png
 
@@ -190,7 +190,11 @@ def main():
     ap.add_argument("--convert", action="store_true", help="save a .solidcraft per design")
     ap.add_argument("--thumbs", action="store_true", help="render a PNG per design")
     ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--timeout", type=int, default=300, metavar="SECONDS",
+                    help="longest each solidcraft-cli call may take in seconds (default 300)")
     args = ap.parse_args()
+    if args.timeout < 0:
+        ap.error("--timeout must be non-negative")
 
     if not os.path.exists(args.cli):
         sys.exit("solidcraft-cli not found at {}".format(args.cli))
@@ -234,7 +238,7 @@ def main():
         futures = {
             pool.submit(
                 check, args.cli, full, expected.get(rel),
-                args.out, os.path.splitext(rel)[0], args.convert, args.thumbs,
+                args.out, os.path.splitext(rel)[0], args.convert, args.thumbs, args.timeout,
             ): rel
             for full, rel in steps
         }

@@ -355,19 +355,37 @@ def step(name, cmd, log):
     return rc, tail
 
 
-def translate_and_plan(jobs, n):
+def runtime_args(time_limit, cancel_time, verify_timeout=None, no_retry=False, constraints=False):
+    args = []
+    if time_limit is not None:
+        args += ["--time-limit", str(time_limit)]
+    if cancel_time is not None:
+        args += ["--cancel-time", str(cancel_time)]
+    if verify_timeout is not None:
+        args += ["--verify-timeout", str(verify_timeout)]
+    if no_retry:
+        args.append("--no-retry")
+    if constraints:
+        args.append("--constraints")
+    return args
+
+
+def translate_and_plan(jobs, n, time_limit=None, cancel_time=None, verify_timeout=300,
+                       no_retry=False, constraints=False):
     """Steps 4 and 5. Returns True if next_pass.py wrote new states to fetch."""
-    rc, tail = step("translating", [sys.executable, os.path.join(REPO, "timeline_to_solidcraft.py"),
-                                     OUT, "--all", "--verify", "--outdir", REBUILD, "--jobs", str(jobs)],
-                    os.path.join(WORK, "_nightloop-translate-%d.log" % n))
+    cmd = [sys.executable, os.path.join(REPO, "timeline_to_solidcraft.py"),
+           OUT, "--all", "--verify", "--outdir", REBUILD, "--jobs", str(jobs)]
+    cmd += runtime_args(time_limit, cancel_time, verify_timeout, no_retry, constraints)
+    rc, tail = step("translating", cmd, os.path.join(WORK, "_nightloop-translate-%d.log" % n))
     for ln in tail:
         if "faithful" in ln or "matching" in ln or "translated (" in ln:
             say("  " + ln.strip())
     if rc:
         say("the translator failed: " + (tail[-1] if tail else "no output") + ". Stopping.")
         return None
-    rc, tail = step("next_pass", [sys.executable, os.path.join(REPO, "next_pass.py")],
-                    os.path.join(WORK, "_nightloop-next-pass-%d.log" % n))
+    cmd = [sys.executable, os.path.join(REPO, "next_pass.py")]
+    cmd += runtime_args(time_limit, cancel_time)
+    rc, tail = step("next_pass", cmd, os.path.join(WORK, "_nightloop-next-pass-%d.log" % n))
     for ln in tail:
         if ln.startswith(("translator asked", "  already on disk", "next pass:", "nothing new")):
             say("  " + ln.strip())
@@ -457,10 +475,26 @@ def loop():
     ap.add_argument("--select", choices=("all", "list"), default="all",
                     help="list: only the designs in _reextract.txt (a step 5 pass); all: the whole inventory")
     ap.add_argument("--jobs", type=int, default=4, help="translator jobs between passes (default 4)")
+    ap.add_argument("--verify-timeout", type=int, default=300, metavar="SECONDS",
+                    help="longest each translator build check may take in seconds (default 300)")
+    ap.add_argument("--time-limit", "--time-limit-seconds", dest="time_limit_seconds",
+                    type=int, default=None, metavar="SECONDS",
+                    help="omit designs whose previous runtime exceeds this many seconds; default: unlimited")
+    ap.add_argument("--cancel-time", "--cancel-time-seconds", dest="cancel_time_seconds",
+                    type=int, default=None, metavar="SECONDS",
+                    help="interrupt each translated design after this many seconds; default: unlimited")
     ap.add_argument("--max-passes", type=int, default=8, help="extraction passes at most (default 8)")
+    ap.add_argument("--no-retry", action="store_true",
+                    help="do not retry timed-out designs alone in the translator")
+    ap.add_argument("--constraints", action="store_true",
+                    help="pass --constraints to the translator")
     ap.add_argument("--extract-only", action="store_true",
                     help="stop when nothing is left to extract; translate and plan by hand")
     a = ap.parse_args()
+    for name in ("time_limit_seconds", "cancel_time_seconds", "verify_timeout"):
+        value = getattr(a, name)
+        if value is not None and value < 0:
+            ap.error("{} must be non-negative".format(name.replace("_", "-")))
     SETTINGS["SELECT"] = a.select
     if a.mem_cap:
         SETTINGS.update(MEM_CAP_GB=a.mem_cap, MEM_START_GB=round(a.mem_cap * 0.8, 1))
@@ -484,7 +518,8 @@ def loop():
             say("next: translate (timeline_to_solidcraft.py --all --verify), then next_pass.py")
             return 0
         quit_fusion()                            # the translator gets the memory
-        more = translate_and_plan(a.jobs, n)
+        more = translate_and_plan(a.jobs, n, a.time_limit_seconds, a.cancel_time_seconds,
+                                  a.verify_timeout, a.no_retry, a.constraints)
         if more is None:
             return 1
         if not more:

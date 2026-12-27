@@ -224,12 +224,23 @@ In a terminal, on an otherwise idle machine:
 | `--jobs` | designs built at the same time (each uses a SolidCraft process; 4 to 6 on a recent machine) |
 | `--cli` | path of `solidcraft-cli`, if it is not found by itself |
 | `--verify-timeout` | longest one build check may take, in seconds (default 300); raise it for big assemblies or a slow machine |
+| `--time-limit` | omit designs whose previous `runtime.design_seconds` exceeds this many seconds; omitted option or unknown duration means try the design |
+| `--cancel-time` | interrupt each design after this many seconds and mark its runtime interrupted; default unlimited |
 | `--no-retry` | do not build designs that timed out again one at a time (see below) |
+| `--constraints` | enable translator constraint checks; `nightloop.py` also forwards this flag |
 
 Per design it writes the SolidCraft design (`<design>.sc`), the command script (`<design>.json`) and
 `<design>.coverage.json`, which names every step as translated, taken from Fusion ("frozen") or
-neither, and why. Over all designs: `rebuild-report.json`, and `state-wanted.json` for step 5. The
-last lines of the output count the grades:
+neither, and why. Each coverage record and the aggregate report also contain `runtime` (design and
+CLI seconds plus an interruption flag), `cli_calls`, and `cli_statistics`; `run.runtime` aggregates
+those statistics and `run.omitted` lists time-limit omissions. `fusion/nightloop.py` propagates
+`--time-limit`, `--cancel-time`, `--verify-timeout`, `--no-retry`, and `--constraints` to the
+translator; `golden/run_golden.py` propagates all three time options as well. `next_pass.py` receives
+the limit options and uses the time limit for selection. All time options are integer seconds. For
+low-hanging-fruit cycles, use `--max-passes 2 --no-retry --verify-timeout 900 --time-limit 1800
+--cancel-time 2000` with nightloop; direct translator runs can use the same timeout and limit flags
+without `--max-passes`. These are invocation caps, not defaults. Over all designs: `rebuild-report.json`, and
+`state-wanted.json` for step 5. The last lines of the output count the grades:
 
 | Grade | Meaning |
 |---|---|
@@ -247,7 +258,8 @@ SolidCraft measures it (`matches`). When a later run gets the design right, the 
 
 A later run into the same `--outdir` builds only designs whose input changed since the last run (their
 `.timeline.json`, state and mesh files, or export); the others are taken from the last report and marked
-`(unchanged)`. A new translator, engine or option builds everything again; `--full` does so by hand.
+`(unchanged)`. A new translator, engine or geometry-affecting option builds everything again; runtime
+limit options do not change result reuse. `--full` does so by hand.
 
 Each build check has 300 s (`--verify-timeout`). Under heavy load large designs can run out of it.
 At the end of the run the translator builds those again, one at a time and with twice the time;
@@ -302,6 +314,8 @@ import has no history worth keeping and stays geometry only.
 | `build_library.py` | one `.solidcraft` per design by the best route available, and `library.json` saying which |
 | `f3d_inventory.py` | an HTML contact sheet of the F3D previews |
 | `golden/run_golden.py` | the translator's regression suite (needs `solidcraft-cli`, not Fusion) |
+
+`migrate.py` accepts integer `--timeout SECONDS` (default 300) and applies it to every SolidCraft CLI call.
 
 Each prints `--help`.
 

@@ -23,6 +23,7 @@ import json
 import re
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -131,6 +132,209 @@ LOCKSTEP_TIMEOUT_S = 300   # one build of the script so far (the step-by-step ch
 VERIFY_TIMEOUT_S = 300     # the final build of the whole script; both set by --verify-timeout
 
 
+class DesignCancelled(BaseException):
+    pass
+
+
+_RUNTIME = threading.local()
+
+
+def _runtime():
+    ctx = getattr(_RUNTIME, "current", None)
+    if ctx is None:
+        ctx = {"start": time.monotonic(), "deadline": None, "calls": [],
+               "interrupted": False, "report": None, "cancel_timeout": False}
+        _RUNTIME.current = ctx
+    return ctx
+
+
+def begin_runtime(cancel_seconds=None):
+    seconds = None if cancel_seconds is None else max(0.0, float(cancel_seconds))
+    now = time.monotonic()
+    ctx = {"start": now, "deadline": None if seconds is None else now + seconds,
+           "calls": [], "interrupted": False, "report": None, "cancel_timeout": False}
+    _RUNTIME.current = ctx
+    return ctx
+
+
+def end_runtime(ctx=None):
+    if ctx is None or getattr(_RUNTIME, "current", None) is ctx:
+        _RUNTIME.current = None
+
+
+def check_deadline():
+    ctx = getattr(_RUNTIME, "current", None)
+    if ctx and ctx.get("deadline") is not None and time.monotonic() >= ctx["deadline"]:
+        ctx["interrupted"] = True
+        raise DesignCancelled("cancel time exceeded")
+
+
+def _remaining_timeout(timeout):
+    ctx = _runtime()
+    ctx["cancel_timeout"] = False
+    check_deadline()
+    if ctx.get("deadline") is None:
+        return timeout
+    left = ctx["deadline"] - time.monotonic()
+    if left <= 0:
+        ctx["interrupted"] = True
+        raise DesignCancelled("cancel time exceeded")
+    if timeout is None or left < timeout:
+        ctx["cancel_timeout"] = True
+        return left
+    return timeout
+
+
+def _cli_label(command):
+    return "solidcraft-cli " + (command[1] if len(command) > 1 else "call")
+
+
+def _record_cli(label, started, timeout, error=None, cancelled=False):
+    _runtime()["calls"].append({"command": label, "seconds": round(time.monotonic() - started, 6),
+                                "timeout_seconds": timeout, "error": error,
+                                "cancelled": bool(cancelled)})
+
+
+def run_cli(command, **kwargs):
+    timeout = _remaining_timeout(kwargs.get("timeout"))
+    kwargs["timeout"] = timeout
+    started = time.monotonic()
+    try:
+        check_deadline()
+        result = subprocess.run(command, **kwargs)
+        _record_cli(_cli_label(command), started, timeout)
+        return result
+    except subprocess.TimeoutExpired:
+        ctx = _runtime()
+        cancelled = bool(ctx.get("cancel_timeout"))
+        _record_cli(_cli_label(command), started, timeout, "timeout", cancelled)
+        if cancelled:
+            ctx["interrupted"] = True
+            raise DesignCancelled("cancel time exceeded")
+        raise
+    except DesignCancelled:
+        ctx = _runtime()
+        ctx["interrupted"] = True
+        _record_cli(_cli_label(command), started, timeout, "cancelled", True)
+        raise
+    except Exception as e:
+        _record_cli(_cli_label(command), started, timeout, "{}: {}".format(type(e).__name__, e))
+        raise
+
+
+def _call_stats(calls):
+    by = {}
+    for c in calls:
+        name = c.get("command") or "unknown"
+        d = by.setdefault(name, {"calls": 0, "seconds": 0.0, "max_seconds": 0.0})
+        d["calls"] += 1
+        d["seconds"] += float(c.get("seconds") or 0.0)
+        d["max_seconds"] = max(d["max_seconds"], float(c.get("seconds") or 0.0))
+    for d in by.values():
+        d["seconds"] = round(d["seconds"], 3)
+        d["max_seconds"] = round(d["max_seconds"], 3)
+    return {"calls": len(calls),
+            "seconds": round(sum(float(c.get("seconds") or 0.0) for c in calls), 3),
+            "max_seconds": round(max([float(c.get("seconds") or 0.0) for c in calls] or [0.0]), 3),
+            "by_command": by}
+
+
+def finalize_runtime(report, ctx, interrupted=False, status=None):
+    calls = ctx.get("calls") or []
+    interrupted = bool(interrupted or ctx.get("interrupted"))
+    report["runtime"] = {"design_seconds": round(time.monotonic() - ctx["start"], 3),
+                         "cli_seconds": round(sum(float(c.get("seconds") or 0.0) for c in calls), 3),
+                         "cli_calls": len(calls), "interrupted": interrupted}
+    report["cli_calls"] = calls
+    report["cli_statistics"] = _call_stats(calls)
+    report["status"] = "interrupted" if interrupted else (status or "completed")
+    if interrupted:
+        report.pop("fidelity", None)
+        report.pop("direct_import", None)
+        report["sc_file"] = None
+        report.pop("geometry_sc", None)
+        report["verify"] = dict(report.get("verify") or {}, ok=False, error="cancelled")
+    return report
+
+
+def write_coverage(out_path, report):
+    with open(os.path.splitext(out_path)[0] + ".coverage.json", "w", encoding="utf-8") as fh:
+        json.dump(report, fh, indent=2)
+
+
+def cancelled_report(ctx, stem):
+    report = ctx.get("report")
+    if report is None:
+        report = {"design": stem, "steps": [], "steps_total": 0, "steps_translated": 0,
+                  "steps_frozen": 0, "coverage": 0.0, "commands": 0}
+    report["stem"] = stem
+    return finalize_runtime(report, ctx, interrupted=True)
+
+
+def discard_interrupted_outputs(out_path):
+    stem = os.path.splitext(out_path)[0]
+    for p in (stem + ".sc", stem + ".geometry.sc"):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
+def aggregate_runtime(reports, omitted=None):
+    omitted = omitted or []
+    timed = [r for r in reports if isinstance(r.get("runtime"), dict)]
+    calls = [c for r in reports for c in r.get("cli_calls", []) if isinstance(c, dict)]
+    return {"designs": len(reports), "with_runtime": len(timed),
+            "without_runtime": len(reports) - len(timed),
+            "design_seconds": round(sum(float(r["runtime"].get("design_seconds") or 0.0) for r in timed), 3),
+            "cli_seconds": round(sum(float(r["runtime"].get("cli_seconds") or 0.0) for r in timed), 3),
+            "cli_calls": len(calls),
+            "interrupted": sum(1 for r in timed if r["runtime"].get("interrupted")),
+            "omitted": len(omitted), "cli": _call_stats(calls)}
+
+
+def prior_runtime(report):
+    rt = (report or {}).get("runtime") or {}
+    value = rt.get("design_seconds")
+    if not isinstance(value, (int, float)) or value < 0:
+        return None
+    return {"design_seconds": float(value), "interrupted": bool(rt.get("interrupted"))}
+
+
+def omit_for_time_limit(report, seconds):
+    if seconds is None:
+        return False
+    prior = prior_runtime(report)
+    return prior is not None and prior["design_seconds"] > float(seconds)
+
+
+def load_report_data(outdir):
+    try:
+        with open(os.path.join(outdir, "rebuild-report.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def previous_by_stem(data):
+    return {r.get("stem"): r for r in data.get("designs", []) if r.get("stem")}
+
+
+def previous_design(out_path):
+    coverage = os.path.splitext(out_path)[0] + ".coverage.json"
+    try:
+        with open(coverage, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        pass
+    data = load_report_data(os.path.dirname(out_path))
+    stem = os.path.splitext(os.path.basename(out_path))[0]
+    for r in data.get("designs", []):
+        if r.get("design") == stem or r.get("stem") == stem or (r.get("stem") or "").endswith("/" + stem):
+            return r
+    return None
+
+
 class Skip(Exception):
     """This step cannot be rebuilt faithfully; say why rather than emit something wrong."""
 
@@ -220,8 +424,8 @@ def emit_sketch(step, out, ctx):
     # circles, a1 for arcs -- and addresses their points as "l1.start", "c1.center". Counting
     # as we emit therefore tells us the id of every curve without having to read anything back,
     # which is what lets a constraint be written in the same script that creates its operands.
-    seq = {"line": 0, "circle": 0, "arc": 0}
-    prefix = {"line": "l", "circle": "c", "arc": "a"}
+    seq = {"line": 0, "circle": 0, "arc": 0, "spline": 0, "ellipse": 0}
+    prefix = {"line": "l", "circle": "c", "arc": "a", "spline": "s", "ellipse": "e"}
     ids = {}  # Fusion entity token -> SolidCraft curve id
 
     for c in curves:
@@ -275,11 +479,20 @@ def emit_sketch(step, out, ctx):
             else:
                 raise ValueError("no mapping")
             made += 1
-            if kind in seq:
+            curve_id = None
+            if kind in ("fitted_spline", "fixed_spline", "control_spline", "conic"):
+                seq["spline"] += 1
+                curve_id = "s{}".format(seq["spline"])
+            elif kind == "ellipse":
+                seq["ellipse"] += 1
+                seq["line"] += 2
+                curve_id = "e{}".format(seq["ellipse"])
+            elif kind in seq:
                 seq[kind] += 1
-                tok = c.get("token")
-                if tok:
-                    ids[tok] = "{}{}".format(prefix[kind], seq[kind])
+                curve_id = "{}{}".format(prefix[kind], seq[kind])
+            tok = c.get("token")
+            if tok and curve_id:
+                ids[tok] = curve_id
         except Exception as e:
             unsupported[kind] = unsupported.get(kind, 0) + 1
             del e
@@ -289,6 +502,7 @@ def emit_sketch(step, out, ctx):
             ", ".join("{}x{}".format(v, k) for k, v in unsupported.items()) or "empty"))
 
     ctx["sketches"].add(sk.get("name"))
+    ctx.setdefault("sketch_curve_ids", {})[sk.get("name")] = ids
     ctx.setdefault("fusion_frames", {})[sk.get("name")] = plane_frame(sk)
     ctx.setdefault("curve_bounds", {})[sk.get("name")] = curve_bounds(curves)
     ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
@@ -457,8 +671,8 @@ def target_profiles(name, ctx):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({"commands": cmds + [{"command": "sketch.inspect", "params": {}}]}, fh)
-        p = subprocess.run([cli, "run", tmp, "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=120, cwd=os.path.dirname(cli) or None)
+        p = run_cli([cli, "run", tmp, "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=120, cwd=os.path.dirname(cli) or None)
         res = json.loads(p.stdout)
         res = res.get("results", res) if isinstance(res, dict) else res
         last = res[-1]
@@ -538,6 +752,13 @@ def profiles_param(step, ctx):
         idx = match_profiles(profs, ctx)
         if idx:
             return idx
+    for name in wanted:
+        found = target_profiles(name, ctx)
+        if found == []:
+            raise Skip("sketch {} has no readable profiles".format(name))
+        requested = sum(1 for p in profs if p.get("sketch") == name)
+        if found and len(found) < requested:
+            raise Skip("sketch {} has fewer profiles than recorded".format(name))
     pts = [{"point": q} for q in (profile_point(p, ctx) for p in profs) if q]
     return pts or "all"
 
@@ -564,12 +785,19 @@ def emit_extrude(step, out, ctx):
 def _emit_extrude_one(step, out, ctx):
     d = expr(step.get("distance"))
     to = step.get("to_point")
-    if not d and not to:
+    extent = step.get("extent_definition")
+    # Fusion's "Through all" extent carries neither a distance nor a target: the extrude runs on
+    # until it has passed through every body, and the engine's through_all says the same.
+    through_all = (not d and not to
+                   and extent in ("ThroughAllExtentDefinition", "AllExtentDefinition"))
+    if not d and not to and not through_all:
         raise Skip("no distance expression and no target ({})".format(
-            step.get("extent_definition") or "unknown extent"))
+            extent or "unknown extent"))
 
     if d:
         params = {"distance": d}
+    elif through_all:
+        params = {"through_all": True}
     else:
         # "To object": the extrude runs until it meets something. Saying where that something is
         # keeps the intent -- it still lands on the face rather than near where the face was.
@@ -589,6 +817,7 @@ def _emit_extrude_one(step, out, ctx):
             got = (ctx.get("names") or {}).get(owners.pop())
             if got:
                 params["face_body"] = got
+        _set_targets(params, step, ctx)
     elif not step.get("profiles"):
         # Without a recorded profile the extrude would take whatever sketch came last: in run 6
         # none of the 171 such extrudes came out right. It is a face of the body that Fusion
@@ -596,6 +825,7 @@ def _emit_extrude_one(step, out, ctx):
         raise Skip("extrude starts from a face of the body, which was not recorded")
     else:
         params.update({"profiles": profiles_param(step, ctx), "operation": op_of(step)})
+        _set_targets(params, step, ctx)
     if ctx.get("use_sketch"):
         params["sketch"] = ctx.pop("use_sketch")
     if "profiles" in params and params.get("profiles") is None:
@@ -604,7 +834,13 @@ def _emit_extrude_one(step, out, ctx):
     if t and not str(t).startswith("0"):
         params["taper"] = t
     if str(step.get("extent_type")) == "2" or step.get("is_symmetric") in (True, "True"):
+        # Crosslink 2026-12-11: a symmetric Fusion extrude's own distance is what each side
+        # measures, same as typed into the dialog -- the engine's default instead splits that
+        # one number in half between the two sides, quietly halving the solid's whole thickness.
+        # A real design's Extrude22 (the symmetric depth of a hinge knuckle) built at half its
+        # true volume this way, matched to Fusion's recorded delta only at the doubled figure.
         params["direction"] = "symmetric"
+        params["convention"] = "legacy_per_side"
     d2 = expr(step.get("distance_two"))
     if d2:
         params["distance2"] = d2
@@ -642,6 +878,75 @@ def _only_body(step, ctx):
     if name in (ctx.get("groups") or {}):
         return None
     return (ctx.get("names") or {}).get(name)
+
+
+def _set_targets(params, step, ctx):
+    """Restrict a join/cut/intersect extrude to the bodies Fusion actually joined it with.
+
+    Without `targets`, `solid.extrude`'s join/cut/intersect takes every body the new volume
+    touches on each rebuild. Fusion instead keeps its own participant list (a Join From Face's
+    body, or the bodies shown when the feature ran) -- two bodies can touch without Fusion
+    joining them into one, which a default-to-every-touching-body extrude gets wrong (Crosslink
+    2026-12-10: Extrude4 of a real design merged two always-separate bodies into one).
+    """
+    if op_of(step) not in ("join", "cut", "intersect"):
+        return
+    x = step.get("x") or {}
+    bs = x.get("bodies") or []
+    fusion_bodies = ctx.get("fusion_bodies") or []
+    fusion_names = {b.get("name") for b in fusion_bodies}
+    names = ctx.get("names") or {}
+    pairs = getattr(names, "pairs", None) or []
+    groups = ctx.get("groups") or {}
+    after_by_name = {}
+    for b in step.get("bodies_after") or []:
+        after_by_name.setdefault(b.get("name"), []).append(b)
+    before_by_name = {}
+    for i, fb in enumerate(fusion_bodies):
+        before_by_name.setdefault(fb.get("name"), []).append(i)
+    targets = []
+    for b in bs:
+        name = b.get("name")
+        if not name or name in groups or name not in fusion_names:
+            continue
+        got = names.get(name)
+        before = before_by_name.get(name) or []
+        if len(before) > 1:
+            # Fusion can have two bodies of one name (a split leaves "Top Cover" and "Top
+            # Cover"); `names[name]` then stands for whichever was paired last, which is not
+            # always the one this step names. `x.bodies` carries this participant's own volume
+            # after the step, which matches one entry of `bodies_after`'s own same-named group
+            # at the same position its body holds among Fusion's bodies before the step
+            # (Crosslink 2026-12-10: Extrude21 of a real design joined into the wrong one).
+            after = after_by_name.get(name) or []
+            bv = b.get("volume_mm3")
+            k = next((j for j, ab in enumerate(after)
+                      if bv is not None and ab.get("volume_mm3") is not None
+                      and abs(ab["volume_mm3"] - bv) <= max(1e-6, 1e-6 * abs(bv))), None)
+            if k is not None and k < len(before):
+                pr = pairs[before[k]] if before[k] < len(pairs) else None
+                if pr:
+                    got = pr[0]
+        if got and got not in targets:
+            targets.append(got)
+    # Crosslink 2026-12-11: Fusion's own participant list names only the body a Join From Face
+    # or Join From Sketch started on; a join whose new volume also reaches another body, not
+    # named there, still absorbs it -- that other body is simply gone from `bodies_after`. Left
+    # out of `targets`, our rebuild's explicit list stops short of it, and it sits apart,
+    # forgotten, for the rest of the design (a real design's Extrude22, a hinge pin's knuckle,
+    # left three of its four repeats this way, each an untouched body of its own ever after).
+    # Only once `targets` already restricts the join to a named participant: with none named at
+    # all, the engine's own default -- every body the new volume touches -- is already right.
+    if targets:
+        after_names = {b.get("name") for b in step.get("bodies_after") or []}
+        for i, fbody in enumerate(fusion_bodies):
+            if fbody.get("name") in after_names or i >= len(pairs):
+                continue
+            for g in pairs[i] or []:
+                if g and g not in targets:
+                    targets.append(g)
+    if targets:
+        params["targets"] = targets
 
 
 def emit_fillet(step, out, ctx):
@@ -819,6 +1124,221 @@ def emit_revolve(step, out, ctx):
         params["direction"] = "symmetric"
     out.append({"command": "solid.revolve", "params": params})
     return {"axis": name}
+
+
+def _flag(value):
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return bool(value)
+
+
+def emit_thread(step, out, ctx):
+    x = _x(step)
+    props = x.get("props") or {}
+    thread = step.get("thread") or {}
+    full = thread.get("full_length", props.get("isFullLength"))
+    if not _flag(full):
+        raise Skip("partial thread length or start location is not mapped")
+    cylinders = [f for f in x.get("faces") or []
+                 if (f.get("surface") or {}).get("type") == "Cylinder"
+                 and f.get("point") and f.get("body")]
+    if not cylinders:
+        raise Skip("thread has no recorded cylindrical face")
+    faces = []
+    for face in cylinders:
+        body = face["body"]
+        if (ctx.get("groups") or {}).get(body):
+            raise Skip("thread face body has several rebuilt lumps")
+        faces.append({"body": sc_body(body, ctx), "point": face["point"]})
+    designation = thread.get("designation") or (props.get("threadInfo") or {}).get("threadDesignation")
+    if not designation:
+        raise Skip("thread has no designation")
+    if "isRightHanded" not in props:
+        raise Skip("thread handedness is not recorded")
+    params = {"faces": faces, "designation": designation,
+              "modeled": _flag(props.get("isModeled")),
+              "hand": "right" if _flag(props.get("isRightHanded")) else "left"}
+    thread_class = thread.get("class") or (props.get("threadInfo") or {}).get("threadClass")
+    if thread_class:
+        params["class"] = thread_class
+    if len(faces) == 1:
+        params["single_face_selection"] = True
+    out.append({"command": "solid.thread", "params": params})
+    return {"faces": len(faces), "designation": designation}
+
+
+def emit_cut_paste_body(step, out, ctx):
+    x = _x(step)
+    if not (x.get("inputs") or {}).get("sourceBody"):
+        raise Skip("cut/paste body has no recorded source body")
+    return emit_state_step(step, out, ctx)
+
+
+def emit_snapshot(step, out, ctx):
+    after = step.get("bodies_after")
+    previous = ctx.get("fusion_bodies")
+    if isinstance(after, list) and previous is not None:
+        same = len(after) == len(previous) and all(
+            a.get("name") == b.get("name") and _sig(a) == _sig(b)
+            for a, b in zip(after, previous))
+        if same:
+            return {"carried": True}
+    if (step.get("state_step") or {}).get("file"):
+        return emit_state_step(step, out, ctx)
+    raise Skip("snapshot has no matching preceding state or exported state")
+
+
+def _profile_with_point(profile):
+    p = dict(profile)
+    if not p.get("point") and p.get("centroid_raw"):
+        c = p["centroid_raw"]
+        if len(c) >= 2:
+            p["point"] = c[:2]
+    return p
+
+
+def _sweep_path(step, ctx):
+    x = _x(step)
+    items = ((x.get("inputs") or {}).get("path") or {}).get("items") or []
+    if not items:
+        raise Skip("sweep has no recorded path")
+    flipped = bool((x.get("props") or {}).get("isDirectionFlipped"))
+    if all((item.get("entity") or {}).get("_") == "sketch_entity" for item in items):
+        ids = ctx.get("sketch_curve_ids") or {}
+        path = []
+        for item in items:
+            entity = item.get("entity") or {}
+            sketch, token = entity.get("sketch"), entity.get("token")
+            curve = (ids.get(sketch) or {}).get(token)
+            if not curve or sketch not in ctx.get("sc_sketch", {}):
+                raise Skip("sweep path curve was not translated")
+            path.append((sketch, curve))
+        sketches = {sketch for sketch, _ in path}
+        if len(sketches) != 1:
+            raise Skip("sweep path spans several sketches")
+        if flipped:
+            path.reverse()
+        return {"path_sketch": ctx["sc_sketch"][next(iter(sketches))],
+                "path": [curve for _, curve in path]}
+    if all((item.get("entity") or {}).get("_") == "edge" for item in items):
+        edges = [(item.get("entity") or {}).get("edge") or {} for item in items]
+        bodies = {edge.get("body") for edge in edges}
+        if len(bodies) != 1 or None in bodies:
+            raise Skip("sweep path does not name one body")
+        points = [edge.get("point") for edge in edges]
+        if not all(points):
+            raise Skip("sweep path edge has no point")
+        if flipped:
+            points.reverse()
+        return {"path_body": sc_body(next(iter(bodies)), ctx), "path_edges": points}
+    raise Skip("sweep path mixes unsupported entity types")
+
+
+def _zero_param(value):
+    if not value:
+        return True
+    if isinstance(value, dict):
+        if value.get("value") not in (None, 0, 0.0):
+            return False
+        expression = (value.get("expression") or "").strip()
+        return not expression or re.fullmatch(
+            r"0(?:\.0+)?(?:\s*(?:mm|cm|m|deg|rad|°))?", expression) is not None
+    return not value
+
+
+def emit_sweep(step, out, ctx):
+    x = _x(step)
+    if (step.get("state_step") or {}).get("unchanged"):
+        after = step.get("bodies_after")
+        previous = ctx.get("fusion_bodies")
+        if isinstance(after, list) and isinstance(previous, list) and len(after) == len(previous) and all(
+                a.get("name") == b.get("name") and _sig(a) == _sig(b)
+                for a, b in zip(after, previous)):
+            raise Skip("sweep changes no solid body in Fusion")
+    props = x.get("props") or {}
+    if props.get("orientation") != 1:
+        raise Skip("sweep orientation is not recorded as perpendicular")
+    if (props.get("guideSurfaces") or {}).get("items"):
+        raise Skip("sweep guide surfaces are not mapped")
+    if not _zero_param(props.get("profileScaling")):
+        raise Skip("sweep profile scaling is not mapped")
+    if not _zero_param(props.get("taperAngle")) or not _zero_param(props.get("twistAngle")):
+        raise Skip("sweep taper or twist is not mapped")
+    profiles = step.get("profiles") or []
+    if not profiles:
+        profile = (x.get("inputs") or {}).get("profile") or props.get("profile")
+        profiles = [profile] if isinstance(profile, dict) else []
+    if not profiles:
+        raise Skip("sweep has no readable profile")
+    profiles = [_profile_with_point(p) for p in profiles]
+    names = {p.get("sketch") for p in profiles if isinstance(p, dict)}
+    if len(names) != 1 or None in names:
+        raise Skip("sweep does not name one profile sketch")
+    name = next(iter(names))
+    if name not in ctx.get("sketches", set()) or name not in ctx.get("sc_sketch", {}):
+        raise Skip("sweep needs sketch {}, which was not translated".format(name))
+    if any(not p.get("point") and not p.get("centroid_model") for p in profiles):
+        raise Skip("sweep profile has no pick")
+    ctx.pop("use_sketch", None)
+    selected = profiles_param({"profiles": profiles}, ctx)
+    sketch = ctx.get("use_sketch") or ctx["sc_sketch"][name]
+    ctx.pop("use_sketch", None)
+    params = _sweep_path(step, ctx)
+    params.update({"sketch": sketch, "operation": op_of(step, "new")})
+    if selected not in (None, "all"):
+        params["profiles"] = selected
+    out.append({"command": "solid.sweep", "params": params})
+    return {"profiles": len(profiles)}
+
+
+def _loft_section_param(section, ctx):
+    entity = section.get("entity") or {}
+    profiles = [entity] if entity.get("_") == "profile" else (entity.get("items") or [])
+    if not profiles:
+        raise Skip("loft section has no readable profile")
+    names = {p.get("sketch") for p in profiles if isinstance(p, dict)}
+    if len(names) != 1 or None in names:
+        raise Skip("loft section does not name one sketch")
+    name = next(iter(names))
+    if name not in ctx.get("sketches", set()) or name not in ctx.get("sc_sketch", {}):
+        raise Skip("loft needs sketch {}, which was not translated".format(name))
+    normalized = []
+    for profile in profiles:
+        p = _profile_with_point(profile)
+        if not p.get("point") and not p.get("centroid_model"):
+            raise Skip("loft section has no profile pick")
+        normalized.append(p)
+    ctx.pop("use_sketch", None)
+    selected = profiles_param({"profiles": normalized}, ctx)
+    sketch = ctx.get("use_sketch") or ctx["sc_sketch"][name]
+    ctx.pop("use_sketch", None)
+    result = {"sketch": sketch}
+    if selected not in (None, "all"):
+        result["profiles"] = selected
+    return result
+
+
+def emit_loft(step, out, ctx):
+    x = _x(step)
+    props = x.get("props") or {}
+    if props.get("isSolid") is False:
+        raise Skip("surface loft is not mapped")
+    if (props.get("centerLineOrRails") or {}).get("items"):
+        raise Skip("loft rails and centerlines are not mapped")
+    if props.get("connectors") or props.get("loftConnectors"):
+        raise Skip("loft connectors are not mapped")
+    sections = ((x.get("inputs") or {}).get("loftSections") or
+                props.get("loftSections") or {}).get("items") or []
+    if len(sections) < 2:
+        raise Skip("loft has fewer than two recorded sections")
+    emitted = []
+    for section in sections:
+        if (section.get("endCondition") or {}).get("type") != "LoftFreeEndCondition":
+            raise Skip("loft end condition is not mapped")
+        emitted.append(_loft_section_param(section, ctx))
+    out.append({"command": "solid.loft", "params": {
+        "sections": emitted, "operation": op_of(step, "new")}})
+    return {"sections": len(emitted)}
 
 
 def emit_offset_faces(step, out, ctx):
@@ -1130,6 +1650,32 @@ def emit_remove(step, out, ctx):
         raise Skip("remove has no recorded body")
     out.append({"command": "solid.remove", "params": {"bodies": [b for n in names for b in sc_bodies(n, ctx)]}})
     return {"bodies": names}
+
+
+def emit_delete_face(step, out, ctx):
+    """Fusion's Delete Face: the recorded faces go, and the neighbours heal across the gap.
+    The engine's face.delete heals by default, the same way; the recorded points pick the faces,
+    as everywhere here, and the body they were recorded on names it where that body is known."""
+    x = _x(step)
+    faces = x.get("faces") or []
+    if not faces:
+        raise Skip("delete face has no recorded faces ({} faces on the body)".format(
+            x.get("face_count", "?")))
+    count = x.get("face_count")
+    if isinstance(count, int) and count != len(faces):
+        raise Skip("only {} of {} faces were recorded".format(len(faces), count))
+    groups = {}
+    for f in faces:
+        if not (isinstance(f, dict) and f.get("point")):
+            raise Skip("a face to delete has no point on it")
+        groups.setdefault(f.get("body"), []).append(f["point"])
+    for body_name, pts in groups.items():
+        params = {"faces": pts}
+        got = (ctx.get("names") or {}).get(body_name) if body_name else None
+        if got:
+            params["body"] = got
+        out.append({"command": "face.delete", "params": params})
+    return {"faces": len(faces)}
 
 
 def emit_scale(step, out, ctx):
@@ -1692,8 +2238,8 @@ def _cli_json(cli, args, cmds):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({"commands": cmds}, fh)
-        p = subprocess.run([cli, args[0], tmp] + list(args[1:]), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=LOCKSTEP_TIMEOUT_S, cwd=os.path.dirname(cli) or None)
+        p = run_cli([cli, args[0], tmp] + list(args[1:]), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=LOCKSTEP_TIMEOUT_S, cwd=os.path.dirname(cli) or None)
         txt = (p.stdout or "").strip()
         if not txt[:1] in ("{", "["):
             err = (p.stderr or p.stdout or "no output").strip().splitlines()
@@ -1799,9 +2345,20 @@ class Session(object):
 
     def __init__(self, cli):
         self.cli = cli
-        self.proc = subprocess.Popen([cli, "mcp", "--headless", "--allow-any-path"], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     cwd=os.path.dirname(cli) or None)
+        self._closed = False
+        popen_options = {}
+        if os.name != "nt":
+            popen_options["start_new_session"] = True
+        started = time.monotonic()
+        check_deadline()
+        try:
+            self.proc = subprocess.Popen([cli, "mcp", "--headless", "--allow-any-path"], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                         cwd=os.path.dirname(cli) or None, **popen_options)
+        except Exception as e:
+            _record_cli("solidcraft-cli mcp start", started, None, "{}: {}".format(type(e).__name__, e))
+            raise
+        _record_cli("solidcraft-cli mcp start", started, None)
         self.buf, self.rid = b"", 0
         # Windows' select() takes sockets only: on a pipe it fails with "OSError: [WinError 10093]
         # Either the application has not called WSAStartup", so every check fell back to `eval`.
@@ -1811,11 +2368,15 @@ class Session(object):
             import queue
             self.chunks = queue.Queue()
             threading.Thread(target=self._pump, daemon=True).start()
-        self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
-                                "clientInfo": {"name": "crosslink-translator", "version": "1"}})
-        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode() + b"\n")
-        self.proc.stdin.flush()
-        self.fresh()
+        try:
+            self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                    "clientInfo": {"name": "crosslink-translator", "version": "1"}})
+            self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode() + b"\n")
+            self.proc.stdin.flush()
+            self.fresh()
+        except BaseException:
+            self.close()
+            raise
 
     def fresh(self):
         self.applied, self.undos, self.touched = [], [], []
@@ -1824,6 +2385,22 @@ class Session(object):
         self.fps[0] = self.fingerprint()[0]
 
     def close(self):
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        try:
+            if os.name == "nt":
+                result = subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                if result.returncode == 0:
+                    self.proc.wait(timeout=10)
+                    return
+            else:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait(timeout=10)
+                return
+        except Exception:
+            pass
         try:
             self.proc.kill()
             self.proc.wait(timeout=10)
@@ -1856,28 +2433,47 @@ class Session(object):
         return os.read(fd, 1 << 20)
 
     def rpc(self, method, params, timeout=None):
-        import time
-        timeout = timeout or LOCKSTEP_TIMEOUT_S   # read at call time: --verify-timeout changes it
+        timeout = _remaining_timeout(timeout or LOCKSTEP_TIMEOUT_S)
+        label = "solidcraft-cli mcp " + method
+        started = time.monotonic()
         self.rid += 1
-        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.rid, "method": method,
-                                          "params": params}).encode("utf-8") + b"\n")
-        self.proc.stdin.flush()
-        end, fd = time.time() + timeout, self.proc.stdout.fileno()
-        while True:
-            while b"\n" in self.buf:
-                line, self.buf = self.buf.split(b"\n", 1)
-                if not line.strip():
-                    continue
-                msg = json.loads(line.decode("utf-8"))
-                if msg.get("id") == self.rid:
-                    return msg
-            left = end - time.time()
-            if left <= 0:
-                raise TimeoutError("timeout")
-            chunk = self._read(fd, left)
-            if not chunk:
-                raise RuntimeError("the SolidCraft session ended")
-            self.buf += chunk
+        try:
+            self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": self.rid, "method": method,
+                                              "params": params}).encode("utf-8") + b"\n")
+            self.proc.stdin.flush()
+            end, fd = time.monotonic() + timeout, self.proc.stdout.fileno()
+            while True:
+                while b"\n" in self.buf:
+                    line, self.buf = self.buf.split(b"\n", 1)
+                    if not line.strip():
+                        continue
+                    msg = json.loads(line.decode("utf-8"))
+                    if msg.get("id") == self.rid:
+                        _record_cli(label, started, timeout)
+                        return msg
+                left = end - time.monotonic()
+                if left <= 0:
+                    if _runtime().get("cancel_timeout"):
+                        raise DesignCancelled("cancel time exceeded")
+                    raise TimeoutError("timeout")
+                chunk = self._read(fd, left)
+                if not chunk:
+                    raise RuntimeError("the SolidCraft session ended")
+                self.buf += chunk
+        except DesignCancelled:
+            _runtime()["interrupted"] = True
+            _record_cli(label, started, timeout, "cancelled", True)
+            raise
+        except TimeoutError:
+            cancelled = bool(_runtime().get("cancel_timeout"))
+            _record_cli(label, started, timeout, "timeout", cancelled)
+            if cancelled:
+                _runtime()["interrupted"] = True
+                raise DesignCancelled("cancel time exceeded")
+            raise
+        except Exception as e:
+            _record_cli(label, started, timeout, "{}: {}".format(type(e).__name__, e))
+            raise
 
     def call(self, tool, args):
         """-> (result, None) or (None, the engine's error text)"""
@@ -1967,6 +2563,7 @@ class Session(object):
 
     def build(self, cmds):
         """Bring the open design to this script and measure. -> (bodies, timeline, None) or (None, None, error)"""
+        check_deadline()
         k = 0
         while k < len(self.applied) and k < len(cmds) and self.applied[k] == cmds[k]:
             k += 1
@@ -1976,6 +2573,7 @@ class Session(object):
                 raise RuntimeError("new_design: " + err)
             self.fresh()
         for c in cmds[len(self.applied):]:
+            check_deadline()
             err = self.apply(c)
             if err:
                 return None, None, err
@@ -2012,6 +2610,13 @@ class Session(object):
 def end_session():
     s = lockstep_sessions.pop(threading.get_ident(), None)
     if s:
+        s.close()
+
+
+def close_all_sessions():
+    sessions = list(lockstep_sessions.values())
+    lockstep_sessions.clear()
+    for s in sessions:
         s.close()
 
 
@@ -2065,6 +2670,7 @@ def lockstep(cli, cmds):
 def _sig(b):
     return (b.get("faces"), round(b.get("volume_mm3") or 0.0, 4), round(b.get("area_mm2") or 0.0, 4),
             tuple(round(v, 5) for c in (b.get("bbox_mm") or []) for v in c))
+
 
 
 # 3 Dec: a body SolidCraft refuses to import from Fusion's state file. In one assembly Fusion's
@@ -2221,9 +2827,9 @@ def use_frozen_state(step, cmds, mark, ctx, cli, rec):
         if not err:
             # 20 Nov: say which bodies did not pair, as the lockstep check does
             try:
-                rec["frozen_state_why"] = explain_mismatch(after, built, names2, groups2)[:6]
-                rec["frozen_state_counts"] = {"fusion": len(after), "built": len(built),
-                                              "matched": names2.matched}
+                    rec["frozen_state_why"] = explain_mismatch(after, built, names2, groups2)[:6]
+                    rec["frozen_state_counts"] = {"fusion": len(after), "built": len(built),
+                                                  "matched": names2.matched}
             except Exception as e:
                 rec["frozen_state_why"] = ["explain failed: {}".format(e)]
         return False
@@ -2405,6 +3011,9 @@ HANDLERS = {
     "CombineFeature": emit_combine,
     "HoleFeature": emit_hole,
     "RemoveFeature": emit_remove,
+    "SweepFeature": emit_sweep,
+    "DeleteFaceFeature": emit_delete_face,
+    "LoftFeature": emit_loft,
     "ScaleFeature": emit_scale,
     "MirrorFeature": emit_mirror,
     "SplitBodyFeature": emit_split,
@@ -2416,6 +3025,9 @@ HANDLERS = {
     "Occurrence": emit_occurrence,
     "BaseFeature": emit_state_step,
     "DeriveFeature": emit_state_step,
+    "ThreadFeature": emit_thread,
+    "CutPasteBody": emit_cut_paste_body,
+    "Snapshot": emit_snapshot,
     "ConstructionPlane": emit_carried,
     "ConstructionAxis": emit_carried,
     "ConstructionPoint": emit_carried,
@@ -2531,7 +3143,10 @@ def translate(doc, with_constraints=False, cli=None):
     for p in order_parameters(doc.get("parameters", [])):
         expression, used = resolve(p["expression"])
         prm = {"name": p["name"], "expression": expression}
-        if p.get("unit"):
+        if "unit" in p:
+            # an empty string is a real answer here, not "no opinion": the engine defaults an
+            # untagged parameter to mm, so a dimensionless Fusion parameter (a count, unit "")
+            # must say so explicitly or every later `count * length` turns into an area.
             prm["unit"] = p["unit"]
         if p.get("comment"):
             prm["comment"] = p["comment"]
@@ -2546,6 +3161,7 @@ def translate(doc, with_constraints=False, cli=None):
     dropped_params = []
     if cli and cmds:
         for _ in range(600):
+            check_deadline()
             _b, err = lockstep(cli, cmds)
             m = re.search(r"step (\d+) \(parameters\.add\)", err or "")
             if not m or not (1 <= int(m.group(1)) <= len(cmds)):
@@ -2555,6 +3171,7 @@ def translate(doc, with_constraints=False, cli=None):
                                    "expression": bad["params"].get("expression"), "error": err[:160]})
 
     for step in doc.get("timeline", []):
+        check_deadline()
         kind = step.get("entity") or "unknown"
         rec = {"index": step.get("index"), "name": step.get("name"), "entity": kind}
 
@@ -2603,6 +3220,28 @@ def translate(doc, with_constraints=False, cli=None):
         # the script as a whole still builds.
         if cli and rec.get("status") == "translated" and len(cmds) > mark:
             built, err = lockstep(cli, cmds)
+            if err and kind == "FilletFeature":
+                # Crosslink 2026-12-11: a rolling-ball fillet that would consume a whole face is
+                # refused, but names the largest radius that does fit ("it builds at a radius of
+                # X mm"). Dropping the whole step instead leaves the face unrounded and bigger
+                # than Fusion's, which a later face-picked feature measures from; the error then
+                # cascades, growing, through everything built on that body since (Crosslink
+                # 2026-12-11: Extrude58 of a real design diverged two features after exactly this
+                # fillet failed, far from the fillet itself). Retrying once at the reported radius
+                # recovers a visually negligible approximation instead of that cascade.
+                m = re.search(r"step (\d+) \(solid\.fillet\):.*builds at a radius of ([\d.]+) ?mm",
+                               err)
+                if m and 1 <= int(m.group(1)) <= len(cmds):
+                    idx = int(m.group(1)) - 1
+                    retry_cmds = list(cmds)
+                    retry_cmds[idx] = dict(retry_cmds[idx],
+                                           params=dict(retry_cmds[idx]["params"],
+                                                       radius=float(m.group(2))))
+                    retried, retry_err = lockstep(cli, retry_cmds)
+                    if not retry_err:
+                        cmds[:] = retry_cmds
+                        built, err = retried, None
+                        rec["radius_reduced_to_mm"] = float(m.group(2))
             if err:
                 del cmds[mark:]
                 rec.update(status="build-failed", reason=err)
@@ -2612,6 +3251,21 @@ def translate(doc, with_constraints=False, cli=None):
                     ctx["sketches"].discard(nm)
                     (ctx.get("sc_sketch") or {}).pop(nm, None)
             else:
+                if kind == "Sketch" and (ctx.get("sc_sketch") or {}).get(
+                        (step.get("sketch") or {}).get("name")):
+                    # Crosslink 2026-12-10: the guess above counts only the sketch.create calls
+                    # this script itself issued. A face-picked extrude can make SolidCraft create
+                    # a sketch of its own that this script never asked for (seen after a Press
+                    # Pull extrude); from there on every guessed name is one or more off, and a
+                    # later feature's profile picks land on a stranger's sketch instead of its
+                    # own. Ask the engine what it actually just called this one.
+                    nm = (step.get("sketch") or {}).get("name")
+                    real, err = _cli_json(cli, ["eval"], cmds)
+                    sks = (real or {}).get("sketches") or []
+                    if not err and sks:
+                        newest = max(sks, key=lambda s: s.get("id", -1))
+                        if newest.get("name") and newest["name"] != ctx["sc_sketch"][nm]:
+                            ctx["sc_sketch"][nm] = newest["name"]
                 # Which of the rebuild's features this step became: a later pattern names them.
                 tl = lockstep_timeline.get(threading.get_ident()) or []
                 seen = ctx.setdefault("sc_tl_len", 0)
@@ -2917,8 +3571,8 @@ def verify(cli, script_path):
     # The CLI runs from its own directory, so the script must be addressed absolutely.
     script_path = os.path.abspath(script_path)
     try:
-        p = subprocess.run([cli, "eval", script_path], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=VERIFY_TIMEOUT_S, cwd=os.path.dirname(cli) or None)
+        p = run_cli([cli, "eval", script_path], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=VERIFY_TIMEOUT_S, cwd=os.path.dirname(cli) or None)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "timeout"}
     txt = (p.stdout or "").strip()
@@ -3114,9 +3768,9 @@ def geometry_fallback(timeline_path, out_path, report, cli, export_step=None):
         rec["error"] = v.get("error")
     else:
         try:
-            subprocess.run([cli, "run", os.path.abspath(geo_json), "--save", os.path.abspath(geo_sc),
-                            "--quiet"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-                           cwd=os.path.dirname(cli) or None)
+            run_cli([cli, "run", os.path.abspath(geo_json), "--save", os.path.abspath(geo_sc),
+                     "--quiet"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                    cwd=os.path.dirname(cli) or None)
         except Exception as e:
             rec["error"] = "save: {}".format(e)
         want = report.get("fusion_final_volume_mm3") or report.get("fusion_volume_mm3")
@@ -3130,7 +3784,55 @@ def geometry_fallback(timeline_path, out_path, report, cli, export_step=None):
         json.dump(report, fh, indent=2)
 
 
+def save_sc_file(cli, out_path, sc_path, report):
+    """Crosslink 2026-11-15: keep the design itself, not only the script that makes it, so it
+    can be opened in SolidCraft: <design>.sc next to the script. Partial rebuilds are saved
+    too; the report says which they are. Mutates report in place."""
+    if (report.get("verify") or {}).get("bodies") or (report.get("verify") or {}).get("meshes"):
+        if os.path.exists(sc_path):
+            # Crosslink 2026-12-12: a .sc from an earlier run at this same path must not be
+            # mistaken for this run's result. The checks below read os.path.exists(sc_path) to
+            # tell whether *this* save wrote something; left over from before, it made a failed
+            # save look as if it had succeeded (skipping the --allow-errors retry below, and
+            # reporting the stale file as sc_file with no error at all) -- on any repeat run
+            # into the same --outdir, which is the usual way to run this.
+            os.remove(sc_path)
+        try:
+            # Crosslink 2026-11-16: --results instead of --quiet: file.insert_step answers with
+            # warnings (a body imported as surfaces, a body left out and why), which are
+            # SolidCraft's own reasons for an import that differs from Fusion.
+            r = run_cli([cli, "run", os.path.abspath(out_path), "--save", os.path.abspath(sc_path),
+                         "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                        cwd=os.path.dirname(cli) or None)
+            if r.returncode != 0 and not os.path.exists(sc_path):
+                # SolidCraft writes nothing when a feature fails on replay; keep the design
+                # anyway (the bodies are what was measured) and say so in the report.
+                report["sc_replay_errors"] = (r.stderr or "").strip()[:800]
+                r = run_cli([cli, "run", os.path.abspath(out_path), "--save",
+                             os.path.abspath(sc_path), "--results", "--allow-errors"],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                            cwd=os.path.dirname(cli) or None)
+            warned = []
+            try:
+                results = json.loads(r.stdout)
+            except Exception:
+                results = []
+            for k, res in enumerate(results if isinstance(results, list) else []):
+                if isinstance(res, dict) and res.get("warnings"):
+                    warned.append({"command": k, "file": os.path.basename(res.get("path") or ""),
+                                   "count": len(res["warnings"]),
+                                   "warnings": [str(w)[:400] for w in res["warnings"][:8]]})
+            if warned:
+                report["import_warnings"] = warned
+        except Exception:
+            pass
+        report["sc_file"] = os.path.basename(sc_path) if os.path.exists(sc_path) else None
+    elif os.path.exists(sc_path):
+        os.remove(sc_path)      # a design file from an earlier run that no longer builds
+
+
 def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None):
+    ctx = getattr(_RUNTIME, "current", None) or begin_runtime()
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)
     expand_linked(doc)
@@ -3140,6 +3842,7 @@ def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None
     doc["_dir"] = os.path.dirname(os.path.abspath(path))
     script, report = translate(doc, with_constraints,
                                cli if cli and os.path.exists(cli) else None)
+    ctx["report"] = report
     # Crosslink 2026-11-15 (evening): a design without a timeline (direct modelling, or an
     # imported file kept as it came) has no history in Fusion either, and one with mesh
     # features has a timeline Fusion cannot be rolled back through, so none of its steps
@@ -3215,53 +3918,17 @@ def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None
         except Exception as e:
             report["face_sketches"] = {"error": "{}: {}".format(type(e).__name__, e)}
 
+    check_deadline()
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(script, fh, indent=2)
-    with open(os.path.splitext(out_path)[0] + ".coverage.json", "w", encoding="utf-8") as fh:
-        json.dump(report, fh, indent=2)
+    write_coverage(out_path, report)
 
     if do_verify:
         report["verify"] = verify(cli, out_path)
-        # Crosslink 2026-11-15: keep the design itself, not only the script that makes it, so
-        # it can be opened in SolidCraft: <design>.sc next to the script. Partial rebuilds are
-        # saved too; the report says which they are.
         sc_path = os.path.splitext(out_path)[0] + ".sc"
-        if (report["verify"] or {}).get("bodies") or (report["verify"] or {}).get("meshes"):
-            try:
-                # Crosslink 2026-11-16: --results instead of --quiet: file.insert_step answers
-                # with warnings (a body imported as surfaces, a body left out and why), which
-                # are SolidCraft's own reasons for an import that differs from Fusion.
-                r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save", os.path.abspath(sc_path),
-                                    "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-                                   cwd=os.path.dirname(cli) or None)
-                if r.returncode != 0 and not os.path.exists(sc_path):
-                    # SolidCraft writes nothing when a feature fails on replay; keep the design
-                    # anyway (the bodies are what was measured) and say so in the report.
-                    report["sc_replay_errors"] = (r.stderr or "").strip()[:800]
-                    r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save",
-                                        os.path.abspath(sc_path), "--results", "--allow-errors"],
-                                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-                                       cwd=os.path.dirname(cli) or None)
-                warned = []
-                try:
-                    results = json.loads(r.stdout)
-                except Exception:
-                    results = []
-                for k, res in enumerate(results if isinstance(results, list) else []):
-                    if isinstance(res, dict) and res.get("warnings"):
-                        warned.append({"command": k, "file": os.path.basename(res.get("path") or ""),
-                                       "count": len(res["warnings"]),
-                                       "warnings": [str(w)[:400] for w in res["warnings"][:8]]})
-                if warned:
-                    report["import_warnings"] = warned
-            except Exception:
-                pass
-            report["sc_file"] = os.path.basename(sc_path) if os.path.exists(sc_path) else None
-        elif os.path.exists(sc_path):
-            os.remove(sc_path)      # a design file from an earlier run that no longer builds
-        with open(os.path.splitext(out_path)[0] + ".coverage.json", "w", encoding="utf-8") as fh:
-            json.dump(report, fh, indent=2)
+        save_sc_file(cli, out_path, sc_path, report)
+        write_coverage(out_path, report)
     if lockstep_stats.get(threading.get_ident()):
         report["checks"] = lockstep_stats.pop(threading.get_ident())
     lockstep_snaps.pop(threading.get_ident(), None)
@@ -3283,7 +3950,7 @@ def run_fingerprint(args):
             "constraints": bool(args.constraints), "against": os.path.abspath(args.against)}
 
 
-def unchanged_results(args, root, files, run_meta):
+def unchanged_results(args, root, files, run_meta, data=None):
     """{relative timeline path: last run's result} for designs whose input did not change.
 
     A design counts as unchanged when the last run's report in args.outdir has it, its script is
@@ -3294,8 +3961,9 @@ def unchanged_results(args, root, files, run_meta):
     time stands in for the start, and this file and the engine must be older than it."""
     path = os.path.join(args.outdir, "rebuild-report.json")
     try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh)
+        if data is None:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
         written = os.path.getmtime(path)
     except (OSError, ValueError):
         return {}
@@ -3318,6 +3986,10 @@ def unchanged_results(args, root, files, run_meta):
         rel = os.path.relpath(f, root).replace("\\", "/")
         stem = rel[: -len(".timeline.json")]
         r = old.get(stem)
+        if r is not None and ((r.get("runtime") or {}).get("interrupted") or r.get("status") == "interrupted"):
+            continue
+        if r is not None and getattr(args, "time_limit_seconds", None) is not None and prior_runtime(r) is None:
+            continue
         if r is None or not os.path.exists(os.path.join(args.outdir, stem + ".json")):
             continue
         base = f[: -len(".timeline.json")]
@@ -3338,7 +4010,7 @@ def utf8_output():
             st.reconfigure(encoding="utf-8")
 
 
-def main():
+def _main():
     global LOCKSTEP_TIMEOUT_S, VERIFY_TIMEOUT_S
     ap = argparse.ArgumentParser()
     ap.add_argument("input", help=".timeline.json file, or a folder with --all")
@@ -3363,7 +4035,19 @@ def main():
     ap.add_argument("--full", action="store_true",
                     help="with --all: build every design, also those whose input did not change "
                          "since the last run in --outdir")
+    ap.add_argument("--time-limit", "--time-limit-seconds", dest="time_limit_seconds",
+                    type=int, default=None, metavar="SECONDS",
+                    help="omit designs whose previous design runtime exceeds this many seconds; "
+                         "default: unlimited, and unknown durations are always tried")
+    ap.add_argument("--cancel-time", "--cancel-time-seconds", dest="cancel_time_seconds",
+                    type=int, default=None, metavar="SECONDS",
+                    help="interrupt each design after this many seconds and mark its runtime interrupted; "
+                         "default: unlimited")
     args = ap.parse_args()
+    for name in ("time_limit_seconds", "cancel_time_seconds"):
+        value = getattr(args, name)
+        if value is not None and value < 0:
+            ap.error("{} must be non-negative".format(name.replace("_", "-")))
 
     LOCKSTEP_TIMEOUT_S = VERIFY_TIMEOUT_S = max(1, args.verify_timeout)
 
@@ -3400,21 +4084,43 @@ def main():
                   .format(args.against))
 
         reports = []
+        omitted = []
         started = time.time()
         # Crosslink 2026-11-27: a design whose input did not change since the last run in this
         # outdir (its .timeline.json, its state and mesh files, its export) builds exactly the same,
         # so its result is taken from that run's report. After a pass that fetched states for 8
         # designs this is minutes instead of hours. --full builds everything.
-        run_meta = run_fingerprint(args)
-        previous = {} if args.full else unchanged_results(args, root, files, run_meta)
+        fingerprint = run_fingerprint(args)
+        run_meta = dict(fingerprint)
+        run_meta["time_limit_seconds"] = args.time_limit_seconds
+        run_meta["cancel_time_seconds"] = args.cancel_time_seconds
+        previous_data = load_report_data(args.outdir)
+        previous_records = previous_by_stem(previous_data)
+        selected = []
+        for f in files:
+            rel = os.path.relpath(f, root).replace("\\", "/")
+            stem = rel[: -len(".timeline.json")]
+            prior = previous_records.get(stem)
+            if omit_for_time_limit(prior, args.time_limit_seconds):
+                omitted.append({"stem": stem, "reason": "time limit exceeded",
+                                "previous_runtime": prior_runtime(prior)})
+            else:
+                selected.append(f)
+        files = selected
+        run_meta["omitted"] = omitted
+        previous = {} if args.full else unchanged_results(args, root, files, fingerprint, data=previous_data)
         if previous:
             print("{} of {} designs unchanged since the last run: taken from its report "
                   "(--full builds them again)\n".format(len(previous), len(files)), flush=True)
+        if omitted:
+            print("{} design(s) omitted because their previous runtime exceeded --time-limit\n"
+                  .format(len(omitted)), flush=True)
 
         def work(f):
             rel = os.path.relpath(f, root).replace("\\", "/")
             stem = rel[: -len(".timeline.json")]
             out_path = os.path.join(args.outdir, stem + ".json")
+            ctx = begin_runtime(args.cancel_time_seconds)
             try:
                 r = one(f, out_path, args.cli, args.verify, args.constraints,
                         os.path.join(args.against, stem + ".step"))
@@ -3426,10 +4132,26 @@ def main():
                     if volumes:
                         compare_to_fusion(r, stem, volumes)
                     geometry_fallback(f, out_path, r, args.cli, os.path.join(args.against, stem + ".step"))
+                check_deadline()
+                finalize_runtime(r, ctx)
+                write_coverage(out_path, r)
                 print("done {}".format(stem), file=sys.stderr, flush=True)
                 return rel, stem, r, None
+            except DesignCancelled:
+                r = cancelled_report(ctx, stem)
+                discard_interrupted_outputs(out_path)
+                write_coverage(out_path, r)
+                print("interrupted {} after {:.1f} s".format(stem, r["runtime"]["design_seconds"]),
+                      file=sys.stderr, flush=True)
+                return rel, stem, r, None
             except Exception as e:
+                if ctx.get("report") is not None:
+                    r = finalize_runtime(ctx["report"], ctx, status="error")
+                    write_coverage(out_path, r)
                 return rel, stem, None, e
+            finally:
+                end_session()
+                end_runtime(ctx)
 
         # Crosslink: the time goes into the engine's own processes, so threads are enough.
         from concurrent.futures import ThreadPoolExecutor
@@ -3467,7 +4189,7 @@ def main():
             if err is not None:
                 print("FAIL {} - {}".format(rel, err))
                 continue
-            if args.verify and volumes:
+            if args.verify and volumes and r.get("status") != "interrupted":
                 compare_to_fusion(r, stem, volumes)
             reports.append(r)
             v = r.get("verify") or {}
@@ -3497,8 +4219,15 @@ def main():
                 r["coverage"], r["steps_translated"], r["steps_total"], stem[:48], vs))
 
         os.makedirs(args.outdir, exist_ok=True)
+        run_meta["runtime"] = aggregate_runtime(reports, omitted)
+        run_meta["runtime"]["run_seconds"] = round(time.time() - started, 3)
         with open(os.path.join(args.outdir, "rebuild-report.json"), "w", encoding="utf-8") as fh:
             json.dump({"run": dict(run_meta, started=started, jobs=args.jobs), "designs": reports}, fh, indent=2)
+        rt = run_meta["runtime"]
+        print("\nruntime: {} with timing, {} without; {:.1f} s design, {:.1f} s CLI in {} calls; "
+              "{} interrupted, {} omitted".format(rt["with_runtime"], rt["without_runtime"],
+                                                rt["design_seconds"], rt["cli_seconds"], rt["cli_calls"],
+                                                rt["interrupted"], rt["omitted"]))
 
         # Crosslink 2026-11-15 (evening): what to ask Fusion for in the next extraction. Every
         # step that was not translated, did not build or built something else, and from the
@@ -3565,17 +4294,51 @@ def main():
         return 0
 
     out_path = args.out or os.path.splitext(os.path.splitext(args.input)[0])[0] + ".json"
-    r = one(args.input, out_path, args.cli, args.verify, args.constraints)
-    print("{}: {}/{} steps translated ({:.0%}), {} commands".format(
-        r["design"], r["steps_translated"], r["steps_total"], r["coverage"], r["commands"]))
-    for s in r["steps"]:
-        if s["status"] != "translated":
-            print("  {} #{} {} - {}".format(s["status"], s["index"], s["entity"],
-                                            s.get("reason", "")[:90]))
-    if args.verify:
-        print("verify:", json.dumps(r.get("verify")))
-    print("script: {}".format(out_path))
-    return 0
+    prior = previous_design(out_path)
+    if omit_for_time_limit(prior, args.time_limit_seconds):
+        prior_rt = prior_runtime(prior)
+        print("omitted {}: previous runtime {:.1f} s exceeds --time-limit".format(
+            out_path, prior_rt["design_seconds"]))
+        return 0
+    ctx = begin_runtime(args.cancel_time_seconds)
+    try:
+        try:
+            r = one(args.input, out_path, args.cli, args.verify, args.constraints)
+        except DesignCancelled:
+            r = cancelled_report(ctx, os.path.splitext(os.path.basename(out_path))[0])
+            discard_interrupted_outputs(out_path)
+            write_coverage(out_path, r)
+            print("interrupted {} after {:.1f} s".format(out_path, r["runtime"]["design_seconds"]),
+                  file=sys.stderr, flush=True)
+            return 2
+        except Exception:
+            if ctx.get("report") is not None:
+                r = finalize_runtime(ctx["report"], ctx, status="error")
+                write_coverage(out_path, r)
+            raise
+        check_deadline()
+        finalize_runtime(r, ctx)
+        write_coverage(out_path, r)
+        print("{}: {}/{} steps translated ({:.0%}), {} commands".format(
+            r["design"], r["steps_translated"], r["steps_total"], r["coverage"], r["commands"]))
+        for s in r["steps"]:
+            if s["status"] != "translated":
+                print("  {} #{} {} - {}".format(s["status"], s["index"], s["entity"],
+                                                s.get("reason", "")[:90]))
+        if args.verify:
+            print("verify:", json.dumps(r.get("verify")))
+        print("script: {}".format(out_path))
+        return 0
+    finally:
+        end_session()
+        end_runtime(ctx)
+
+
+def main():
+    try:
+        return _main()
+    finally:
+        close_all_sessions()
 
 
 if __name__ == "__main__":

@@ -51,9 +51,24 @@ def pending_inputs(timelines, skip):
 
 
 
+def prior_runtime(report):
+    rt = (report or {}).get("runtime") or {}
+    value = rt.get("design_seconds")
+    if not isinstance(value, (int, float)) or value < 0:
+        return None
+    return {"design_seconds": float(value), "interrupted": bool(rt.get("interrupted"))}
+
+
+def omit_for_time_limit(report, seconds):
+    if seconds is None:
+        return False
+    prior = prior_runtime(report)
+    return prior is not None and prior["design_seconds"] > float(seconds)
+
+
 def utf8_output():
     """30 Nov (Windows test): with its output redirected to a file, a Windows Python writes in the
-    ANSI code page (cp1252), and a design name outside it ends the run with UnicodeEncodeError.
+    ANSI code page (cp1252), and a design name outside it ended the step with UnicodeEncodeError.
     The output is UTF-8 everywhere else (macOS, a Windows console, the night loop's logs)."""
     for st in (sys.stdout, sys.stderr):
         if (getattr(st, "encoding", "") or "").lower().replace("-", "") != "utf8" and hasattr(st, "reconfigure"):
@@ -71,11 +86,31 @@ def main():
     ap.add_argument("--per-visit", type=int, default=40,
                     help="ExtractTimeline's STATE_CHUNK, for the estimate only")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--time-limit", "--time-limit-seconds", dest="time_limit_seconds",
+                    type=int, default=None, metavar="SECONDS",
+                    help="exclude designs whose previous runtime exceeds this many seconds")
+    ap.add_argument("--cancel-time", "--cancel-time-seconds", dest="cancel_time_seconds",
+                    type=int, default=None, metavar="SECONDS",
+                    help="accepted for propagation; the translator applies per-design cancellation")
+    ap.add_argument("--report", default=None,
+                    help="previous rebuild-report.json used for runtime-based selection")
     a = ap.parse_args()
+    for name in ("time_limit_seconds", "cancel_time_seconds"):
+        value = getattr(a, name)
+        if value is not None and value < 0:
+            ap.error("{} must be non-negative".format(name.replace("_", "-")))
+    report_path = a.report or os.path.join(os.path.dirname(os.path.abspath(a.wanted)), "rebuild-report.json")
+    try:
+        with open(report_path, encoding="utf-8") as fh:
+            previous_data = json.load(fh)
+    except (OSError, ValueError):
+        previous_data = {}
+    previous = {r.get("stem"): r for r in previous_data.get("designs", []) if r.get("stem")}
 
     with open(a.wanted, encoding="utf-8") as fh:
         asked = json.load(fh)
     plan, already, missing_files = {}, 0, []
+    omitted = set()
     for key, steps in sorted(asked.items()):
         tl = os.path.join(a.timelines, key + ".timeline.json")
         try:
@@ -87,11 +122,17 @@ def main():
         have = {s.get("index") for s in doc.get("timeline") or [] if s.get("state_step")}
         new = sorted(set(int(i) for i in steps) - have)
         already += len(set(int(i) for i in steps) & have)
+        if omit_for_time_limit(previous.get(key), a.time_limit_seconds):
+            omitted.add(key)
+            continue
         if new or doc.get("inputs_pending"):
             plan[key] = {"new": new, "list": sorted(have | set(int(i) for i in steps)),
                          "inputs": doc.get("inputs_pending") or 0}
     # designs the translator asked nothing of whose inputs are not all read yet
-    for key, doc in pending_inputs(a.timelines, set(asked) | set(missing_files)):
+    for key, doc in pending_inputs(a.timelines, set(asked) | set(missing_files) | omitted):
+        if omit_for_time_limit(previous.get(key), a.time_limit_seconds):
+            omitted.add(key)
+            continue
         have = sorted(s.get("index") for s in doc.get("timeline") or [] if s.get("state_step"))
         plan[key] = {"new": [], "list": have, "inputs": doc["inputs_pending"]}
 
@@ -100,6 +141,8 @@ def main():
     print("  already on disk (would change nothing): {}".format(already))
     if missing_files:
         print("  no timeline found for {} designs, left out: {}".format(len(missing_files), ", ".join(missing_files[:5])))
+    if omitted:
+        print("  omitted by runtime limit: {} designs".format(len(omitted)))
     if not plan:
         print("nothing new to fetch from Fusion: no further pass needed.")
         return 0
