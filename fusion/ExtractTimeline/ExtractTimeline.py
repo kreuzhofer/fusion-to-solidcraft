@@ -2891,11 +2891,19 @@ def describe_design(design, data_file, parts):
     try:
         for i in range(design.userParameters.count):
             p = design.userParameters.item(i)
+            try:
+                value = round(p.value, 9)
+            except Exception:
+                # a text parameter (Fusion's "Text" type, used for engraving) has no numeric
+                # value and throws here. Skip only this one -- an exception around the whole
+                # loop used to abort it, silently losing every parameter that came after this
+                # one in Fusion's list order, numeric or not.
+                continue
             doc["parameters"].append({
                 "name": p.name,
                 "expression": p.expression,
                 "unit": get(p, "unit"),
-                "value": round(p.value, 9),
+                "value": value,
                 "comment": get(p, "comment") or "",
             })
     except Exception as e:
@@ -2914,11 +2922,15 @@ def describe_design(design, data_file, parts):
             name = get(p, "name")
             if not name or name in user_names:
                 continue
+            try:
+                value = round(p.value, 9)
+            except Exception:
+                continue  # a non-numeric model parameter; same reason as the loop above
             model.append({
                 "name": name,
                 "expression": get(p, "expression"),
                 "unit": get(p, "unit"),
-                "value": round(p.value, 9),
+                "value": value,
             })
         doc["model_parameters"] = model
     except Exception as e:
