@@ -28,7 +28,7 @@ SKETCH_GEOMETRY = True   # curve-by-curve sketch contents (the bulk of the outpu
 
 # Bumped whenever the captured shape changes, so re-running upgrades older files in place
 # instead of skipping them -- a resumable run should not also mean a stale one.
-SCHEMA = 27   # 27 = 26 with before-step inputs resumed on the next visit (inputs_pending) # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
+SCHEMA = 28   # 28 = 27 plus stable component and occurrence identifiers for linked-occurrence mapping # 27 = 26 with before-step inputs resumed on the next visit (inputs_pending) # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
 
 # Crosslink 2026-11-15 (schema 22): steps whose result the rebuild could not reproduce. The
 # translator writes this list after a run ({"<path under OUT_DIR without suffix>": [step, ...]});
@@ -1251,6 +1251,10 @@ def still_current(seen):
             return False
     if schema < 27 and inputs_lost(seen):
         return False
+    if schema < 28 and any(r.get("entity") == "Occurrence" and
+                           (not r.get("component_id") or not r.get("occurrence_token"))
+                           for r in seen.get("timeline") or []):
+        return False
     return True
 
 
@@ -2263,6 +2267,20 @@ def describe_occurrence(ent):
     comp = get(ent, "component")
     if comp is not None:
         rec["component"] = get(comp, "name")
+        for key, attr in (("component_id", "id"), ("component_token", "entityToken")):
+            value = get(comp, attr)
+            if value is not None:
+                rec[key] = value
+    for key, attr in (("occurrence_name", "name"), ("occurrence_token", "entityToken")):
+        value = get(ent, attr)
+        if value is not None:
+            rec[key] = value
+    source = get(ent, "sourceComponent")
+    if source is not None:
+        for key, attr in (("source_component_id", "id"), ("source_component_token", "entityToken")):
+            value = get(source, attr)
+            if value is not None:
+                rec[key] = value
     for key, attr in (("full_path", "fullPathName"), ("referenced", "isReferencedComponent"),
                       ("grounded", "isGrounded"), ("visible", "isLightBulbOn")):
         v = get(ent, attr)
@@ -2891,11 +2909,19 @@ def describe_design(design, data_file, parts):
     try:
         for i in range(design.userParameters.count):
             p = design.userParameters.item(i)
+            try:
+                value = round(p.value, 9)
+            except Exception:
+                # a text parameter (Fusion's "Text" type, used for engraving) has no numeric
+                # value and throws here. Skip only this one -- an exception around the whole
+                # loop used to abort it, silently losing every parameter that came after this
+                # one in Fusion's list order, numeric or not.
+                continue
             doc["parameters"].append({
                 "name": p.name,
                 "expression": p.expression,
                 "unit": get(p, "unit"),
-                "value": round(p.value, 9),
+                "value": value,
                 "comment": get(p, "comment") or "",
             })
     except Exception as e:
@@ -2914,11 +2940,15 @@ def describe_design(design, data_file, parts):
             name = get(p, "name")
             if not name or name in user_names:
                 continue
+            try:
+                value = round(p.value, 9)
+            except Exception:
+                continue  # a non-numeric model parameter; same reason as the loop above
             model.append({
                 "name": name,
                 "expression": get(p, "expression"),
                 "unit": get(p, "unit"),
-                "value": round(p.value, 9),
+                "value": value,
             })
         doc["model_parameters"] = model
     except Exception as e:
