@@ -54,6 +54,9 @@ Reading more of each design:
 - Timeline groups are expanded before reading (a whole history inside one collapsed group used to come out as a
   single step).
 - Extrude profiles that cannot be read in the finished model (Press Pull) are read with the model rolled back.
+- A text parameter (Fusion's "Text" type, used for engraving) has no numeric `.value` and threw reading it, which
+  aborted the whole parameters loop and silently lost every parameter after it in Fusion's list order, numeric or
+  not. Only that one parameter is skipped now.
 
 Geometry from Fusion where a step cannot be rebuilt:
 - After a base or derive feature, and for every step the rebuild asks for (`STATE_WANTED`), the bodies the step
@@ -87,6 +90,17 @@ Which designs are read:
 
 - Builds each step in an open SolidCraft session (`solidcraft-cli mcp --headless`) and compares the rebuilt bodies
   with Fusion's after every step (lockstep); a step the engine refuses is taken out so the rest still builds.
+- Closes the whole SolidCraft subprocess tree on Windows with `taskkill /T /F`, makes session cleanup idempotent,
+  and closes remaining sessions when translation exits.
+- Starts POSIX CLI sessions in their own process group and kills that group during session cleanup.
+- Supports Fusion's Through-All extrusion extent, including cuts that have no distance or target expression.
+- Translates full-length cosmetic and modeled threads when a cylindrical face and thread designation are recorded; partial threads remain frozen.
+- Uses exported state for Cut/Paste Body when the timeline records the source body but no transform mapping.
+- Carries Snapshots forward when their bodies match the preceding state, with exported-state fallback otherwise.
+- Translates perpendicular sketch- and edge-path sweeps, including the curve/profile helpers they require and conservative rejection of unsupported sweep options.
+- Translates Delete Face using the recorded face picks and SolidCraft's healing behavior.
+- Translates solid lofts between recorded free-end sketch sections, while leaving rails, connectors, and other end conditions frozen.
+- Tracks spline and ellipse curve IDs and rejects profile selections that cannot be rebuilt faithfully.
 - Profile picks: the right sketch point for sketches off the XY plane, and profiles matched to SolidCraft's own
   regions by area and centroid.
 - Many more features: Box, Cylinder, Sphere, Move, Combine, Hole (simple, counterbore, countersink, clearance,
@@ -97,7 +111,42 @@ Which designs are read:
 - Grades per design: `exact`, `exact-with-frozen-steps`, `partial-but-matching`, `imported-as-is`,
   `volume-mismatch`, checked against Fusion's own measurements body by body.
 - Every design that does not come back right with history also gets `<design>.geometry.sc`: its exact final shape.
+- A parameter with Fusion's unit `""` (a plain count, no dimension) sent no `unit` at all, so the engine defaulted
+  it to `mm`; mixed with an explicit length in the same formula, that turned a length into an area and the
+  parameter failed to add (`golden/run_golden.py`: `DimensionlessParameter`).
+- A join, cut or intersect extrude now passes `targets`, built from the bodies Fusion's own feature recorded, so it
+  only touches those; without it, the engine joined every body the new volume happened to touch, merging bodies
+  Fusion kept separate (`golden/run_golden.py`: `ExtrudeTargets`).
 - Bodies end up in the components Fusion had them in, with Fusion's body names.
+- A sketch's name in SolidCraft is now read back from the engine after it is confirmed built, not assumed from how
+  many `sketch.create` calls this script itself issued. A face-picked extrude can make SolidCraft create a sketch
+  of its own that the script never asked for; from there every later sketch's assumed name was one or more off,
+  and a later feature's profile picks silently landed on a stranger's sketch instead of its own
+  (`golden/run_golden.py`: `SketchNamingDrift`).
+- A join/cut/intersect that Fusion recorded against one of two bodies sharing a name (a split
+  that left "Top Cover" and "Top Cover") now lands on the one it actually named, found by that
+  participant's own volume after the step, not by name alone -- a name shared by two bodies only
+  ever stood for whichever was paired last. The total volume can still come out close to right
+  even when the growth lands on the wrong one, so only checking each body's own volume catches
+  it (`golden/run_golden.py`: `SameNameTargets`).
+- A constant-radius fillet SolidCraft refuses because it would consume a whole face outright is
+  now retried once at the radius the engine's own refusal names as the largest that fits, instead
+  of being dropped. Dropped, it left that edge unrounded and its face bigger than Fusion's there;
+  a later face-picked feature measuring from that face then silently took too much, and the error
+  only became visible several steps further on, far from the fillet that actually caused it
+  (`golden/run_golden.py`: `FilletRadiusRescue`).
+- Sketches that Fusion records with no curves, texts, or profiles are now kept as empty sketches instead of
+  being frozen; sketches with missing or unreadable profile data still require a frozen state
+  (`golden/run_golden.py`: `EmptySketch`).
+- A symmetric extrude now passes `convention: legacy_per_side`: Fusion's own distance for one is
+  what each side measures, same as typed into its dialog, but the engine's default instead reads
+  that number as the total thickness and splits it in half between the two sides, quietly halving
+  the solid (`golden/run_golden.py`: `SymmetricExtrude`).
+- A join/cut/intersect's explicit `targets` now also includes a body that Fusion's own
+  participant list never named but that `bodies_after` shows the step consumed anyway: a join
+  whose new volume reaches a second body absorbs it, named there or not, and restricting the
+  rebuild to just the named one leaves that second body apart, forgotten for the rest of the
+  design (`golden/run_golden.py`: `ConsumedBodyTarget`).
 - Writes `state-wanted.json` (what the next extraction should fetch) after every run.
 - `--jobs`, `--verify-timeout` and an automatic second try of designs that ran out of time.
 - A later run builds only designs whose input changed since the last one (`--full` builds all).
