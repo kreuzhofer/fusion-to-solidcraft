@@ -25,10 +25,11 @@ import time
 OUT_DIR = os.path.expanduser("~/cad/fusion-timeline")
 ALL_HUBS = False
 SKETCH_GEOMETRY = True   # curve-by-curve sketch contents (the bulk of the output)
+UNSUPPRESS_FOR_EXTRACTION = False
 
 # Bumped whenever the captured shape changes, so re-running upgrades older files in place
 # instead of skipping them -- a resumable run should not also mean a stale one.
-SCHEMA = 27   # 27 = 26 with before-step inputs resumed on the next visit (inputs_pending) # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
+SCHEMA = 29   # 29 = text outlines flattened (nested Curve3DVector); re-read only affected designs # 28 = occurrence metadata (independent PR) # 27 = 26 with before-step inputs resumed on the next visit (inputs_pending) # 26 = 25 plus mesh bases (a design whose mesh steps come first and real modelling after is read from the step after its last mesh step on; that state is its starting body) # 25 = 24 made affordable for big assemblies (linked designs read and hidden as a whole, per-step times, linked body lists written once) # 24 = 23 with body lists for big assemblies (linked bodies read once, cap 6000) # 23 = 22 with its test's fixes (feature results read rolled back again, mesh STL written directly) # Crosslink 2026-11-15: 17-21 add `x` (feature inputs/results), per-step bodies, spline shapes, sketch texts; 22 adds frozen states, mesh files, parent components
 
 # Crosslink 2026-11-15 (schema 22): steps whose result the rebuild could not reproduce. The
 # translator writes this list after a run ({"<path under OUT_DIR without suffix>": [step, ...]});
@@ -1224,6 +1225,21 @@ def _capped(v):
     return False
 
 
+def text_outlines_incomplete(seen):
+    for step in seen.get("timeline") or []:
+        for text in (step.get("sketch") or {}).get("texts") or []:
+            outline = text.get("outline") or []
+            if text.get("outline_error"):
+                return True
+            if text.get("outline_count", 0) > len(outline):
+                return True
+            if any(item.get("type") == "Curve3DVector" for item in outline):
+                return True
+        if step.get("suppressed") and any(text.get("outline_count", 0) == 0 for text in (step.get("sketch") or {}).get("texts") or []):
+            return True
+    return False
+
+
 def still_current(seen):
     """True when a file needs no new read for this SCHEMA (Crosslink 2026-11-22).
 
@@ -1236,7 +1252,7 @@ def still_current(seen):
     """
     schema = seen.get("schema", 0)
     if schema >= SCHEMA:
-        return True
+        return not (UNSUPPRESS_FOR_EXTRACTION and text_outlines_incomplete(seen))
     if schema < KEEP_FROM_SCHEMA:
         return False
     if schema < 25 and (_capped(seen.get("final_bodies")) or
@@ -1250,6 +1266,8 @@ def still_current(seen):
         if base:
             return False
     if schema < 27 and inputs_lost(seen):
+        return False
+    if schema < 29 and text_outlines_incomplete(seen):
         return False
     return True
 
@@ -1876,6 +1894,27 @@ def geometry_curve(g):
     return r
 
 
+def text_curve_items(coll):
+    if type(coll).__name__ == "Curve3DVector":
+        try:
+            items = list(coll)
+            if len(items) != 1 or items[0] is not coll:
+                return items
+        except Exception:
+            pass
+    out = []
+    for item in as_items(coll):
+        if type(item).__name__ == "Curve3DVector":
+            nested = text_curve_items(item)
+            if len(nested) == 1 and nested[0] is item:
+                out.append(item)
+            else:
+                out.extend(nested)
+        else:
+            out.append(item)
+    return out
+
+
 def sketch_texts(sk):
     """Sketch texts: the words and their settings, and the outline Fusion draws for them."""
     out = []
@@ -1909,7 +1948,7 @@ def sketch_texts(sk):
             pass
         try:
             cs = t.asCurves()
-            items = as_items(cs)
+            items = text_curve_items(cs)
             r["outline_count"] = len(items)
             r["outline"] = [geometry_curve(g) for g in items[:6000]]
         except Exception as e:
@@ -2891,11 +2930,19 @@ def describe_design(design, data_file, parts):
     try:
         for i in range(design.userParameters.count):
             p = design.userParameters.item(i)
+            try:
+                value = round(p.value, 9)
+            except Exception:
+                # a text parameter (Fusion's "Text" type, used for engraving) has no numeric
+                # value and throws here. Skip only this one -- an exception around the whole
+                # loop used to abort it, silently losing every parameter that came after this
+                # one in Fusion's list order, numeric or not.
+                continue
             doc["parameters"].append({
                 "name": p.name,
                 "expression": p.expression,
                 "unit": get(p, "unit"),
-                "value": round(p.value, 9),
+                "value": value,
                 "comment": get(p, "comment") or "",
             })
     except Exception as e:
@@ -2914,11 +2961,15 @@ def describe_design(design, data_file, parts):
             name = get(p, "name")
             if not name or name in user_names:
                 continue
+            try:
+                value = round(p.value, 9)
+            except Exception:
+                continue  # a non-numeric model parameter; same reason as the loop above
             model.append({
                 "name": name,
                 "expression": get(p, "expression"),
                 "unit": get(p, "unit"),
-                "value": round(p.value, 9),
+                "value": value,
             })
         doc["model_parameters"] = model
     except Exception as e:
@@ -3015,6 +3066,8 @@ def describe_design(design, data_file, parts):
             except Exception:
                 pass
             ent = None
+            suppressed = False
+            unsuppressed = False
             if get(tobj, "isGroup"):
                 # the group marker itself: its steps follow as ordinary timeline items
                 rec["entity"] = "TimelineGroup"
@@ -3023,18 +3076,39 @@ def describe_design(design, data_file, parts):
                 except Exception:
                     pass
             try:
+                suppressed = bool(tobj.isSuppressed)
                 ent = None if rec.get("entity") == "TimelineGroup" else tobj.entity
             except Exception as e:
                 rec["entity_error"] = str(e)
-            if ent is not None:
-                del _TOO_BIG[:]
+            if suppressed:
+                rec["suppressed"] = True
+            if suppressed and UNSUPPRESS_FOR_EXTRACTION and ent is not None and type(ent).__name__ == "Sketch":
                 try:
-                    rec.update(describe_feature(ent, i))
+                    tobj.isSuppressed = False
+                    unsuppressed = True
+                    adsk.doEvents()
+                    ent = tobj.entity
                 except Exception as e:
-                    rec["describe_error"] = "{}: {}".format(type(e).__name__, e)
-                    rec["entity"] = type(ent).__name__
-                if _TOO_BIG:
-                    rec["big_collections_skipped"] = sorted(set(_TOO_BIG))
+                    rec["unsuppress_error"] = str(e)[:120]
+            try:
+                if ent is not None:
+                    del _TOO_BIG[:]
+                    try:
+                        rec.update(describe_feature(ent, i))
+                    except Exception as e:
+                        rec["describe_error"] = "{}: {}".format(type(e).__name__, e)
+                        rec["entity"] = type(ent).__name__
+                    if _TOO_BIG:
+                        rec["big_collections_skipped"] = sorted(set(_TOO_BIG))
+            finally:
+                if unsuppressed:
+                    try:
+                        tobj.isSuppressed = True
+                        adsk.doEvents()
+                    except Exception as e:
+                        rec["resuppress_error"] = str(e)[:120]
+                if suppressed:
+                    rec["suppressed"] = True
             # What the model measures with the marker just after this step. This is the other
             # half of a lockstep check: a rebuild can roll its own timeline to the same
             # position and compare, which says *which* feature diverged instead of leaving a
