@@ -3238,7 +3238,8 @@ def measure(path):
     p = run([CLI, "eval", os.path.abspath(path)])
     txt = (p.stdout or "").strip()
     if not txt.startswith("{"):
-        return None, (p.stderr or p.stdout or "no output").strip()[:200]
+        import timeline_to_solidcraft as t
+        return None, "\n".join(t.cli_error(p.stderr or p.stdout))[:200]
     d = json.loads(txt)
     return d, None
 
@@ -3763,6 +3764,33 @@ def open_state_body_check():
     return fails
 
 
+def error_behind_warnings_check():
+    """A script the engine refuses after an import it warned about: SolidCraft 0.77 prints the
+    warnings first, and the translator must still find the reason, `error: step 2 (solid.fillet)`.
+    The import is the box without its top face, the fillet's edge is nowhere on it. The printed
+    text is also checked on its own, for a SolidCraft that does not warn about this file."""
+    import timeline_to_solidcraft as t
+    want, fails = "error: step 2 (solid.fillet)", []
+    step = os.path.join(HERE, "_warned.step")
+    write_open_shell_step(step, 0.0, False)
+    cmds = [{"command": "file.insert_step", "params": {"path": step, "name": "State", "reader": "cadmpeg"}},
+            {"command": "solid.fillet", "params": {"edges": [[500, 0, 0]], "radius": 1}}]
+    sj = os.path.join(HERE, "_warned.json")
+    with open(sj, "w", encoding="utf-8") as fh:
+        json.dump({"commands": cmds}, fh)
+    printed = "a.json: step 1: warning: decode: kept 1 record\na.json: step 1: warning: Body1: error: left out\n"
+    for what, err in (
+            ("a check's reason", t._cli_json_run(CLI, ["eval"], cmds)[1]),
+            ("the final build's reason", t.verify(CLI, sj).get("error")),
+            ("warnings, then the error", t.cli_error(printed + want + ": no edge\nmore")[0]),
+            ("no `error:` line", want if t.cli_error(printed + "crashed") == ["crashed"] else "missed")):
+        ok = (err or "").startswith(want)
+        print("  {}: {}".format(what, "pass" if ok else "FAIL: " + str(err)[:160]))
+        if not ok:
+            fails.append(("ErrorBehindWarnings", "{}: {}".format(what, str(err)[:160])))
+    return fails
+
+
 def main():
     if not os.path.exists(CLI):
         sys.exit("solidcraft-cli not found at " + CLI)
@@ -3863,6 +3891,9 @@ def main():
 
     print("\nopen state body check")
     failures.extend(open_state_body_check())
+
+    print("\nerror behind warnings check")
+    failures.extend(error_behind_warnings_check())
 
     print("\n" + "=" * 78)
     if failures:

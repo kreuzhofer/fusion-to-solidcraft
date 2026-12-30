@@ -6818,6 +6818,21 @@ def _engine_verdict(err):
     return err is None or (isinstance(err, str) and err.startswith("error: step"))
 
 
+def cli_error(text):
+    """What the CLI printed when it refused a script, from its error on. -> lines, at least one
+
+    SolidCraft 0.77 prints the warnings of the imports first (`<file>: step 81: warning: ...`, up to
+    hundreds of lines) and the error after them, so the first line is not the reason. The reason
+    is more than a text for the report: its `error: step N (command)` decides whether an answer is
+    kept in the build cache and which command another way is tried for."""
+    lines = (text or "").strip().splitlines()
+    at = next((i for i, ln in enumerate(lines) if ln.startswith("error:")), None)
+    if at is None:
+        at = next((i for i, ln in enumerate(lines)
+                   if ln.strip() and not re.search(r"(^|: )warning: ", ln)), 0)
+    return lines[at:] or ["no output"]
+
+
 def _cli_json(cli, args, cmds):
     """Run the CLI on a script. -> (parsed JSON, None) or (None, error)"""
     if BUILD_CACHE is None:
@@ -6843,8 +6858,7 @@ def _cli_json_run(cli, args, cmds):
                            timeout=LOCKSTEP_TIMEOUT_S, cwd=os.path.dirname(cli) or None)
         txt = (p.stdout or "").strip()
         if not txt[:1] in ("{", "["):
-            err = (p.stderr or p.stdout or "no output").strip().splitlines()
-            return None, (err[0] if err else "no output")[:300]
+            return None, cli_error(p.stderr or p.stdout)[0][:300]
         return json.loads(txt), None
     except subprocess.TimeoutExpired:
         return None, "timeout"
@@ -8685,8 +8699,7 @@ def verify(cli, script_path):
         return {"ok": False, "error": "timeout"}
     txt = (p.stdout or "").strip()
     if not txt.startswith("{"):
-        err = (p.stderr or p.stdout or "no output").strip().splitlines()
-        return {"ok": False, "error": (err[0] if err else "no output")[:300]}
+        return {"ok": False, "error": cli_error(p.stderr or p.stdout)[0][:300]}
     d = json.loads(txt)
     t = d.get("total") or {}
     meshes = [b for b in d.get("bodies") or [] if b.get("measured_by") == "mesh"]
@@ -9036,7 +9049,7 @@ def one(path, out_path, cli, do_verify, with_constraints=True, export_step=None)
                 if r.returncode != 0 and not os.path.exists(sc_path):
                     # SolidCraft writes nothing when a feature fails on replay; keep the design
                     # anyway (the bodies are what was measured) and say so in the report.
-                    report["sc_replay_errors"] = (r.stderr or "").strip()[:800]
+                    report["sc_replay_errors"] = "\n".join(cli_error(r.stderr))[:800]
                     r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save",
                                         os.path.abspath(sc_path), "--results", "--allow-errors"],
                                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
