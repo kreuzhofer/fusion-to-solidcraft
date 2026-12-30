@@ -4834,6 +4834,11 @@ def change_differs(fusion_before, fusion_after, built_before, names_before, grou
                 continue      # a body the step left alone (the check against Fusion's saw it)
             return "{}: no counterpart before and after the step".format(n)
         want, got = va - vb, ra - rb
+        if abs(want) > BODY_VOLUME_FLOOR_MM3 and abs(got + want) < 0.1 * abs(want):
+            # 30 Dec: a small change on a big body is less than the measuring noise allowed
+            # below: a face moved 2 mm the wrong way (+25 mm3, not -25, on about 1,000,000) passed
+            return "{}: the step changed its volume by {:.3f} mm3, the opposite of Fusion's {:.3f} mm3".format(
+                n, got, want)
         if abs(got - want) > 1e-2 * abs(want) + 2e-4 * abs(va) + BODY_VOLUME_FLOOR_MM3:
             return "{}: the step changed its volume by {:.3f} mm3, Fusion by {:.3f} mm3".format(
                 n, got, want)
@@ -7327,12 +7332,19 @@ def _lockstep_session(cli, cmds):
         return None
 
 
+# 30 Dec: thread id -> number of commands from which on every check builds the script from nothing.
+# SolidCraft 0.77 moved a face of one body only when the body had been measured just before, as the
+# open session does at every check; `eval` and `run` refuse the same script ("two of its edges
+# would lie on each other"). Every step matched, and the design came out without a rebuild. See one().
+clean_from = {}
+
+
 def lockstep(cli, cmds):
     """Build the script so far. -> (bodies, None) or (None, error)"""
     if BUILD_CACHE is None:
         return _lockstep_build(cli, cmds)
     tid = threading.get_ident()
-    k = BUILD_CACHE.key("lockstep", cli, cmds)
+    k = BUILD_CACHE.key("lockstep-clean" if _build_clean(cmds) else "lockstep", cli, cmds)
     got = BUILD_CACHE.get(k)
     if got is not None:
         lockstep_timeline[tid] = got.get("timeline") or []
@@ -7345,8 +7357,13 @@ def lockstep(cli, cmds):
     return bodies, err
 
 
+def _build_clean(cmds):
+    n = clean_from.get(threading.get_ident())
+    return n is not None and len(cmds) >= n
+
+
 def _lockstep_build(cli, cmds):
-    if USE_SESSION:
+    if USE_SESSION and not _build_clean(cmds):
         got = _lockstep_session(cli, cmds)
         if got is not None:
             return got
@@ -9047,6 +9064,41 @@ def geometry_fallback(timeline_path, out_path, report, cli, export_step=None):
 
 
 def one(path, out_path, cli, do_verify, with_constraints=True, export_step=None):
+    """Translate one design, and once more where the finished script does not build from nothing.
+
+    The steps are checked in an open session, which can accept a command that a build from nothing
+    refuses. The second time every check from that command on builds from nothing (clean_from), so
+    its step takes another way or Fusion's state, like any refused step. If the script still does
+    not build, the first result stays."""
+    tid = threading.get_ident()
+    clean_from.pop(tid, None)
+    report = _one(path, out_path, cli, do_verify, with_constraints, export_step)
+    error = (report.get("verify") or {}).get("error") or ""
+    m = re.match(r"error: step (\d+) \(", error)
+    if not m or report.get("direct_import") or not USE_SESSION:
+        return report
+    coverage = os.path.splitext(out_path)[0] + ".coverage.json"
+    first = []
+    for f in (out_path, coverage):
+        with open(f, "rb") as fh:
+            first.append((f, fh.read()))
+    clean_from[tid] = int(m.group(1))
+    try:
+        again = _one(path, out_path, cli, do_verify, with_constraints, export_step)
+    finally:
+        clean_from.pop(tid, None)
+    if (again.get("verify") or {}).get("ok"):
+        again["clean_build_refused"] = error
+        with open(coverage, "w", encoding="utf-8") as fh:
+            json.dump(again, fh, indent=2)
+        return again
+    for f, data in first:
+        with open(f, "wb") as fh:
+            fh.write(data)
+    return report
+
+
+def _one(path, out_path, cli, do_verify, with_constraints=True, export_step=None):
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)
     expand_linked(doc)

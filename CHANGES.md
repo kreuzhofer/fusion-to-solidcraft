@@ -133,6 +133,14 @@ Which designs are read:
   took the first line as the reason: a refused step showed a harmless warning, its answer was not kept in the build
   cache, and the other ways that depend on `error: step N (command)` were not tried. The reason is now read from the
   `error:` line (`cli_error`). Golden check "error behind warnings".
+- A finished script that does not build from nothing no longer loses the design's rebuild. The steps are checked in an
+  open session, and SolidCraft 0.77 accepted a face move there (the body had just been measured) that `eval` and `run`
+  refuse. The design is now translated once more, with every check from the refused command on built from nothing, so
+  that step takes another way or Fusion's state (`clean_from`, `clean_build_refused` in the report). Golden check
+  "clean build".
+- A step written another way than Fusion's is refused when it changed the volume by the opposite of what Fusion's did: a
+  face moved 2 mm the wrong way (25 mm³ on a body of about 1,000,000 mm³) was within the noise allowed. Golden check
+  "opposite change".
 
 ## Documentation
 

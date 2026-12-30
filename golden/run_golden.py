@@ -3342,6 +3342,65 @@ def kept_way_check():
     return [] if ok else [("KeptWay", "the block starts at z {} (err {}), not 0".format(z, err))]
 
 
+def clean_build_check():
+    """A command the open session accepts but a build from nothing refuses counts as refused: the
+    design is translated again with builds from nothing from that command on. The refusal is played
+    (the real one needs a design's own geometry): every build from nothing refuses the fillet. The
+    rebuild must then be the plate without it; and where no build works, the first result stays."""
+    import timeline_to_solidcraft as t
+    doc, _vol, _steps = case_rounded_plate()
+    tj, sj = os.path.join(HERE, "CleanBuild.timeline.json"), os.path.join(HERE, "CleanBuild.json")
+    with open(tj, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh, indent=2)
+    real_verify, real_json, seen, bad = t.verify, t._cli_json, [], []
+
+    def refusal(cmds):
+        n = next((i for i, c in enumerate(cmds, 1) if c["command"] == "solid.fillet"), None)
+        return n and "error: step {} (solid.fillet): refused".format(n)
+
+    def verify(cli, script):
+        with open(script, encoding="utf-8") as fh:
+            cmds = json.load(fh)["commands"]
+        seen.append(cmds)
+        err = refusal(cmds) or (always and "error: step 1 (sketch.create): refused")
+        return {"ok": False, "error": err} if err else real_verify(cli, script)
+    try:
+        t.verify = verify
+        t._cli_json = lambda cli, args, cmds: (None, refusal(cmds)) if args == ["eval"] and refusal(cmds) \
+            else real_json(cli, args, cmds)
+        for always, what in ((False, "a command only the open session accepts is worked around"),
+                             (True, "where no build works the first result stays")):
+            del seen[:]
+            r = t.one(tj, sj, CLI, True)
+            with open(sj, encoding="utf-8") as fh:
+                kept = json.load(fh)["commands"]
+            if always:
+                ok = len(seen) == 2 and kept == seen[0] and "clean_build_refused" not in r
+            else:
+                ok = (len(seen) == 2 and refusal(seen[0]) and kept == seen[1] and r["verify"].get("ok")
+                      and abs(r["verify"]["volume_mm3"] - 60.0 * 40.0 * 12.0) < 1.0
+                      and "clean_build_refused" in r)
+            print("  {}: {}".format(what, "pass" if ok else "FAIL"))
+            if not ok:
+                bad.append(("CleanBuild", "{}: {} builds, verify {}".format(what, len(seen), r.get("verify"))))
+    finally:
+        t.verify, t._cli_json = real_verify, real_json
+    return bad
+
+
+def opposite_change_check():
+    """A face moved the wrong way on a big body: the change is smaller than the measuring noise
+    allowed on its volume, but it is the opposite of Fusion's."""
+    import timeline_to_solidcraft as t
+    body = lambda v: [{"name": "B", "volume_mm3": v}]
+    same = {"B": "B"}
+    diff = lambda built: t.change_differs(body(1e6), body(1e6 - 25.0), body(1e6), same, None,
+                                          body(built), same, None)
+    ok = diff(1e6 - 25.0) is None and diff(1e6 - 24.0) is None and diff(1e6 + 25.0) is not None
+    print("  a face moved the wrong way on a big body is refused: " + ("pass" if ok else "FAIL"))
+    return [] if ok else [("OppositeChange", "a change opposite to Fusion's passed the check")]
+
+
 def reader_names_check():
     """A state read again by the default reader (_reread_failed_body) keeps the names the fast
     reader gave its bodies. cadmpeg names a body after the file, the default reader after the
@@ -3876,6 +3935,12 @@ def main():
 
     print("\nreader names check")
     failures.extend(reader_names_check())
+
+    print("\nclean build check")
+    failures.extend(clean_build_check())
+
+    print("\nopposite change check")
+    failures.extend(opposite_change_check())
 
     print("\nkept way check")
     failures.extend(kept_way_check())

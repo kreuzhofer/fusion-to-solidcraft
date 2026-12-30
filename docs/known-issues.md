@@ -49,6 +49,10 @@ on 0.66.0, 0.67.0 and 0.68.0.
   is still there on 0.68 (vertex tolerance over 1 mm on a body from a Fusion state); in that first
   comparison the design had already diverged for another reason, which hid it. Measured with the
   translator of 20 Dec, quick set on 0.68: exact 52, frozen steps 308.
+- **0.77.0: an open session and a build from nothing can differ.** On one design `solid.transform_face`
+  succeeds when the body was measured just before and is refused otherwise ("two of its edges would
+  lie on each other"), with the same commands. The translator works around it (CHANGES, "clean
+  build"); the step falls back to Fusion's state.
 - **STEP import speed:** the default STEP reader of 0.62 to 0.67 is several times slower than 0.59's
   (a 6 MB file: 88 s on 0.59, over 300 s on 0.66). The `cadmpeg` reader takes 6 s; in 2 of 30
   files it gives open shells. The translator's `--step-reader cadmpeg` checks every import and
