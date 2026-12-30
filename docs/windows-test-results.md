@@ -11,8 +11,8 @@ to 3 December. Designs are named A to J; the mapping stays with the owner.
 | Windows | Windows 11 Pro 10.0.26300 (ANSI code page 1252, `LongPathsEnabled` = 0) |
 | CPU, RAM | AMD Ryzen 9 5950X (16 cores), 64 GB |
 | Fusion | 2706.1.17 |
-| SolidCraft | `solidcraft-cli 0.41.0` (as on macOS), installed at `C:\Program Files\SolidCraft\solidcraft-cli.exe` |
-| Python | 3.12.2 (`C:\Python312`) for every step and the loop; the `py` launcher also has 3.15.2 |
+| SolidCraft | `solidcraft-cli 0.41.0` (as on macOS), installed at `C:\Program Files\SolidCraft\solidcraft-cli.exe`; 0.59.0 (MSI) for the rerun in December, 0.64.0 (portable zip) for a sample |
+| Python | 3.12.2 (`C:\Python312`) for every step and the loop; the `py` launcher also has 3.15.2, which the December rerun used |
 
 ## Summary
 
@@ -262,6 +262,92 @@ was an `IPMClient.exe` left behind by a Fusion that the loop had ended. It kept 
 grew to 22 GB in RAM (91 GB private), later 34 GB. The loop now ends it once no Fusion is running
 (PR #3). In the last run it did so after both of its Fusion restarts.
 
+## December: the conversion again on SolidCraft 0.59
+
+Section 5 only, from 13 to 15 December. It ran over the 215 timelines and exports that the full run
+above left, on main at ab6bd5a with the four fixes below, using `--all --verify --jobs 1
+--verify-timeout 1800`. Fusion was not used. In this section designs are numbered by their sorted
+path ("design 51"). The numbers are not the letters above, and the mapping stays with the owner.
+
+### Grades
+
+| Grade | 0.41 (the last full rebuild above) | 0.59 |
+|---|---:|---:|
+| exact | 30 | 33 |
+| exact with frozen steps | 95 | 96 |
+| imported as is | 50 | 53 |
+| partial but matching | 12 | 17 |
+| volume mismatch | 26 | 16 |
+| no grade | 2 | 0 |
+
+Steps summed over all designs: 3,533 → 3,600 of 5,913 translated, 1,603 → 1,595 frozen. No
+timeout, no encoding error, no path error. 138 parameters in 6 designs were refused on both versions
+(open problem 13).
+
+Better on 0.59 (17 designs):
+
+| Change | Designs |
+|---|---:|
+| volume mismatch → partial but matching | 5 |
+| volume mismatch → exact with frozen steps | 4 |
+| exact with frozen steps → exact | 3 |
+| volume mismatch → imported as is | 2 |
+| no grade → exact with frozen steps | 1 |
+| no grade → imported as is (0.41: "STEP file has more than 20000000 parameters") | 1 |
+
+Worse on 0.59: design 51 only, from exact with frozen steps to volume mismatch (8.2 % off). See open
+problem 10.
+
+### How the run went
+
+- **Memory with two jobs.** The first attempt used two jobs, and the machine ran out of memory.
+  On Windows, `solidcraft-cli.exe` does its work in a child `solidcraft.exe`, and ending the CLI
+  left that child running (fix 1). One job from then on.
+- **A session that grew while it worked.** In an earlier attempt, one lockstep session grew to
+  38 GB on one design and was ended by hand. The memory limit (fix 3) acted only between builds, so
+  it never saw it. Fix 4 also ends a session while it works. In the final run the largest session
+  held 14.7 GB, and none was restarted or ended.
+- **SolidCraft stopped answering.** On 14 December at 06:32, every call to SolidCraft started
+  answering "no output" or "the SolidCraft session ended". This began 9 s after Windows logged a
+  session unlock. The run carried on, so 116 designs ended without a grade. SolidCraft had not been
+  updated, and small designs built again right after. Those 116 designs were built again; the 99
+  graded ones were taken over unchanged, since nothing that sets a result had changed.
+- **The system disk** logged "has a bad block" (disk event 7) every hour throughout. It is a
+  Samsung 980 PRO 2 TB with firmware 3B2QGXA7, the version known to wear these drives out early. It
+  was updated to 5B2QGXA7 on 14 December, and the events continue at about 3 an hour. No run failed
+  on a read error. Environment, not code.
+
+### SolidCraft 0.64.0 (a sample)
+
+SolidCraft 0.64.0 came out on 14 December. It was tried from its portable zip through
+`SOLIDCRAFT_CLI`. The CLI starts its own `solidcraft.exe`, not the installed one.
+
+- `run_golden.py`: all golden cases pass.
+- Design 51: the same refusal as on 0.59 (open problem 10).
+- **13 designs built with the same translator:**
+  - Which designs: 5 volume mismatches (design 51 among them), 3 partial ones with fillets, 3
+    exact ones whose fillets are translated, and 2 with frozen steps plus fillets and chamfers.
+  - All 13 have the same grade and the same volume drift as on 0.59, to the digits printed.
+  - The three exact designs with fillets still match. 0.62 made "Keep Edges" the default for new
+    fillets, and it changed none of them.
+  - One step got worse. In design 48 (a volume mismatch on both versions), `solid.split_body` is
+    now refused: "SMLib's check fails it as it was before this feature". The step after it then
+    loses its body; 0.59 had used Fusion's state for that step.
+  - Nothing got better.
+
+  Switching to 0.64 would not change the result of this library.
+
+### Fixes on this branch
+
+| Commit | Windows only | What failed |
+|---|---|---|
+| 1. End the SolidCraft process the CLI starts, not only the CLI | yes | `Popen.kill()` on a timeout, and closing a session, ended `solidcraft-cli.exe` only. Its child `solidcraft.exe` kept running and holding memory. A timed-out `eval` child kept working after the translator had moved on, and an `mcp` child lived until its stdin closed. Every CLI call now goes through `cli_run`, and `kill_tree` ends the whole tree (`taskkill /T /F`). A 5 s timeout now returns in 5.3 s with no process left; before, 13 s with the child still running. |
+| 2. Close the lockstep session before verify and the save | no; it saves memory everywhere | the session's model stayed in memory while verify and the save loaded the script again, so a big design was held twice |
+| 3. Restart a lockstep session that holds too much memory | no; it acts only above the limit | one session reached 39 GB on one design. Over `--session-max-gb` (default RAM / (2 × (jobs + 1)), 16 GB here with one job), the session is restarted between builds. |
+| 4. End a lockstep session that grows past twice the memory limit while it works | no; it acts only above the limit | fix 3 checks only between builds, and a session grew to 38 GB within one. A thread now ends a session that passes twice the limit, and the design falls back to building without the session. Tested with a 1 MB limit: the session was ended after 34 s, no process left. |
+
+After each fix, `test_buckets.py` and `run_golden.py` pass.
+
 ## Open problems (described, not fixed: they concern macOS too)
 
 1. **Memory cap and big assemblies.** One visit of design F needs more memory than `--mem-cap 16`'s
@@ -294,3 +380,38 @@ grew to 22 GB in RAM (91 GB private), later 34 GB. The loop now ends it once no 
    step works on (the faces before the step) once a design visit has run for `INPUT_BUDGET_S`
    (30 min). Steps past that point have no input faces, and a faster machine gets further. Design F
    differs between the platforms for this reason, and 8 more of its steps lack their faces on both.
+10. **Design 51: an offset that 0.41 built is refused on 0.59 and 0.64.** The design offsets three
+    faces of an imported body by 0.45 mm in one step. SolidCraft refuses it with "SMLib's check
+    refuses the result: not supported yet: an edge tolerance over 1 mm in SMLib". The middle face
+    alone builds; either outer face alone is refused. Five later steps then lose their body, and
+    the volume ends 8.2 % off. A two-command script (insert the STEP, offset the faces) shows it.
+    This is a SolidCraft regression, not a translator one.
+11. **Hidden bodies hide a volume difference.** Four designs are graded by the per-body check
+    ("design has hidden bodies"), not by the total volume. In one of them the total is 8 % off
+    Fusion's, and it still counts as matching. A body-by-body check of the final build would
+    settle it.
+12. **The grading lets small differences through:**
+    - the number of bodies is not compared;
+    - `match_bodies` allows 0.2 % per body, or 0.5 % when the face count is the same. On the
+      largest design, three of five visible bodies are 0.09–0.17 % off while the total cancels
+      out. SolidCraft importing Fusion's own STEP export is within 0.02 %, so a tolerance taken per
+      design from that import would catch it.
+13. **Parameters do not drive the rebuild.** Checked by a separate comparison on this machine,
+    with Fusion as the reference, by changing a parameter in Fusion and in the rebuild: of 18
+    changes the rebuilt scripts got 0 right, and of 27 sketch-dimension changes 0 too. Causes:
+    - `translate()` passes `unit` only when it is not empty. SolidCraft then reads a unitless
+      parameter as millimetres, and an expression that multiplies it by a length becomes an
+      area. That is why 138 parameters in 6 designs are refused.
+    - Sketch dimensions are written only with `--constraints`.
+    - A frozen step replaces the body built before it.
+    - Hole positions and face picks are fixed points, so they miss once a parameter moves the face.
+    - Nothing in the grading changes a parameter.
+14. **The `.sc` file is saved from a script that does not replay.** In 23 designs the full replay of
+    the saved script fails (`sc_replay_errors`). The `.sc` is then saved with `--allow-errors`. The
+    usual cause is the "replaced at step N" rename, which SolidCraft writes back into earlier
+    features. Also, when the save fails and a `.sc` from an earlier run is still there, the
+    `--allow-errors` save is skipped, and the old file stays and looks current.
+15. **A SolidCraft session can stop answering for good** (see "How the run went": 116 designs
+    without a grade after a Windows session unlock). The translator then grades each of the
+    following designs as a failed build. It could stop after a run of such failures, or check one
+    small known build before going on.

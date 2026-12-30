@@ -70,6 +70,38 @@ def find_cli():
 DEFAULT_CLI = find_cli()
 
 
+def kill_tree(proc):
+    """End a CLI process and what it started. On Windows solidcraft-cli.exe runs the work in a
+    child solidcraft.exe; killing only the wrapper leaves the child running (an `eval` computes on
+    to the end, an `mcp` session waits for input), each with gigabytes of memory."""
+    if os.name == "nt" and proc.poll() is None:
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        proc.kill()
+    except Exception:
+        pass
+
+
+def cli_run(cmd, timeout=None, capture_output=True, **kw):
+    """subprocess.run with captured output, except that a timeout also ends the process tree.
+    Raises subprocess.TimeoutExpired like subprocess.run."""
+    kw.setdefault("stdin", subprocess.DEVNULL)
+    if capture_output:
+        kw.update(stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    with subprocess.Popen(cmd, **kw) as p:
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_tree(p)
+            try:
+                p.communicate(timeout=30)
+            except Exception:
+                pass
+            raise
+        return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+
+
 # Fusion's FeatureOperations enum arrives as a number; these are its documented values.
 OPERATION = {
     "0": "join", "1": "cut", "2": "intersect", "3": "new", "4": "new",
@@ -457,7 +489,7 @@ def target_profiles(name, ctx):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({"commands": cmds + [{"command": "sketch.inspect", "params": {}}]}, fh)
-        p = subprocess.run([cli, "run", tmp, "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+        p = cli_run([cli, "run", tmp, "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=120, cwd=os.path.dirname(cli) or None)
         res = json.loads(p.stdout)
         res = res.get("results", res) if isinstance(res, dict) else res
@@ -1692,7 +1724,7 @@ def _cli_json(cli, args, cmds):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump({"commands": cmds}, fh)
-        p = subprocess.run([cli, args[0], tmp] + list(args[1:]), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        p = cli_run([cli, args[0], tmp] + list(args[1:]), capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=LOCKSTEP_TIMEOUT_S, cwd=os.path.dirname(cli) or None)
         txt = (p.stdout or "").strip()
         if not txt[:1] in ("{", "["):
@@ -1803,6 +1835,10 @@ class Session(object):
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                      cwd=os.path.dirname(cli) or None)
         self.buf, self.rid = b"", 0
+        self.builds, self.mem_checked = 0, time.time()
+        self.memory_peak, self.memory_killed = 0, None
+        if SESSION_MAX_BYTES:
+            threading.Thread(target=self._watch_memory, daemon=True).start()
         # Windows' select() takes sockets only: on a pipe it fails with "OSError: [WinError 10093]
         # Either the application has not called WSAStartup", so every check fell back to `eval`.
         # There a thread reads the pipe into a queue and rpc() waits on the queue instead.
@@ -1825,10 +1861,28 @@ class Session(object):
 
     def close(self):
         try:
-            self.proc.kill()
+            kill_tree(self.proc)   # on Windows the session itself is a child of the CLI
+            self.proc.stdin.close()
             self.proc.wait(timeout=10)
         except Exception:
             pass
+
+    def _watch_memory(self):
+        """The limit between checks (_session_too_big) cannot stop a session that grows within one
+        check or before it has done SESSION_MIN_BUILDS of them: on one design a session went from
+        nothing to 38 GB in 45 minutes. So while it runs, its memory is looked at here too, and past
+        twice the limit it is ended. The check waiting on it then fails, and the steps fall back to
+        `eval`, a new process per check."""
+        while self.proc.poll() is None:
+            time.sleep(SESSION_MEM_EVERY_S / 2)
+            used = tree_memory(self.proc.pid)
+            if not used or self.proc.poll() is not None:
+                continue
+            self.memory_peak = max(self.memory_peak, used)
+            if SESSION_MAX_BYTES and used > 2 * SESSION_MAX_BYTES:
+                self.memory_killed = used
+                kill_tree(self.proc)
+                return
 
     def _pump(self):
         """Windows only: move the session's output into self.chunks; b"" when it ends."""
@@ -2015,21 +2069,98 @@ def end_session():
         s.close()
 
 
+SESSION_MAX_BYTES = None     # set in main(): --session-max-gb, or a share of the machine's memory
+SESSION_MEM_EVERY_S = 60     # how often a session's memory is looked at
+SESSION_MIN_BUILDS = 20      # checks a session gets after a start before it may be restarted
+
+
+def physical_memory():
+    """-> bytes of RAM, or None"""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong)] + \
+                           [(n, ctypes.c_ulonglong) for n in ("total", "avail", "page_total", "page_avail",
+                                                              "virt_total", "virt_avail", "ext_avail")]
+            m = MemoryStatus()
+            m.dwLength = ctypes.sizeof(MemoryStatus)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+                return m.total
+            return None
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except Exception:
+        return None
+
+
+def tree_memory(pid):
+    """-> bytes held by a process and its children (Windows: private bytes, which also counts
+    what was paged out; elsewhere resident size), or None"""
+    try:
+        if os.name == "nt":
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "Get-CimInstance Win32_Process -Filter \"ProcessId={0} or ParentProcessId={0}\" "
+                 "| ForEach-Object {{ $_.PrivatePageCount }}".format(int(pid))],
+                capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL).stdout
+            return sum(int(x) for x in out.split() if x.isdigit())
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss="], capture_output=True, text=True,
+                             timeout=30).stdout
+        total = 0
+        for line in out.splitlines():
+            p = line.split()
+            if len(p) == 3 and str(pid) in (p[0], p[1]):
+                total += int(p[2]) * 1024
+        return total
+    except Exception:
+        return None
+
+
+def _session_too_big(s, st):
+    """A session keeps everything it was asked to do (undo history): on a large assembly it
+    grew past 39 GB on a 64 GB machine before the system began to kill processes. Past the
+    limit it is ended; the next check starts a fresh one, which costs one replay of the script
+    and changes no result."""
+    if not SESSION_MAX_BYTES or s.builds < SESSION_MIN_BUILDS or \
+            time.time() - s.mem_checked < SESSION_MEM_EVERY_S:
+        return False
+    s.mem_checked = time.time()
+    used = tree_memory(s.proc.pid)
+    if not used:
+        return False
+    st["session_memory_peak_gb"] = round(max(st.get("session_memory_peak_gb", 0), used / 2 ** 30), 2)
+    if used <= SESSION_MAX_BYTES:
+        return False
+    st["session_memory_restarts"] = st.get("session_memory_restarts", 0) + 1
+    return True
+
+
 def _lockstep_session(cli, cmds):
     """-> (bodies, None), (None, error), or None when the session could not do it"""
     tid = threading.get_ident()
     try:
         s = lockstep_sessions.get(tid)
+        if s is not None and _session_too_big(s, lockstep_stats.setdefault(tid, {})):
+            end_session()
+            s = None
         if s is None:
             s = lockstep_sessions[tid] = Session(cli)
+        s.builds += 1
         bodies, tl, err = s.build(cmds)
+        if s.memory_peak:
+            st = lockstep_stats.setdefault(tid, {})
+            st["session_memory_peak_gb"] = round(max(st.get("session_memory_peak_gb", 0), s.memory_peak / 2 ** 30), 2)
         if err:
             return None, err.splitlines()[0][:300] if err.strip() else "no output"
         lockstep_timeline[tid] = tl
         return [b for b in bodies if b.get("measured_by") != "mesh"], None
     except Exception as e:
+        s = lockstep_sessions.get(tid)
         end_session()
         st = lockstep_stats.setdefault(tid, {})
+        if s is not None and s.memory_killed:
+            st["session_memory_kills"] = st.get("session_memory_kills", 0) + 1
         st["session_failed"] = st.get("session_failed", 0) + 1
         st["session_error"] = "{}: {}".format(type(e).__name__, e)[:200]
         return None
@@ -2917,7 +3048,7 @@ def verify(cli, script_path):
     # The CLI runs from its own directory, so the script must be addressed absolutely.
     script_path = os.path.abspath(script_path)
     try:
-        p = subprocess.run([cli, "eval", script_path], capture_output=True, text=True, encoding="utf-8", errors="replace",
+        p = cli_run([cli, "eval", script_path], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=VERIFY_TIMEOUT_S, cwd=os.path.dirname(cli) or None)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "timeout"}
@@ -3114,7 +3245,7 @@ def geometry_fallback(timeline_path, out_path, report, cli, export_step=None):
         rec["error"] = v.get("error")
     else:
         try:
-            subprocess.run([cli, "run", os.path.abspath(geo_json), "--save", os.path.abspath(geo_sc),
+            cli_run([cli, "run", os.path.abspath(geo_json), "--save", os.path.abspath(geo_sc),
                             "--quiet"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
                            cwd=os.path.dirname(cli) or None)
         except Exception as e:
@@ -3220,6 +3351,9 @@ def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None
         json.dump(script, fh, indent=2)
     with open(os.path.splitext(out_path)[0] + ".coverage.json", "w", encoding="utf-8") as fh:
         json.dump(report, fh, indent=2)
+    # The step-by-step checks are over: free the session's design (gigabytes for a large
+    # assembly) before verify and the save load the whole script once more.
+    end_session()
 
     if do_verify:
         report["verify"] = verify(cli, out_path)
@@ -3232,14 +3366,14 @@ def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None
                 # Crosslink 2026-11-16: --results instead of --quiet: file.insert_step answers
                 # with warnings (a body imported as surfaces, a body left out and why), which
                 # are SolidCraft's own reasons for an import that differs from Fusion.
-                r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save", os.path.abspath(sc_path),
+                r = cli_run([cli, "run", os.path.abspath(out_path), "--save", os.path.abspath(sc_path),
                                     "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
                                    cwd=os.path.dirname(cli) or None)
                 if r.returncode != 0 and not os.path.exists(sc_path):
                     # SolidCraft writes nothing when a feature fails on replay; keep the design
                     # anyway (the bodies are what was measured) and say so in the report.
                     report["sc_replay_errors"] = (r.stderr or "").strip()[:800]
-                    r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save",
+                    r = cli_run([cli, "run", os.path.abspath(out_path), "--save",
                                         os.path.abspath(sc_path), "--results", "--allow-errors"],
                                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
                                        cwd=os.path.dirname(cli) or None)
@@ -3339,7 +3473,7 @@ def utf8_output():
 
 
 def main():
-    global LOCKSTEP_TIMEOUT_S, VERIFY_TIMEOUT_S
+    global LOCKSTEP_TIMEOUT_S, VERIFY_TIMEOUT_S, SESSION_MAX_BYTES
     ap = argparse.ArgumentParser()
     ap.add_argument("input", help=".timeline.json file, or a folder with --all")
     ap.add_argument("-o", "--out", default=None)
@@ -3358,6 +3492,10 @@ def main():
     ap.add_argument("--verify-timeout", type=int, default=VERIFY_TIMEOUT_S, metavar="SECONDS",
                     help="longest a build check may take, for the final build and for each step "
                          "(default %(default)s). Raise it for big assemblies or a slow machine.")
+    ap.add_argument("--session-max-gb", type=float, default=None, metavar="GB",
+                    help="restart a step-by-step session whose SolidCraft process holds more than "
+                         "this (default: the machine's memory / (2 x (jobs + 1)), 16 GB on 64 GB "
+                         "with one job; 0 = no limit). One that grows past twice this while it works is ended.")
     ap.add_argument("--no-retry", action="store_true",
                     help="with --all: do not try designs that timed out again one at a time")
     ap.add_argument("--full", action="store_true",
@@ -3366,6 +3504,11 @@ def main():
     args = ap.parse_args()
 
     LOCKSTEP_TIMEOUT_S = VERIFY_TIMEOUT_S = max(1, args.verify_timeout)
+    if args.session_max_gb is not None:
+        SESSION_MAX_BYTES = int(args.session_max_gb * 2 ** 30) or None
+    else:
+        ram = physical_memory()
+        SESSION_MAX_BYTES = int(ram / (2 * (max(1, args.jobs) + 1))) if ram else None
 
     if args.verify and not os.path.exists(args.cli):
         sys.exit("solidcraft-cli not found at {}".format(args.cli))
