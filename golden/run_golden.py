@@ -151,9 +151,61 @@ def case_constrained_sketch():
     return doc, W * H * T, 2
 
 
+def case_sweep_path():
+    W, H, L = 10.0, 6.0, 20.0
+    profile = sketch_rect(W, H, name="Profile", x0=-W / 2, y0=-H / 2)
+    profile["plane"] = {"name": "XZ"}
+    path = {"name": "Path", "plane": {"name": "XY"},
+            "curves": [{"type": "line", "construction": False,
+                        "start": [0, 0], "end": [0, L], "token": "path-line"}],
+            "constraints": [], "dimensions": [], "profile_count": 0}
+    doc = design("SweepPath", [], [
+        {"index": 0, "name": "Profile", "entity": "Sketch", "suppressed": False,
+         "sketch": profile},
+        {"index": 1, "name": "Path", "entity": "Sketch", "suppressed": False,
+         "sketch": path},
+        {"index": 2, "name": "Sweep1", "entity": "SweepFeature", "suppressed": False,
+         "operation": 3, "profiles": [{"sketch": "Profile", "point": [0, 0],
+                                        "area_mm2": W * H}],
+         "x": {"props": {"type": "SweepFeature", "orientation": 1,
+                         "isDirectionFlipped": False, "guideSurfaces": {"items": []},
+                         "profileScaling": 0, "taperAngle": {"value": 0},
+                         "twistAngle": {"value": 0}},
+               "inputs": {"path": {"items": [{"entity": {
+                   "_": "sketch_entity", "type": "SketchLine",
+                   "sketch": "Path", "token": "path-line"}}]}}}}])
+    return doc, W * H * L, 3
+
+
+def case_sweep_spline():
+    W, H, L = 10.0, 6.0, 20.0
+    profile = sketch_rect(W, H, name="Profile", x0=-W / 2, y0=-H / 2)
+    profile["plane"] = {"name": "XZ"}
+    path = {"name": "Path", "plane": {"name": "XY"},
+            "curves": [{"type": "control_spline", "construction": False,
+                        "samples": [[0, 0], [0, L / 2], [0, L]], "token": "path-spline"}],
+            "constraints": [], "dimensions": [], "profile_count": 0}
+    doc = design("SweepSpline", [], [
+        {"index": 0, "name": "Profile", "entity": "Sketch", "suppressed": False,
+         "sketch": profile},
+        {"index": 1, "name": "Path", "entity": "Sketch", "suppressed": False,
+         "sketch": path},
+        {"index": 2, "name": "Sweep1", "entity": "SweepFeature", "suppressed": False,
+         "operation": 3, "profiles": [{"sketch": "Profile", "point": [0, 0],
+                                        "area_mm2": W * H}],
+         "x": {"props": {"type": "SweepFeature", "orientation": 1,
+                         "isDirectionFlipped": False, "guideSurfaces": {"items": []},
+                         "profileScaling": 0, "taperAngle": {"value": 0},
+                         "twistAngle": {"value": 0}},
+               "inputs": {"path": {"items": [{"entity": {
+                   "_": "sketch_entity", "type": "SketchControlPointSpline",
+                   "sketch": "Path", "token": "path-spline"}}]}}}}])
+    return doc, W * H * L, 3
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
-         case_constrained_sketch]
+         case_constrained_sketch, case_sweep_path, case_sweep_spline]
 
 
 def run(cmd):
