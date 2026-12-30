@@ -23,6 +23,7 @@ import json
 import re
 import os
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -220,8 +221,8 @@ def emit_sketch(step, out, ctx):
     # circles, a1 for arcs -- and addresses their points as "l1.start", "c1.center". Counting
     # as we emit therefore tells us the id of every curve without having to read anything back,
     # which is what lets a constraint be written in the same script that creates its operands.
-    seq = {"line": 0, "circle": 0, "arc": 0}
-    prefix = {"line": "l", "circle": "c", "arc": "a"}
+    seq = {"line": 0, "circle": 0, "arc": 0, "spline": 0, "ellipse": 0}
+    prefix = {"line": "l", "circle": "c", "arc": "a", "spline": "s", "ellipse": "e"}
     ids = {}  # Fusion entity token -> SolidCraft curve id
 
     for c in curves:
@@ -275,11 +276,20 @@ def emit_sketch(step, out, ctx):
             else:
                 raise ValueError("no mapping")
             made += 1
-            if kind in seq:
+            curve_id = None
+            if kind in ("fitted_spline", "fixed_spline", "control_spline", "conic"):
+                seq["spline"] += 1
+                curve_id = "s{}".format(seq["spline"])
+            elif kind == "ellipse":
+                seq["ellipse"] += 1
+                seq["line"] += 2
+                curve_id = "e{}".format(seq["ellipse"])
+            elif kind in seq:
                 seq[kind] += 1
-                tok = c.get("token")
-                if tok:
-                    ids[tok] = "{}{}".format(prefix[kind], seq[kind])
+                curve_id = "{}{}".format(prefix[kind], seq[kind])
+            tok = c.get("token")
+            if tok and curve_id:
+                ids[tok] = curve_id
         except Exception as e:
             unsupported[kind] = unsupported.get(kind, 0) + 1
             del e
@@ -289,6 +299,7 @@ def emit_sketch(step, out, ctx):
             ", ".join("{}x{}".format(v, k) for k, v in unsupported.items()) or "empty"))
 
     ctx["sketches"].add(sk.get("name"))
+    ctx.setdefault("sketch_curve_ids", {})[sk.get("name")] = ids
     ctx.setdefault("fusion_frames", {})[sk.get("name")] = plane_frame(sk)
     ctx.setdefault("curve_bounds", {})[sk.get("name")] = curve_bounds(curves)
     ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
@@ -538,6 +549,13 @@ def profiles_param(step, ctx):
         idx = match_profiles(profs, ctx)
         if idx:
             return idx
+    for name in wanted:
+        found = target_profiles(name, ctx)
+        if found == []:
+            raise Skip("sketch {} has no readable profiles".format(name))
+        requested = sum(1 for p in profs if p.get("sketch") == name)
+        if found and len(found) < requested:
+            raise Skip("sketch {} has fewer profiles than recorded".format(name))
     pts = [{"point": q} for q in (profile_point(p, ctx) for p in profs) if q]
     return pts or "all"
 
@@ -564,12 +582,19 @@ def emit_extrude(step, out, ctx):
 def _emit_extrude_one(step, out, ctx):
     d = expr(step.get("distance"))
     to = step.get("to_point")
-    if not d and not to:
+    extent = step.get("extent_definition")
+    # Fusion's "Through all" extent carries neither a distance nor a target: the extrude runs on
+    # until it has passed through every body, and the engine's through_all says the same.
+    through_all = (not d and not to
+                   and extent in ("ThroughAllExtentDefinition", "AllExtentDefinition"))
+    if not d and not to and not through_all:
         raise Skip("no distance expression and no target ({})".format(
-            step.get("extent_definition") or "unknown extent"))
+            extent or "unknown extent"))
 
     if d:
         params = {"distance": d}
+    elif through_all:
+        params = {"through_all": True}
     else:
         # "To object": the extrude runs until it meets something. Saying where that something is
         # keeps the intent -- it still lands on the face rather than near where the face was.
@@ -589,6 +614,7 @@ def _emit_extrude_one(step, out, ctx):
             got = (ctx.get("names") or {}).get(owners.pop())
             if got:
                 params["face_body"] = got
+        _set_targets(params, step, ctx)
     elif not step.get("profiles"):
         # Without a recorded profile the extrude would take whatever sketch came last: in run 6
         # none of the 171 such extrudes came out right. It is a face of the body that Fusion
@@ -596,6 +622,7 @@ def _emit_extrude_one(step, out, ctx):
         raise Skip("extrude starts from a face of the body, which was not recorded")
     else:
         params.update({"profiles": profiles_param(step, ctx), "operation": op_of(step)})
+        _set_targets(params, step, ctx)
     if ctx.get("use_sketch"):
         params["sketch"] = ctx.pop("use_sketch")
     if "profiles" in params and params.get("profiles") is None:
@@ -604,7 +631,13 @@ def _emit_extrude_one(step, out, ctx):
     if t and not str(t).startswith("0"):
         params["taper"] = t
     if str(step.get("extent_type")) == "2" or step.get("is_symmetric") in (True, "True"):
+        # Crosslink 2026-12-11: a symmetric Fusion extrude's own distance is what each side
+        # measures, same as typed into the dialog -- the engine's default instead splits that
+        # one number in half between the two sides, quietly halving the solid's whole thickness.
+        # A real design's Extrude22 (the symmetric depth of a hinge knuckle) built at half its
+        # true volume this way, matched to Fusion's recorded delta only at the doubled figure.
         params["direction"] = "symmetric"
+        params["convention"] = "legacy_per_side"
     d2 = expr(step.get("distance_two"))
     if d2:
         params["distance2"] = d2
@@ -642,6 +675,75 @@ def _only_body(step, ctx):
     if name in (ctx.get("groups") or {}):
         return None
     return (ctx.get("names") or {}).get(name)
+
+
+def _set_targets(params, step, ctx):
+    """Restrict a join/cut/intersect extrude to the bodies Fusion actually joined it with.
+
+    Without `targets`, `solid.extrude`'s join/cut/intersect takes every body the new volume
+    touches on each rebuild. Fusion instead keeps its own participant list (a Join From Face's
+    body, or the bodies shown when the feature ran) -- two bodies can touch without Fusion
+    joining them into one, which a default-to-every-touching-body extrude gets wrong (Crosslink
+    2026-12-10: Extrude4 of a real design merged two always-separate bodies into one).
+    """
+    if op_of(step) not in ("join", "cut", "intersect"):
+        return
+    x = step.get("x") or {}
+    bs = x.get("bodies") or []
+    fusion_bodies = ctx.get("fusion_bodies") or []
+    fusion_names = {b.get("name") for b in fusion_bodies}
+    names = ctx.get("names") or {}
+    pairs = getattr(names, "pairs", None) or []
+    groups = ctx.get("groups") or {}
+    after_by_name = {}
+    for b in step.get("bodies_after") or []:
+        after_by_name.setdefault(b.get("name"), []).append(b)
+    before_by_name = {}
+    for i, fb in enumerate(fusion_bodies):
+        before_by_name.setdefault(fb.get("name"), []).append(i)
+    targets = []
+    for b in bs:
+        name = b.get("name")
+        if not name or name in groups or name not in fusion_names:
+            continue
+        got = names.get(name)
+        before = before_by_name.get(name) or []
+        if len(before) > 1:
+            # Fusion can have two bodies of one name (a split leaves "Top Cover" and "Top
+            # Cover"); `names[name]` then stands for whichever was paired last, which is not
+            # always the one this step names. `x.bodies` carries this participant's own volume
+            # after the step, which matches one entry of `bodies_after`'s own same-named group
+            # at the same position its body holds among Fusion's bodies before the step
+            # (Crosslink 2026-12-10: Extrude21 of a real design joined into the wrong one).
+            after = after_by_name.get(name) or []
+            bv = b.get("volume_mm3")
+            k = next((j for j, ab in enumerate(after)
+                      if bv is not None and ab.get("volume_mm3") is not None
+                      and abs(ab["volume_mm3"] - bv) <= max(1e-6, 1e-6 * abs(bv))), None)
+            if k is not None and k < len(before):
+                pr = pairs[before[k]] if before[k] < len(pairs) else None
+                if pr:
+                    got = pr[0]
+        if got and got not in targets:
+            targets.append(got)
+    # Crosslink 2026-12-11: Fusion's own participant list names only the body a Join From Face
+    # or Join From Sketch started on; a join whose new volume also reaches another body, not
+    # named there, still absorbs it -- that other body is simply gone from `bodies_after`. Left
+    # out of `targets`, our rebuild's explicit list stops short of it, and it sits apart,
+    # forgotten, for the rest of the design (a real design's Extrude22, a hinge pin's knuckle,
+    # left three of its four repeats this way, each an untouched body of its own ever after).
+    # Only once `targets` already restricts the join to a named participant: with none named at
+    # all, the engine's own default -- every body the new volume touches -- is already right.
+    if targets:
+        after_names = {b.get("name") for b in step.get("bodies_after") or []}
+        for i, fbody in enumerate(fusion_bodies):
+            if fbody.get("name") in after_names or i >= len(pairs):
+                continue
+            for g in pairs[i] or []:
+                if g and g not in targets:
+                    targets.append(g)
+    if targets:
+        params["targets"] = targets
 
 
 def emit_fillet(step, out, ctx):
@@ -819,6 +921,221 @@ def emit_revolve(step, out, ctx):
         params["direction"] = "symmetric"
     out.append({"command": "solid.revolve", "params": params})
     return {"axis": name}
+
+
+def _flag(value):
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "1", "yes")
+    return bool(value)
+
+
+def emit_thread(step, out, ctx):
+    x = _x(step)
+    props = x.get("props") or {}
+    thread = step.get("thread") or {}
+    full = thread.get("full_length", props.get("isFullLength"))
+    if not _flag(full):
+        raise Skip("partial thread length or start location is not mapped")
+    cylinders = [f for f in x.get("faces") or []
+                 if (f.get("surface") or {}).get("type") == "Cylinder"
+                 and f.get("point") and f.get("body")]
+    if not cylinders:
+        raise Skip("thread has no recorded cylindrical face")
+    faces = []
+    for face in cylinders:
+        body = face["body"]
+        if (ctx.get("groups") or {}).get(body):
+            raise Skip("thread face body has several rebuilt lumps")
+        faces.append({"body": sc_body(body, ctx), "point": face["point"]})
+    designation = thread.get("designation") or (props.get("threadInfo") or {}).get("threadDesignation")
+    if not designation:
+        raise Skip("thread has no designation")
+    if "isRightHanded" not in props:
+        raise Skip("thread handedness is not recorded")
+    params = {"faces": faces, "designation": designation,
+              "modeled": _flag(props.get("isModeled")),
+              "hand": "right" if _flag(props.get("isRightHanded")) else "left"}
+    thread_class = thread.get("class") or (props.get("threadInfo") or {}).get("threadClass")
+    if thread_class:
+        params["class"] = thread_class
+    if len(faces) == 1:
+        params["single_face_selection"] = True
+    out.append({"command": "solid.thread", "params": params})
+    return {"faces": len(faces), "designation": designation}
+
+
+def emit_cut_paste_body(step, out, ctx):
+    x = _x(step)
+    if not (x.get("inputs") or {}).get("sourceBody"):
+        raise Skip("cut/paste body has no recorded source body")
+    return emit_state_step(step, out, ctx)
+
+
+def emit_snapshot(step, out, ctx):
+    after = step.get("bodies_after")
+    previous = ctx.get("fusion_bodies")
+    if isinstance(after, list) and previous is not None:
+        same = len(after) == len(previous) and all(
+            a.get("name") == b.get("name") and _sig(a) == _sig(b)
+            for a, b in zip(after, previous))
+        if same:
+            return {"carried": True}
+    if (step.get("state_step") or {}).get("file"):
+        return emit_state_step(step, out, ctx)
+    raise Skip("snapshot has no matching preceding state or exported state")
+
+
+def _profile_with_point(profile):
+    p = dict(profile)
+    if not p.get("point") and p.get("centroid_raw"):
+        c = p["centroid_raw"]
+        if len(c) >= 2:
+            p["point"] = c[:2]
+    return p
+
+
+def _sweep_path(step, ctx):
+    x = _x(step)
+    items = ((x.get("inputs") or {}).get("path") or {}).get("items") or []
+    if not items:
+        raise Skip("sweep has no recorded path")
+    flipped = bool((x.get("props") or {}).get("isDirectionFlipped"))
+    if all((item.get("entity") or {}).get("_") == "sketch_entity" for item in items):
+        ids = ctx.get("sketch_curve_ids") or {}
+        path = []
+        for item in items:
+            entity = item.get("entity") or {}
+            sketch, token = entity.get("sketch"), entity.get("token")
+            curve = (ids.get(sketch) or {}).get(token)
+            if not curve or sketch not in ctx.get("sc_sketch", {}):
+                raise Skip("sweep path curve was not translated")
+            path.append((sketch, curve))
+        sketches = {sketch for sketch, _ in path}
+        if len(sketches) != 1:
+            raise Skip("sweep path spans several sketches")
+        if flipped:
+            path.reverse()
+        return {"path_sketch": ctx["sc_sketch"][next(iter(sketches))],
+                "path": [curve for _, curve in path]}
+    if all((item.get("entity") or {}).get("_") == "edge" for item in items):
+        edges = [(item.get("entity") or {}).get("edge") or {} for item in items]
+        bodies = {edge.get("body") for edge in edges}
+        if len(bodies) != 1 or None in bodies:
+            raise Skip("sweep path does not name one body")
+        points = [edge.get("point") for edge in edges]
+        if not all(points):
+            raise Skip("sweep path edge has no point")
+        if flipped:
+            points.reverse()
+        return {"path_body": sc_body(next(iter(bodies)), ctx), "path_edges": points}
+    raise Skip("sweep path mixes unsupported entity types")
+
+
+def _zero_param(value):
+    if not value:
+        return True
+    if isinstance(value, dict):
+        if value.get("value") not in (None, 0, 0.0):
+            return False
+        expression = (value.get("expression") or "").strip()
+        return not expression or re.fullmatch(
+            r"0(?:\.0+)?(?:\s*(?:mm|cm|m|deg|rad|°))?", expression) is not None
+    return not value
+
+
+def emit_sweep(step, out, ctx):
+    x = _x(step)
+    if (step.get("state_step") or {}).get("unchanged"):
+        after = step.get("bodies_after")
+        previous = ctx.get("fusion_bodies")
+        if isinstance(after, list) and isinstance(previous, list) and len(after) == len(previous) and all(
+                a.get("name") == b.get("name") and _sig(a) == _sig(b)
+                for a, b in zip(after, previous)):
+            raise Skip("sweep changes no solid body in Fusion")
+    props = x.get("props") or {}
+    if props.get("orientation") != 1:
+        raise Skip("sweep orientation is not recorded as perpendicular")
+    if (props.get("guideSurfaces") or {}).get("items"):
+        raise Skip("sweep guide surfaces are not mapped")
+    if not _zero_param(props.get("profileScaling")):
+        raise Skip("sweep profile scaling is not mapped")
+    if not _zero_param(props.get("taperAngle")) or not _zero_param(props.get("twistAngle")):
+        raise Skip("sweep taper or twist is not mapped")
+    profiles = step.get("profiles") or []
+    if not profiles:
+        profile = (x.get("inputs") or {}).get("profile") or props.get("profile")
+        profiles = [profile] if isinstance(profile, dict) else []
+    if not profiles:
+        raise Skip("sweep has no readable profile")
+    profiles = [_profile_with_point(p) for p in profiles]
+    names = {p.get("sketch") for p in profiles if isinstance(p, dict)}
+    if len(names) != 1 or None in names:
+        raise Skip("sweep does not name one profile sketch")
+    name = next(iter(names))
+    if name not in ctx.get("sketches", set()) or name not in ctx.get("sc_sketch", {}):
+        raise Skip("sweep needs sketch {}, which was not translated".format(name))
+    if any(not p.get("point") and not p.get("centroid_model") for p in profiles):
+        raise Skip("sweep profile has no pick")
+    ctx.pop("use_sketch", None)
+    selected = profiles_param({"profiles": profiles}, ctx)
+    sketch = ctx.get("use_sketch") or ctx["sc_sketch"][name]
+    ctx.pop("use_sketch", None)
+    params = _sweep_path(step, ctx)
+    params.update({"sketch": sketch, "operation": op_of(step, "new")})
+    if selected not in (None, "all"):
+        params["profiles"] = selected
+    out.append({"command": "solid.sweep", "params": params})
+    return {"profiles": len(profiles)}
+
+
+def _loft_section_param(section, ctx):
+    entity = section.get("entity") or {}
+    profiles = [entity] if entity.get("_") == "profile" else (entity.get("items") or [])
+    if not profiles:
+        raise Skip("loft section has no readable profile")
+    names = {p.get("sketch") for p in profiles if isinstance(p, dict)}
+    if len(names) != 1 or None in names:
+        raise Skip("loft section does not name one sketch")
+    name = next(iter(names))
+    if name not in ctx.get("sketches", set()) or name not in ctx.get("sc_sketch", {}):
+        raise Skip("loft needs sketch {}, which was not translated".format(name))
+    normalized = []
+    for profile in profiles:
+        p = _profile_with_point(profile)
+        if not p.get("point") and not p.get("centroid_model"):
+            raise Skip("loft section has no profile pick")
+        normalized.append(p)
+    ctx.pop("use_sketch", None)
+    selected = profiles_param({"profiles": normalized}, ctx)
+    sketch = ctx.get("use_sketch") or ctx["sc_sketch"][name]
+    ctx.pop("use_sketch", None)
+    result = {"sketch": sketch}
+    if selected not in (None, "all"):
+        result["profiles"] = selected
+    return result
+
+
+def emit_loft(step, out, ctx):
+    x = _x(step)
+    props = x.get("props") or {}
+    if props.get("isSolid") is False:
+        raise Skip("surface loft is not mapped")
+    if (props.get("centerLineOrRails") or {}).get("items"):
+        raise Skip("loft rails and centerlines are not mapped")
+    if props.get("connectors") or props.get("loftConnectors"):
+        raise Skip("loft connectors are not mapped")
+    sections = ((x.get("inputs") or {}).get("loftSections") or
+                props.get("loftSections") or {}).get("items") or []
+    if len(sections) < 2:
+        raise Skip("loft has fewer than two recorded sections")
+    emitted = []
+    for section in sections:
+        if (section.get("endCondition") or {}).get("type") != "LoftFreeEndCondition":
+            raise Skip("loft end condition is not mapped")
+        emitted.append(_loft_section_param(section, ctx))
+    out.append({"command": "solid.loft", "params": {
+        "sections": emitted, "operation": op_of(step, "new")}})
+    return {"sections": len(emitted)}
 
 
 def emit_offset_faces(step, out, ctx):
@@ -1132,6 +1449,32 @@ def emit_remove(step, out, ctx):
     return {"bodies": names}
 
 
+def emit_delete_face(step, out, ctx):
+    """Fusion's Delete Face: the recorded faces go, and the neighbours heal across the gap.
+    The engine's face.delete heals by default, the same way; the recorded points pick the faces,
+    as everywhere here, and the body they were recorded on names it where that body is known."""
+    x = _x(step)
+    faces = x.get("faces") or []
+    if not faces:
+        raise Skip("delete face has no recorded faces ({} faces on the body)".format(
+            x.get("face_count", "?")))
+    count = x.get("face_count")
+    if isinstance(count, int) and count != len(faces):
+        raise Skip("only {} of {} faces were recorded".format(len(faces), count))
+    groups = {}
+    for f in faces:
+        if not (isinstance(f, dict) and f.get("point")):
+            raise Skip("a face to delete has no point on it")
+        groups.setdefault(f.get("body"), []).append(f["point"])
+    for body_name, pts in groups.items():
+        params = {"faces": pts}
+        got = (ctx.get("names") or {}).get(body_name) if body_name else None
+        if got:
+            params["body"] = got
+        out.append({"command": "face.delete", "params": params})
+    return {"faces": len(faces)}
+
+
 def emit_scale(step, out, ctx):
     x = _x(step)
     p, ins = x.get("props") or {}, x.get("inputs") or {}
@@ -1379,15 +1722,131 @@ def _plane_of(v):
     return None
 
 
+def _mirror_source_names(step, ctx):
+    x = _x(step)
+    ins = x.get("inputs") or {}
+    ie = ins.get("inputEntities") or (x.get("props") or {}).get("inputEntities")
+    if not isinstance(ie, dict):
+        return _body_names(ie)
+    if ie.get("_") == "object":
+        items = [ie]
+    else:
+        items = ie.get("items")
+    if items is None:
+        return _body_names(ie)
+    if ie.get("count", 0) > len(items):
+        raise Skip("selection of {} entities is larger than what was recorded".format(ie["count"]))
+    records = ctx.get("timeline") or {}
+    names = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise Skip("selection holds an unreadable entity")
+        kind = item.get("_")
+        if kind == "body":
+            candidates = [(item.get("body") or {}).get("name")]
+        elif kind == "object":
+            index = item.get("timeline_index")
+            source = records.get(index)
+            if source is None:
+                raise Skip("mirror input feature {} has no recorded timeline step".format(
+                    item.get("name") or index))
+            bodies = (source.get("x") or {}).get("bodies") or []
+            if not bodies:
+                raise Skip("mirror input feature {} has no recorded bodies".format(
+                    item.get("name") or index))
+            candidates = [b.get("name") for b in bodies]
+        else:
+            raise Skip("selection holds {} rather than bodies".format(
+                kind or item.get("type") or item))
+        for name in candidates:
+            if name and name not in names:
+                names.append(name)
+    if not names:
+        raise Skip("mirror has no recorded bodies")
+    return names
+
+
+def _mirror_source_bodies(step, ctx):
+    x = _x(step)
+    ins = x.get("inputs") or {}
+    ie = ins.get("inputEntities") or (x.get("props") or {}).get("inputEntities")
+    if not isinstance(ie, dict):
+        return []
+    items = [ie] if ie.get("_") == "object" else ie.get("items")
+    if items is None:
+        return []
+    records = ctx.get("timeline") or {}
+    bodies = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("_") == "body":
+            body = item.get("body") or {}
+            if body:
+                bodies.append(body)
+        elif item.get("_") == "object":
+            source = records.get(item.get("timeline_index")) or {}
+            bodies.extend((source.get("x") or {}).get("bodies") or [])
+    return bodies
+
+
+def _bbox_crosses_plane(bbox, plane):
+    if isinstance(bbox, dict):
+        lo, hi = bbox.get("min"), bbox.get("max")
+    else:
+        try:
+            lo, hi = bbox[0], bbox[1]
+        except (TypeError, IndexError):
+            return False
+    origin = plane.get("origin") or [0, 0, 0]
+    normal = plane.get("normal") or [0, 1, 0]
+    if isinstance(origin, dict):
+        origin = origin.get("mm") or origin.get("point") or origin.get("v")
+    if isinstance(normal, dict):
+        normal = normal.get("v") or normal.get("vector")
+    try:
+        origin = [float(v) for v in origin]
+        normal = [float(v) for v in normal]
+        lo = [float(v) for v in lo]
+        hi = [float(v) for v in hi]
+    except (TypeError, ValueError):
+        return False
+    if len(origin) != 3 or len(normal) != 3 or len(lo) != 3 or len(hi) != 3:
+        return False
+    length = math.sqrt(sum(v * v for v in normal))
+    if length < 1e-12:
+        return False
+    normal = [v / length for v in normal]
+    offset = sum(origin[i] * normal[i] for i in range(3))
+    min_dot = sum((lo[i] if normal[i] >= 0 else hi[i]) * normal[i] for i in range(3))
+    max_dot = sum((hi[i] if normal[i] >= 0 else lo[i]) * normal[i] for i in range(3))
+    return min_dot + 1e-6 < offset < max_dot - 1e-6
+
+
+def _mirror_should_combine(step, ctx):
+    props = _x(step).get("props") or {}
+    if props.get("isCombine"):
+        return True
+    ins = _x(step).get("inputs") or {}
+    plane = _plane_of(ins.get("mirrorPlane")) or _plane_of(props.get("mirrorPlane"))
+    if not plane:
+        return False
+    bodies = _mirror_source_bodies(step, ctx)
+    if not bodies:
+        return False
+    return all(_bbox_crosses_plane(body.get("bbox_mm") or body.get("bbox"), plane)
+               for body in bodies)
+
+
 def emit_mirror(step, out, ctx):
     x = _x(step)
     ins = x.get("inputs") or {}
-    names = _body_names(ins.get("inputEntities"))
+    names = _mirror_source_names(step, ctx)
     plane = _plane_of(ins.get("mirrorPlane")) or _plane_of((x.get("props") or {}).get("mirrorPlane"))
     if not names or not plane:
         raise Skip("mirror has no recorded bodies or plane")
     params = {"bodies": [b for n in names for b in sc_bodies(n, ctx)], "plane": plane}
-    if (x.get("props") or {}).get("isCombine"):
+    if _mirror_should_combine(step, ctx):
         params["combine"] = True
     out.append({"command": "solid.mirror", "params": params})
     return {"bodies": names}
@@ -1799,9 +2258,13 @@ class Session(object):
 
     def __init__(self, cli):
         self.cli = cli
+        self._closed = False
+        popen_options = {}
+        if os.name != "nt":
+            popen_options["start_new_session"] = True
         self.proc = subprocess.Popen([cli, "mcp", "--headless", "--allow-any-path"], stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     cwd=os.path.dirname(cli) or None)
+                                     cwd=os.path.dirname(cli) or None, **popen_options)
         self.buf, self.rid = b"", 0
         # Windows' select() takes sockets only: on a pipe it fails with "OSError: [WinError 10093]
         # Either the application has not called WSAStartup", so every check fell back to `eval`.
@@ -1811,11 +2274,15 @@ class Session(object):
             import queue
             self.chunks = queue.Queue()
             threading.Thread(target=self._pump, daemon=True).start()
-        self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
-                                "clientInfo": {"name": "crosslink-translator", "version": "1"}})
-        self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode() + b"\n")
-        self.proc.stdin.flush()
-        self.fresh()
+        try:
+            self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                    "clientInfo": {"name": "crosslink-translator", "version": "1"}})
+            self.proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}).encode() + b"\n")
+            self.proc.stdin.flush()
+            self.fresh()
+        except Exception:
+            self.close()
+            raise
 
     def fresh(self):
         self.applied, self.undos, self.touched = [], [], []
@@ -1824,6 +2291,22 @@ class Session(object):
         self.fps[0] = self.fingerprint()[0]
 
     def close(self):
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        try:
+            if os.name == "nt":
+                result = subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                if result.returncode == 0:
+                    self.proc.wait(timeout=10)
+                    return
+            else:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait(timeout=10)
+                return
+        except Exception:
+            pass
         try:
             self.proc.kill()
             self.proc.wait(timeout=10)
@@ -2012,6 +2495,13 @@ class Session(object):
 def end_session():
     s = lockstep_sessions.pop(threading.get_ident(), None)
     if s:
+        s.close()
+
+
+def close_all_sessions():
+    sessions = list(lockstep_sessions.values())
+    lockstep_sessions.clear()
+    for s in sessions:
         s.close()
 
 
@@ -2405,6 +2895,9 @@ HANDLERS = {
     "CombineFeature": emit_combine,
     "HoleFeature": emit_hole,
     "RemoveFeature": emit_remove,
+    "SweepFeature": emit_sweep,
+    "DeleteFaceFeature": emit_delete_face,
+    "LoftFeature": emit_loft,
     "ScaleFeature": emit_scale,
     "MirrorFeature": emit_mirror,
     "SplitBodyFeature": emit_split,
@@ -2416,6 +2909,9 @@ HANDLERS = {
     "Occurrence": emit_occurrence,
     "BaseFeature": emit_state_step,
     "DeriveFeature": emit_state_step,
+    "ThreadFeature": emit_thread,
+    "CutPasteBody": emit_cut_paste_body,
+    "Snapshot": emit_snapshot,
     "ConstructionPlane": emit_carried,
     "ConstructionAxis": emit_carried,
     "ConstructionPoint": emit_carried,
@@ -2496,7 +2992,8 @@ def translate(doc, with_constraints=False, cli=None):
     steps = []
     cmd_end = []      # len(cmds) after each step
     ctx = {"sketches": set(), "constraints": with_constraints, "cli": cli,
-           "src_dir": doc.get("_dir")}
+           "src_dir": doc.get("_dir"),
+           "timeline": {record.get("index"): record for record in doc.get("timeline", [])}}
     vol_offset[threading.get_ident()] = {}
     import_lost[threading.get_ident()] = []
 
@@ -2531,7 +3028,10 @@ def translate(doc, with_constraints=False, cli=None):
     for p in order_parameters(doc.get("parameters", [])):
         expression, used = resolve(p["expression"])
         prm = {"name": p["name"], "expression": expression}
-        if p.get("unit"):
+        if "unit" in p:
+            # an empty string is a real answer here, not "no opinion": the engine defaults an
+            # untagged parameter to mm, so a dimensionless Fusion parameter (a count, unit "")
+            # must say so explicitly or every later `count * length` turns into an area.
             prm["unit"] = p["unit"]
         if p.get("comment"):
             prm["comment"] = p["comment"]
@@ -2603,6 +3103,28 @@ def translate(doc, with_constraints=False, cli=None):
         # the script as a whole still builds.
         if cli and rec.get("status") == "translated" and len(cmds) > mark:
             built, err = lockstep(cli, cmds)
+            if err and kind == "FilletFeature":
+                # Crosslink 2026-12-11: a rolling-ball fillet that would consume a whole face is
+                # refused, but names the largest radius that does fit ("it builds at a radius of
+                # X mm"). Dropping the whole step instead leaves the face unrounded and bigger
+                # than Fusion's, which a later face-picked feature measures from; the error then
+                # cascades, growing, through everything built on that body since (Crosslink
+                # 2026-12-11: Extrude58 of a real design diverged two features after exactly this
+                # fillet failed, far from the fillet itself). Retrying once at the reported radius
+                # recovers a visually negligible approximation instead of that cascade.
+                m = re.search(r"step (\d+) \(solid\.fillet\):.*builds at a radius of ([\d.]+) ?mm",
+                               err)
+                if m and 1 <= int(m.group(1)) <= len(cmds):
+                    idx = int(m.group(1)) - 1
+                    retry_cmds = list(cmds)
+                    retry_cmds[idx] = dict(retry_cmds[idx],
+                                           params=dict(retry_cmds[idx]["params"],
+                                                       radius=float(m.group(2))))
+                    retried, retry_err = lockstep(cli, retry_cmds)
+                    if not retry_err:
+                        cmds[:] = retry_cmds
+                        built, err = retried, None
+                        rec["radius_reduced_to_mm"] = float(m.group(2))
             if err:
                 del cmds[mark:]
                 rec.update(status="build-failed", reason=err)
@@ -2612,6 +3134,21 @@ def translate(doc, with_constraints=False, cli=None):
                     ctx["sketches"].discard(nm)
                     (ctx.get("sc_sketch") or {}).pop(nm, None)
             else:
+                if kind == "Sketch" and (ctx.get("sc_sketch") or {}).get(
+                        (step.get("sketch") or {}).get("name")):
+                    # Crosslink 2026-12-10: the guess above counts only the sketch.create calls
+                    # this script itself issued. A face-picked extrude can make SolidCraft create
+                    # a sketch of its own that this script never asked for (seen after a Press
+                    # Pull extrude); from there on every guessed name is one or more off, and a
+                    # later feature's profile picks land on a stranger's sketch instead of its
+                    # own. Ask the engine what it actually just called this one.
+                    nm = (step.get("sketch") or {}).get("name")
+                    real, err = _cli_json(cli, ["eval"], cmds)
+                    sks = (real or {}).get("sketches") or []
+                    if not err and sks:
+                        newest = max(sks, key=lambda s: s.get("id", -1))
+                        if newest.get("name") and newest["name"] != ctx["sc_sketch"][nm]:
+                            ctx["sc_sketch"][nm] = newest["name"]
                 # Which of the rebuild's features this step became: a later pattern names them.
                 tl = lockstep_timeline.get(threading.get_ident()) or []
                 seen = ctx.setdefault("sc_tl_len", 0)
@@ -3130,6 +3667,53 @@ def geometry_fallback(timeline_path, out_path, report, cli, export_step=None):
         json.dump(report, fh, indent=2)
 
 
+def save_sc_file(cli, out_path, sc_path, report):
+    """Crosslink 2026-11-15: keep the design itself, not only the script that makes it, so it
+    can be opened in SolidCraft: <design>.sc next to the script. Partial rebuilds are saved
+    too; the report says which they are. Mutates report in place."""
+    if (report.get("verify") or {}).get("bodies") or (report.get("verify") or {}).get("meshes"):
+        if os.path.exists(sc_path):
+            # Crosslink 2026-12-12: a .sc from an earlier run at this same path must not be
+            # mistaken for this run's result. The checks below read os.path.exists(sc_path) to
+            # tell whether *this* save wrote something; left over from before, it made a failed
+            # save look as if it had succeeded (skipping the --allow-errors retry below, and
+            # reporting the stale file as sc_file with no error at all) -- on any repeat run
+            # into the same --outdir, which is the usual way to run this.
+            os.remove(sc_path)
+        try:
+            # Crosslink 2026-11-16: --results instead of --quiet: file.insert_step answers with
+            # warnings (a body imported as surfaces, a body left out and why), which are
+            # SolidCraft's own reasons for an import that differs from Fusion.
+            r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save", os.path.abspath(sc_path),
+                                "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                               cwd=os.path.dirname(cli) or None)
+            if r.returncode != 0 and not os.path.exists(sc_path):
+                # SolidCraft writes nothing when a feature fails on replay; keep the design
+                # anyway (the bodies are what was measured) and say so in the report.
+                report["sc_replay_errors"] = (r.stderr or "").strip()[:800]
+                r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save",
+                                    os.path.abspath(sc_path), "--results", "--allow-errors"],
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                                   cwd=os.path.dirname(cli) or None)
+            warned = []
+            try:
+                results = json.loads(r.stdout)
+            except Exception:
+                results = []
+            for k, res in enumerate(results if isinstance(results, list) else []):
+                if isinstance(res, dict) and res.get("warnings"):
+                    warned.append({"command": k, "file": os.path.basename(res.get("path") or ""),
+                                   "count": len(res["warnings"]),
+                                   "warnings": [str(w)[:400] for w in res["warnings"][:8]]})
+            if warned:
+                report["import_warnings"] = warned
+        except Exception:
+            pass
+        report["sc_file"] = os.path.basename(sc_path) if os.path.exists(sc_path) else None
+    elif os.path.exists(sc_path):
+        os.remove(sc_path)      # a design file from an earlier run that no longer builds
+
+
 def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None):
     with open(path, encoding="utf-8") as fh:
         doc = json.load(fh)
@@ -3223,43 +3807,8 @@ def one(path, out_path, cli, do_verify, with_constraints=False, export_step=None
 
     if do_verify:
         report["verify"] = verify(cli, out_path)
-        # Crosslink 2026-11-15: keep the design itself, not only the script that makes it, so
-        # it can be opened in SolidCraft: <design>.sc next to the script. Partial rebuilds are
-        # saved too; the report says which they are.
         sc_path = os.path.splitext(out_path)[0] + ".sc"
-        if (report["verify"] or {}).get("bodies") or (report["verify"] or {}).get("meshes"):
-            try:
-                # Crosslink 2026-11-16: --results instead of --quiet: file.insert_step answers
-                # with warnings (a body imported as surfaces, a body left out and why), which
-                # are SolidCraft's own reasons for an import that differs from Fusion.
-                r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save", os.path.abspath(sc_path),
-                                    "--results"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-                                   cwd=os.path.dirname(cli) or None)
-                if r.returncode != 0 and not os.path.exists(sc_path):
-                    # SolidCraft writes nothing when a feature fails on replay; keep the design
-                    # anyway (the bodies are what was measured) and say so in the report.
-                    report["sc_replay_errors"] = (r.stderr or "").strip()[:800]
-                    r = subprocess.run([cli, "run", os.path.abspath(out_path), "--save",
-                                        os.path.abspath(sc_path), "--results", "--allow-errors"],
-                                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-                                       cwd=os.path.dirname(cli) or None)
-                warned = []
-                try:
-                    results = json.loads(r.stdout)
-                except Exception:
-                    results = []
-                for k, res in enumerate(results if isinstance(results, list) else []):
-                    if isinstance(res, dict) and res.get("warnings"):
-                        warned.append({"command": k, "file": os.path.basename(res.get("path") or ""),
-                                       "count": len(res["warnings"]),
-                                       "warnings": [str(w)[:400] for w in res["warnings"][:8]]})
-                if warned:
-                    report["import_warnings"] = warned
-            except Exception:
-                pass
-            report["sc_file"] = os.path.basename(sc_path) if os.path.exists(sc_path) else None
-        elif os.path.exists(sc_path):
-            os.remove(sc_path)      # a design file from an earlier run that no longer builds
+        save_sc_file(cli, out_path, sc_path, report)
         with open(os.path.splitext(out_path)[0] + ".coverage.json", "w", encoding="utf-8") as fh:
             json.dump(report, fh, indent=2)
     if lockstep_stats.get(threading.get_ident()):
@@ -3338,7 +3887,7 @@ def utf8_output():
             st.reconfigure(encoding="utf-8")
 
 
-def main():
+def _main():
     global LOCKSTEP_TIMEOUT_S, VERIFY_TIMEOUT_S
     ap = argparse.ArgumentParser()
     ap.add_argument("input", help=".timeline.json file, or a folder with --all")
@@ -3430,6 +3979,8 @@ def main():
                 return rel, stem, r, None
             except Exception as e:
                 return rel, stem, None, e
+            finally:
+                end_session()
 
         # Crosslink: the time goes into the engine's own processes, so threads are enough.
         from concurrent.futures import ThreadPoolExecutor
@@ -3576,6 +4127,13 @@ def main():
         print("verify:", json.dumps(r.get("verify")))
     print("script: {}".format(out_path))
     return 0
+
+
+def main():
+    try:
+        return _main()
+    finally:
+        close_all_sessions()
 
 
 if __name__ == "__main__":
