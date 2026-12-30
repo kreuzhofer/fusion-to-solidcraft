@@ -195,6 +195,18 @@ def scope():
             if r.get("ext") == "f3d" and r.get("path") and r.get("bucket") != "unreadable"]
 
 
+def extractor_schema():
+    """The SCHEMA of the ExtractTimeline next to this loop (installed from the same toolkit)."""
+    import re
+    try:
+        with open(os.path.join(REPO, "fusion", "ExtractTimeline", "ExtractTimeline.py"),
+                  encoding="utf-8") as fh:
+            m = re.search(r"^SCHEMA = (\d+)", fh.read(), re.M)
+        return int(m.group(1)) if m else 0
+    except OSError:
+        return 0
+
+
 def open_designs():
     """(designs that still need a visit, states still to write) -- see the top of this file."""
     wanted = _json(WANTED, {})
@@ -217,9 +229,13 @@ def open_designs():
                 and (r["state_step"].get("frozen") or (r["state_step"].get("file") and not r["state_step"].get("error")))}
         missing = set(int(i) for i in wanted.get(key) or []) - have
         # 30 Nov: before-step inputs left for the next visit count as work too
-        if d.get("states_pending") or missing or d.get("inputs_pending"):
+        # 17 Dec: in a list run, a listed design whose file an older extractor wrote is work as
+        # well (a schema pass: ExtractTimeline's still_current decides whether it reads it again;
+        # counted by files only, the loop ended before starting Fusion)
+        old = SETTINGS.get("SELECT") == "list" and (d.get("schema") or 0) < extractor_schema()
+        if d.get("states_pending") or missing or d.get("inputs_pending") or old:
             left += 1
-            pending += d.get("states_pending") or len(missing) or d.get("inputs_pending")
+            pending += d.get("states_pending") or len(missing) or d.get("inputs_pending") or 0
     return left, pending
 
 

@@ -188,6 +188,28 @@ def classify(facts):
     return out
 
 
+def placements_wanted(timeline):
+    """ExtractTimeline schema 29 (20 Dec): True if a design's timeline (the step records of its
+    .timeline.json) has a step whose bodies come from elsewhere and are placed by an occurrence:
+    a linked design (`referenced`), or a component that already has an occurrence placed again
+    with its bodies (a copy). For those a read of schema 29 writes which design is linked and in
+    which version (`link`), and where the occurrence and its component's others stood right after
+    the step (`placement_at_step`); the translator builds the linked design and places it, or the
+    copy, with them. Used by ExtractTimeline (which designs to read again) and by next_pass.py
+    --schema-pass (which designs to list), so the two cannot disagree."""
+    seen = set()
+    for r in timeline or []:
+        if r.get("entity") != "Occurrence" or r.get("suppressed"):
+            continue
+        if r.get("referenced") in (True, "True"):
+            return True
+        comp = r.get("component")
+        if comp in seen and (r.get("bodies") or 0) > 0:
+            return True
+        seen.add(comp)
+    return False
+
+
 def summary_lines(records):
     """The text a user reads at the end of the inventory: counts per bucket and the next step.
 

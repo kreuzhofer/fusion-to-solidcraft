@@ -178,7 +178,8 @@ Resumable: a design already read is skipped, so a run that was stopped simply co
 again. A design is read again when it was saved in Fusion since it was read, when a newer `SCHEMA`
 changes something for it (`still_current` lists what each schema changed), or when the rebuild asks
 for a frozen state its file does not hold yet (step 5). A design read again keeps the frozen states it
-had. A design whose version or bucket changed since the inventory is listed in the final message
+had. A list run (`SELECT = "list"`) reads every listed design an older schema wrote; after a schema change,
+`python3 next_pass.py --schema-pass` lists the designs the new schema concerns. A design whose version or bucket changed since the inventory is listed in the final message
 (and `summary.json`): run InventoryHub again then.
 
 **Unattended (recommended):** install the add-in (`python3 install.py --addin`), run InventoryHub
@@ -326,9 +327,9 @@ A rebuild is checked against Fusion's numbers, not against "it built":
 `golden/run_golden.py` is the regression suite for the translator. It writes timelines for
 invented shapes whose volumes are known in closed form (a rounded plate, a chamfered block, a
 shelled box, a parametric plate rebuilt at a second thickness, a constrained sketch) plus negative
-controls (an unmapped feature type and a suppressed feature, which must be reported, not
-translated), translates and builds them, and compares. It needs `solidcraft-cli`; it does not
-need Fusion.
+controls (an unmapped feature type and a suppressed feature with nothing recorded to check it
+against, which must be reported, not translated), translates and builds them, and compares. It
+needs `solidcraft-cli`; it does not need Fusion.
 
 ## What translates
 
@@ -343,6 +344,10 @@ need Fusion.
 - **Taken from Fusion as a frozen state** when it cannot be rebuilt: loft, sweep, thread, sheet
   metal, mesh operations and anything the engine refuses; the steps before and after stay
   editable.
+- **Switched off as in Fusion:** a step suppressed in Fusion's timeline is written with its own
+  handler and switched off (`timeline.suppress`) where that builds and the model then matches
+  Fusion's bodies; what it makes when switched on cannot be checked (Fusion never computed it).
+  Otherwise it is left out (`skipped`) and named in the coverage report.
 - **Imported as is:** designs without history (direct modelling, imported bodies); their exact
   final shape comes in as STEP and meshes.
 

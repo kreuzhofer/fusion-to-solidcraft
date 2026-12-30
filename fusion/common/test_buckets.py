@@ -35,6 +35,13 @@ def cases():
     r = c({"ext": "f3d", "kinds": ["", "MeshReduceFeature", "Feature"], "names": ["", "R", "CopyPasteMeshes1"],
            "meshes_left": 2})
     assert r["real_work"] is False, r
+    w = B.placements_wanted
+    assert w([{"entity": "Occurrence", "component": "A", "referenced": True, "bodies": 0}])
+    assert w([{"entity": "Occurrence", "component": "A", "bodies": 0},
+              {"entity": "Occurrence", "component": "A", "bodies": 1}])
+    assert not w([{"entity": "Occurrence", "component": "A", "bodies": 1},
+                  {"entity": "Occurrence", "component": "B", "bodies": 1}])
+    assert not w([{"entity": "Occurrence", "component": "A", "referenced": True, "suppressed": True}])
     print("built-in cases pass")
 
 
