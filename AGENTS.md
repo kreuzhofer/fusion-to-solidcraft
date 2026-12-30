@@ -45,8 +45,9 @@ any file under `~/cad`, or share anything outside the machine.
 Commands are for macOS; on Windows type `py` instead of `python3`.
 
 ### 0. Prerequisites and install
-- `python3 --version` (3.9 or newer), `solidcraft-cli --version` (tested with 0.41.0; the translator
-  finds it inside the app on macOS and in the usual Windows folders, otherwise set `SOLIDCRAFT_CLI`).
+- `python3 --version` (3.9 or newer), `solidcraft-cli --version` (every change is tested with the
+  version in `ci/solidcraft.txt`; the translator finds it inside the app on macOS and in the usual
+  Windows folders, otherwise set `SOLIDCRAFT_CLI`).
 - Free disk: about 60 MB per design. Memory: Fusion grows while it extracts; with less than 64 GB
   of RAM plan `--mem-cap` for the loop (README step 0).
 - `python3 golden/run_golden.py` must end with `all golden cases pass`. If it does not, the

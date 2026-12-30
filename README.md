@@ -46,7 +46,7 @@ You need:
 |---|---|---|
 | **Fusion 360**, licensed and signed in to the account that owns the designs | steps 1 to 3 run inside it | as you use it today; make the hub with your designs the active one |
 | **Python 3.9 or newer** | steps 4 and 5, the loop | macOS: [python.org](https://www.python.org/downloads/) installer, or `brew install python`. Windows: python.org installer, tick "Add python.exe to PATH". Check: `python3 --version` (Windows: `py --version`) |
-| **SolidCraft** with its command-line tool `solidcraft-cli` | step 4 builds and measures every design with it | install the app from its [releases](https://github.com/tangency-labs/solidcraft/releases). macOS: the tool is inside the app; the translator finds it there and in the usual Windows install folders; if not, put it on the PATH or set `SOLIDCRAFT_CLI` to its path. Check: `solidcraft-cli --version` (tested with 0.41.0) |
+| **SolidCraft** with its command-line tool `solidcraft-cli` | step 4 builds and measures every design with it | install the app from its [releases](https://github.com/tangency-labs/solidcraft/releases). macOS: the tool is inside the app; the translator finds it there and in the usual Windows install folders; if not, put it on the PATH or set `SOLIDCRAFT_CLI` to its path. Check: `solidcraft-cli --version` (every change is tested with the version in [`ci/solidcraft.txt`](ci/solidcraft.txt)) |
 | **Disk space** | exports and states | about 60 MB per design (215 designs: 12 GB) |
 | **Memory** | Fusion grows while it extracts | the extractor stops cleanly at 40 GB of Fusion memory and the loop restarts Fusion; on a machine with less RAM start the loop with `--mem-cap` (or lower `MEM_CAP_GB`) |
 

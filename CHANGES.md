@@ -7,6 +7,10 @@ real hub of 215 designs. Code comments marked `Crosslink <date>` belong to these
 
 ## New tools
 
+- **`.github/workflows`**: every pull request runs the golden suite on Linux, Windows and macOS with one pinned
+  SolidCraft (`ci/solidcraft.txt`, fetched and checked by `ci/get_solidcraft.py`), compiles every script on Python 3.9,
+  tests the bucket rule and refuses design data. Every night the suite also runs on the newest SolidCraft and the result
+  goes into one issue.
 - **`fusion/InventoryHub`**: lists every design of the hub and sorts it into a bucket (`parametric`, `mesh-base`,
   `geometry-only`, `not-a-design`, `unreadable`) with the reason, flags (assembly, big, no real Fusion work) and
   what happens to it next. Writes `inventory.json`, `inventory.csv`, `inventory-summary.txt` and

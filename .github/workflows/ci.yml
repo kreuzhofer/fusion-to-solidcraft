@@ -1,0 +1,73 @@
+# Runs on every pull request. Pull requests from forks run other people's code: keep this on
+# GitHub's own runners, without secrets and with read access only.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Python 3.9 and design data
+    runs-on: ubuntu-24.04   # newer images have no Python 3.9
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.9"   # the oldest Python the toolkit supports
+      - name: Every script compiles (the Fusion scripts too)
+        run: python -m compileall -q .
+      - name: Bucket rule
+        run: python fusion/common/test_buckets.py
+      - name: No design data in the repository
+        run: |
+          found=$(git ls-files -ci --exclude-standard)
+          if [ -n "$found" ]; then
+            echo "::error::These files are of a kind .gitignore keeps out (design data, see CONTRIBUTING.md):"
+            echo "$found"
+            exit 1
+          fi
+
+  golden:
+    name: Golden suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/solidcraft
+          key: solidcraft-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/solidcraft.txt') }}
+      - name: Get the pinned SolidCraft
+        run: |
+          cli=$(python ci/get_solidcraft.py | tail -n 1 | tr -d '\r')
+          "$cli" --version
+          echo "SOLIDCRAFT_CLI=$cli" >> "$GITHUB_ENV"
+      - name: Golden suite
+        run: python golden/run_golden.py

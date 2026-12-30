@@ -1,0 +1,8 @@
+# The SolidCraft release that CI tests with. Written by: python3 ci/get_solidcraft.py --version X.Y.Z --pin
+version 0.77.0
+a08192e8cc7cf81939b4c66b193b2ed805a3ddeda1e28fc08987d38a5ba4c0f8  solidcraft-cli-0.77.0-linux-x86_64.tar.gz
+2615b4b06363af311618c40050815ed916b112a49dd12879ef1d633b803209da  solidcraft-cli-0.77.0-linux-aarch64.tar.gz
+87e3f880736133bce0c5951803655e687809c9f5b19e792cc1914f8267aaa985  solidcraft-cli-0.77.0-macos-aarch64.zip
+5e9e741b0b2bdb554afa381b080e99010bd91a870a3895d72c0f3cb32027ef74  solidcraft-cli-0.77.0-macos-x86_64.zip
+8e30d402c53780b7e29b3c0012d2e2364940d4f32ecaf199098b27210af5c95e  solidcraft-cli-0.77.0-windows-x64.zip
+7dc394482e0ccfca81caa28a3b0fba793e5d3d72a2d37976914861e24a6ebd64  solidcraft-cli-0.77.0-windows-arm64.zip
