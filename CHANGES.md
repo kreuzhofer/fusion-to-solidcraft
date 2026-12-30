@@ -97,6 +97,12 @@ Which designs are read:
 - Grades per design: `exact`, `exact-with-frozen-steps`, `partial-but-matching`, `imported-as-is`,
   `volume-mismatch`, checked against Fusion's own measurements body by body.
 - Every design that does not come back right with history also gets `<design>.geometry.sc`: its exact final shape.
+- A parameter with Fusion's unit `""` (a plain count, no dimension) sent no `unit` at all, so the engine defaulted
+  it to `mm`; mixed with an explicit length in the same formula, that turned a length into an area and the
+  parameter failed to add (`golden/run_golden.py`: `DimensionlessParameter`).
+- A join, cut or intersect extrude now passes `targets`, built from the bodies Fusion's own feature recorded, so it
+  only touches those; without it, the engine joined every body the new volume happened to touch, merging bodies
+  Fusion kept separate (`golden/run_golden.py`: `ExtrudeTargets`).
 - Bodies end up in the components Fusion had them in, with Fusion's body names.
 - Writes `state-wanted.json` (what the next extraction should fetch) after every run.
 - `--jobs`, `--verify-timeout` and an automatic second try of designs that ran out of time.

@@ -151,9 +151,76 @@ def case_constrained_sketch():
     return doc, W * H * T, 2
 
 
+def case_dimensionless_parameter():
+    """A plain count parameter (Fusion's unit "") must not default to a length when it is
+    mixed with an explicit length in one formula: the result must still come out as a length.
+
+    Crosslink: a real design's `(42 * Columns) * 1 mm + (2 * Grid_Edge)` failed with "cannot
+    add an area and a length", because the translator only sent `unit` when it was non-empty,
+    so a plain count like Columns (Fusion's unit "") reached the engine with no unit at all,
+    and the engine defaults an untagged parameter to mm.
+    """
+    L, Wd = 10.0, 20.0
+    width_mm = (10 * 4) * 1.0 + (2 * 1.5)  # 40 + 3 = 43.0
+    doc = design("DimensionlessParameter", [
+        {"name": "Count", "expression": "4", "unit": "", "value": 4.0, "comment": ""},
+        {"name": "Gap", "expression": "1.5 mm", "unit": "mm", "value": 0.15, "comment": ""},
+        {"name": "Width", "expression": "( 10 * Count ) * 1 mm + ( 2 * Gap )", "unit": "mm",
+         "value": width_mm / 10.0, "comment": ""}], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(L, Wd)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "Width", "value_mm": width_mm}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [L / 2, Wd / 2], "area_mm2": L * Wd}]}])
+    return doc, L * Wd * width_mm, 2
+
+
+def case_extrude_targets():
+    """A join/cut/intersect extrude must touch only the bodies Fusion actually joined it with,
+    not every body its new volume happens to touch: two bodies Fusion kept separate must stay
+    separate even where the new volume's profile overlaps both.
+
+    Crosslink: a real design's Extrude4 (operation "join") merged two bodies Fusion always kept
+    separate ("Bottom Cover" and "Bottom Paper Tray") into one, because solid.extrude's join
+    defaults to every body the new volume touches unless `targets` says otherwise.
+    """
+    doc = design("ExtrudeTargets", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(10, 20, "Sketch1", 0, 0)},
+        {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch1", "point": [5, 10], "area_mm2": 200.0}],
+         "bodies_after": [
+             {"name": "Anchor", "solid": True, "volume_mm3": 2000.0,
+              "bbox_mm": [[0, 0, 0], [10, 20, 10]]}]},
+        {"index": 2, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(10, 10, "Sketch2", 20, 0)},
+        {"index": 3, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "3",
+         "profiles": [{"sketch": "Sketch2", "point": [25, 5], "area_mm2": 100.0}],
+         "bodies_after": [
+             {"name": "Anchor", "solid": True, "volume_mm3": 2000.0,
+              "bbox_mm": [[0, 0, 0], [10, 20, 10]]},
+             {"name": "Target", "solid": True, "volume_mm3": 1000.0,
+              "bbox_mm": [[20, 0, 0], [30, 10, 10]]}]},
+        {"index": 4, "name": "Sketch3", "entity": "Sketch", "suppressed": False,
+         "sketch": sketch_rect(20, 10, "Sketch3", 5, 0)},
+        {"index": 5, "name": "Extrude3", "entity": "ExtrudeFeature", "suppressed": False,
+         "distance": {"expression": "10 mm", "value_mm": 10.0}, "operation": "0",
+         "profiles": [{"sketch": "Sketch3", "point": [15, 5], "area_mm2": 200.0}],
+         "x": {"bodies": [{"name": "Target"}]},
+         "bodies_after": [
+             {"name": "Anchor", "solid": True, "volume_mm3": 2000.0,
+              "bbox_mm": [[0, 0, 0], [10, 20, 10]]},
+             {"name": "Target", "solid": True, "volume_mm3": 2500.0,
+              "bbox_mm": [[5, 0, 0], [30, 10, 10]]}]}])
+    return doc, 4500.0, 6
+
+
 CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_parametric_rebuild, case_negative_controls,
-         case_constrained_sketch]
+         case_constrained_sketch, case_dimensionless_parameter,
+         case_extrude_targets]
 
 
 def run(cmd):
