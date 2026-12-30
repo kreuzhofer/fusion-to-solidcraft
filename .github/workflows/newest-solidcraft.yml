@@ -1,0 +1,71 @@
+# Every night: does the golden suite pass on the newest SolidCraft? The answer goes into one issue,
+# "Newest SolidCraft release", so pull requests never turn red because SolidCraft changed.
+name: Newest SolidCraft
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  golden:
+    if: github.repository == 'kreuzhofer/fusion-to-solidcraft'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      pinned: ${{ steps.get.outputs.pinned }}
+      newest: ${{ steps.get.outputs.newest }}
+      result: ${{ steps.suite.outcome }}
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - id: get
+        run: |
+          set -o pipefail
+          cli=$(python ci/get_solidcraft.py --version latest | tail -n 1)
+          echo "SOLIDCRAFT_CLI=$cli" >> "$GITHUB_ENV"
+          echo "newest=$("$cli" --version | awk '{print $NF}')" >> "$GITHUB_OUTPUT"
+          echo "pinned=$(awk '$1 == "version" {print $2}' ci/solidcraft.txt)" >> "$GITHUB_OUTPUT"
+      - id: suite
+        continue-on-error: true   # the report job says it; a red run every night says nothing new
+        run: python golden/run_golden.py
+
+  report:
+    needs: golden
+    if: needs.golden.outputs.newest != needs.golden.outputs.pinned
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PINNED: ${{ needs.golden.outputs.pinned }}
+      NEWEST: ${{ needs.golden.outputs.newest }}
+      RESULT: ${{ needs.golden.outputs.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Write the result into the issue
+        run: |
+          title="Newest SolidCraft release"
+          if [ "$RESULT" = "success" ]; then
+            body="The golden suite passes on SolidCraft $NEWEST (CI uses $PINNED). To move CI to it, run \`python3 ci/get_solidcraft.py --version $NEWEST --pin\` and open a pull request. Run: $RUN_URL"
+          else
+            body="The golden suite **fails** on SolidCraft $NEWEST (CI stays on $PINNED). Run: $RUN_URL"
+          fi
+          number=$(gh issue list --state open --author "app/github-actions" --search "in:title \"$title\"" --json number,title \
+                   --jq "map(select(.title == \"$title\"))[0].number // empty")
+          if [ -z "$number" ]; then
+            gh issue create --title "$title" --body "$body"
+          else
+            gh issue edit "$number" --body "$body"
+          fi
