@@ -76,7 +76,10 @@ designs the new schema concerns, so a run reads only those again, not the whole 
    expected volume by hand. Use a shape from geometry, never a design of your own.
    The negative control uses `LoftFeature` as the example of a feature without a mapping; if you
    add loft, give the control another unmapped type.
-2. **The suite passes:** `python3 golden/run_golden.py` ends with `all golden cases pass`.
+2. **The suite passes:** `python3 golden/run_golden.py` ends with `all golden cases pass`. Every pull
+   request runs it on Linux, Windows and macOS with the SolidCraft version in `ci/solidcraft.txt`;
+   `python3 ci/get_solidcraft.py` gets you the same one without installing it (set `SOLIDCRAFT_CLI`
+   to the path it prints).
 3. **Your library gets better, nothing gets worse.** Run the translator before and after the change
    into separate folders and compare:
 
