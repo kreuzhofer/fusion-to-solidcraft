@@ -294,7 +294,9 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   Where a component is placed several times, each copy is moved by itself (2 Jan): its bodies
   have the same names in every copy and are told apart by their order, which Fusion keeps.
   Copies that move alike are moved by one command. Before, a repeated name made the step fail.
-  Golden case CapturedCopies.
+  Where several turns carry a block along the axes to its new place, one is taken: the result is
+  the same block. A component of several bodies turned by any other angle is placed by their
+  centres and points. Golden cases CapturedCopies and CapturedPlate.
 
 - An occurrence placed again (a component copied and pasted, or placed once more) is translated:
   its bodies are copies of bodies the design already has (same component, name, faces and

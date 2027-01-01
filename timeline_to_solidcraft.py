@@ -3963,6 +3963,15 @@ def occurrence_places(doc, turns_out=None):
     return places
 
 
+def _fills_its_box(b):
+    """Is the body a block along the axes: six faces and the volume of its box?"""
+    bb, vol = b.get("bbox_mm"), b.get("volume_mm3")
+    if not bb or not vol or b.get("faces") != 6:
+        return False
+    box = (bb[1][0] - bb[0][0]) * (bb[1][1] - bb[0][1]) * (bb[1][2] - bb[0][2])
+    return abs(box - vol) <= 1e-6 * vol
+
+
 def emit_snapshot(step, out, ctx):
     """A captured position (Snapshot): occurrences moved by hand and kept where they are. Each
     component whose bodies moved is moved by the one rigid motion that carries every body of it
@@ -3973,7 +3982,9 @@ def emit_snapshot(step, out, ctx):
     2 Jan: a component placed several times has bodies of one name in each copy, and each copy
     is moved by itself. Fusion keeps the order of its bodies through a captured position, so
     the first "Body1" before is the first "Body1" after; a copy is the run of a component's
-    bodies up to the next one whose name the run has already."""
+    bodies up to the next one whose name the run has already. Blocks along the axes may fit
+    several turns, all with the same result: one is taken. A component of several bodies turned
+    by any other angle is placed by their centres and points."""
     before, after = ctx.get("fusion_bodies"), step.get("bodies_after")
     if not isinstance(after, list) or before is None:
         raise Skip("position capture without the bodies before and after it")
@@ -4020,9 +4031,17 @@ def emit_snapshot(step, out, ctx):
             turns_of[comp] = likely, likely + [
                 t for t in AXIS_TURNS if not any(_same_place(t, u) for u in likely)]
         likely, turns = turns_of[comp]
-        fits = _rigid_fits([(before[i], y) for i, y, _ in lst], turns)
-        if len(fits) > 1 and any(_same_place(_turn_of(fits[0]), u) for u in likely):
-            fits = fits[:1]
+        ends = [(before[i], y) for i, y, _ in lst]
+        fits = _rigid_fits(ends, turns)
+        if len(fits) > 1 and (any(_same_place(_turn_of(fits[0]), u) for u in likely)
+                              or all(_fills_its_box(x) and _fills_its_box(y) for x, y in ends)):
+            fits = fits[:1]         # (blocks along the axes: every turn that fits gives the same blocks)
+        if not fits and len(ends) > 1:
+            # turned by some other angle: with several bodies their centres and points fix it
+            hit = _copy_by_points([x for x, _ in ends], [y for _, y in ends],
+                                  [[k] for k in range(len(ends))], list(range(len(ends))), 0)
+            if hit:
+                fits = _rigid_fits(ends, [_turn_of(hit[0])], turned_box=True)
         if not fits:
             raise Skip("the bodies of {} do not move together by one motion that was found".format(comp))
         (moves if len(fits) == 1 else unsure).append((comp, fits, [i for i, _, _ in lst]))
@@ -4040,7 +4059,7 @@ def emit_snapshot(step, out, ctx):
         pairs = None
     cmds = []                       # [matrix, rebuilt bodies]: copies that move alike in one command
     for comp, fits, idx in moves:
-        m, built = [round(v, 12) for v in fits[0]], []
+        m, built = [round(v, 12) for v in _m_orthonormal(fits[0])], []
         for i in idx:
             name = before[i]["name"]
             if pairs and pairs[i]:
