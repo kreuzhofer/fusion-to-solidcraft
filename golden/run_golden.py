@@ -2809,6 +2809,22 @@ def case_sketch_moved_later():
     return doc, 3000.0, 2
 
 
+def case_empty_base_feature():
+    """A base feature with nothing in it, then a 40 x 20 x 10 block. Fusion wrote a STEP file
+    without a solid for the first step, which SolidCraft refuses; Fusion had no body after it, so
+    the step is carried and the design is the block: 8000 mm3."""
+    with open(os.path.join(HERE, "EmptyBaseFeature.base0.step"), "w", encoding="ascii") as fh:
+        fh.write("ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n"
+                 "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n")
+    doc = design("EmptyBaseFeature", [], [
+        {"index": 0, "name": "Base Feature1", "entity": "BaseFeature", "suppressed": False,
+         "state_step": {"file": "EmptyBaseFeature.base0.step", "scope": "all", "bodies": []},
+         "bodies_after": []},
+        box_step(1, "Box1", (0.0, 0.0, 0.0), (40.0, 20.0, 10.0),
+                 [solid("Body1", (0, 0, 0), (40, 20, 10), 8000.0)])])
+    return doc, 8000.0, 2
+
+
 def case_failed_fillet_no_op():
     """A 40 x 20 x 10 block, then a fillet Fusion itself marks as failed (schema 28 `health`):
     its edges were lost, no edge was read, and the block after it is the block before it. The
@@ -3212,7 +3228,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_tapped_hole_class, case_modelled_tapped_hole,
          case_noisy_corners, case_side_drawn_twice, case_spline_ring, case_sketch_drawn_on,
          case_splines_above_plane, case_sliver_left_out, case_face_and_profile,
-         case_sketch_moved_later, case_failed_fillet_no_op, case_grid_copy_switched_off,
+         case_sketch_moved_later, case_failed_fillet_no_op, case_empty_base_feature, case_grid_copy_switched_off,
          case_split_by_peg, case_split_by_sketch_line, case_loft_off_plane,
          case_loft_direction_ends, case_extrude_off_plane, case_join_shared_names,
          case_shell_two_bodies, case_window_rim_straight_first,
@@ -3823,6 +3839,34 @@ def open_state_body_check():
     return fails
 
 
+def other_export_check():
+    """A design without history whose final state file brings its body in open (no top face): the
+    STEP file of the safety export, where the same body is whole, is imported instead. An export
+    that does not give Fusion's bodies either (it lacks the top as well) is not taken."""
+    import timeline_to_solidcraft as t
+    bad = []
+    for name, whole in (("OtherExport", True), ("OtherExportOpen", False)):
+        write_open_shell_step(os.path.join(HERE, name + ".basefinal.step"), 0.0, False)
+        exp = os.path.join(HERE, name + ".export.step")
+        write_open_shell_step(exp, 0.0, whole)
+        doc = design(name, [], [])
+        doc.update(final_state={"file": name + ".basefinal.step", "bodies": ["Body1"]}, final_meshes=[],
+                   final_bodies=[solid("Body1", (0, 0, 0), (30, 20, 10), 6000.0)])
+        tj, sj = os.path.join(HERE, name + ".timeline.json"), os.path.join(HERE, name + ".json")
+        with open(tj, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, indent=2)
+        r = t.one(tj, sj, CLI, True, export_step=exp)
+        t.compare_to_fusion(r, name, {})
+        want = ("safety export", True, "imported-as-is") if whole else ("final state", False, "volume-mismatch")
+        got = (r.get("import_source"), (r.get("import_bodies") or {}).get("ok"), r.get("fidelity"))
+        if os.path.exists(os.path.join(HERE, name + ".sc")):
+            os.remove(os.path.join(HERE, name + ".sc"))
+        print("  {}: {}: {}".format(name, got, "pass" if got == want else "FAIL"))
+        if got != want:
+            bad.append((name, "{}, expected {}".format(got, want)))
+    return bad
+
+
 def error_behind_warnings_check():
     """A script the engine refuses after an import it warned about: SolidCraft 0.77 prints the
     warnings first, and the translator must still find the reason, `error: step 2 (solid.fillet)`.
@@ -3938,6 +3982,9 @@ def main():
 
     print("\nclean build check")
     failures.extend(clean_build_check())
+
+    print("\nother export check")
+    failures.extend(other_export_check())
 
     print("\nopposite change check")
     failures.extend(opposite_change_check())
