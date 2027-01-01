@@ -141,6 +141,12 @@ Which designs are read:
 - A step written another way than Fusion's is refused when it changed the volume by the opposite of what Fusion's did: a
   face moved 2 mm the wrong way (25 mm³ on a body of about 1,000,000 mm³) was within the noise allowed. Golden check
   "opposite change".
+- A design without history whose final state file does not give Fusion's bodies is imported from the STEP file of the
+  safety export instead, where that pairs with all of them (`other_export`, `import_source` in the report). Fusion does
+  not write a body the same way twice: read again a month later, one bought part had 5 of 3,090 edges fewer and came in
+  open. Golden check "other export".
+- A base feature with nothing in it (no body in its state, none in Fusion after it) is carried. Its STEP file has no
+  solid, which SolidCraft refuses, and the step failed. Golden case EmptyBaseFeature.
 - A pattern or mirror finds the feature it repeats by its place in Fusion's timeline, not by its name: names repeat
   (every component has its Extrude1), and the later of two features of one name was taken. A feature whose result is
   taken from Fusion (frozen) is no longer remembered under the name its own try had: a later feature of the rebuild got

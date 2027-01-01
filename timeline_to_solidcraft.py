@@ -6297,6 +6297,11 @@ def emit_state_step(step, out, ctx):
     if not st.get("file"):
         raise Skip("no exported state for this imported body ({})".format(
             st.get("error") or "extracted before schema 19"))
+    if (st.get("bodies") == [] and step.get("bodies_after") == [] and not st.get("extra_file")
+            and not step.get("mesh_files") and not step.get("meshes_after")):
+        # 1 Jan: a base feature with nothing in it. Fusion wrote a STEP file without a solid, which
+        # SolidCraft refuses; Fusion had no body after the step either, so there is nothing to import.
+        return {"carried": True, "empty_base": True}
     path = os.path.join(ctx.get("src_dir") or "", st["file"])
     if not os.path.exists(path):
         raise Skip("exported state file {} is missing".format(st["file"]))
@@ -7853,6 +7858,23 @@ def repair_open_bodies(cli, cmds, fusion, built):
     return None, None, rec
 
 
+def other_export(cli, cmds, export_step, fusion):
+    """1 Jan: the import of a design without history from the STEP file of the safety export, where
+    the file of its final state does not give Fusion's bodies. Fusion does not write a body the
+    same way twice: the final state of one bought part, read again a month later, had 5 of 3,090
+    edges fewer, and SolidCraft left the body open (no volume); the export of the same version
+    closes. The export holds the visible bodies only, so it is taken only where it pairs with all
+    of Fusion's bodies under the end-result rule.
+    -> (commands, bodies, reader or None) or None"""
+    plain = [{"command": "file.insert_step", "params": {"path": export_step}}] + cmds[1:]
+    for reader in ([STEP_READER, None] if STEP_READER else [None]):
+        new = _with_reader(plain, reader) if reader else plain
+        built, err = lockstep(cli, new)
+        if not err and match_bodies(fusion, built, closed=True)[1]:
+            return new, built, reader
+    return None
+
+
 def _created_component_ids(cli, cmds):
     """The ids SolidCraft gives the components the script creates. -> {name: id}; a name
     created twice is left out (its id would be a guess)."""
@@ -9209,6 +9231,15 @@ def _one(path, out_path, cli, do_verify, with_constraints=True, export_step=None
                         if got[0]:
                             cmds[:], built = got[0], got[1]
                             names, ok, _g = match_bodies(fb, built, closed=True)
+                if not ok and export_step and os.path.exists(export_step):
+                    got = other_export(cli, cmds, export_step, fb)
+                    if got:
+                        cmds[:], built, reader = got
+                        names, ok, _g = match_bodies(fb, built, closed=True)
+                        report["import_source"] = "safety export"
+                        report.pop("open_bodies_repaired", None)
+                        if reader:
+                            report["step_reader"] = reader
                 unmeasured = 0
                 if not ok:
                     # A surface body SolidCraft imports but cannot measure (no extent, no
