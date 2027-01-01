@@ -141,6 +141,12 @@ Which designs are read:
 - A step written another way than Fusion's is refused when it changed the volume by the opposite of what Fusion's did: a
   face moved 2 mm the wrong way (25 mm³ on a body of about 1,000,000 mm³) was within the noise allowed. Golden check
   "opposite change".
+- A pattern or mirror finds the feature it repeats by its place in Fusion's timeline, not by its name: names repeat
+  (every component has its Extrude1), and the later of two features of one name was taken. A feature whose result is
+  taken from Fusion (frozen) is no longer remembered under the name its own try had: a later feature of the rebuild got
+  that name, and a pattern of the frozen one repeated the later one. Where such a pattern was switched off in Fusion,
+  no check could see it. Golden check "pattern seed" (FrozenSeed, SharedName).
+- A pipe, a sweep or a pattern along a path may run along a spline of the sketch. Golden case PipeAlongSpline.
 
 ## Documentation
 

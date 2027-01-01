@@ -574,6 +574,7 @@ def emit_sketch(step, out, ctx):
     seq = {"line": 0, "circle": 0, "arc": 0}
     prefix = {"line": "l", "circle": "c", "arc": "a"}
     ids = {}  # Fusion entity token -> SolidCraft curve id
+    spline_ids, splines = {}, 0   # the same for splines (s1, s2, both kinds of them): for paths only
     point_ids = {}  # Fusion point token -> SolidCraft point id ("l1.start", "c1.center")
     at = {}   # SolidCraft point id -> where it was drawn
     zero_lines = 0
@@ -644,6 +645,10 @@ def emit_sketch(step, out, ctx):
             else:
                 raise ValueError("no mapping")
             made += 1
+            if out[-1]["command"].startswith("sketch.spline."):
+                splines += 1
+                if c.get("token"):
+                    spline_ids[c["token"]] = "s{}".format(splines)
             if kind in seq:
                 seq[kind] += 1
                 cid = "{}{}".format(prefix[kind], seq[kind])
@@ -669,7 +674,7 @@ def emit_sketch(step, out, ctx):
         dict(sk, transform=sk["transform_local"]) if sk.get("transform_local") else sk)
     ctx.setdefault("curve_bounds", {})[sk.get("name")] = curve_bounds(curves)
     # Fusion curve token -> the engine's curve id, for a feature that names curves (a pipe's path)
-    ctx.setdefault("curve_ids", {})[sk.get("name")] = dict(ids)
+    ctx.setdefault("curve_ids", {})[sk.get("name")] = dict(ids, **spline_ids)
     ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
     # Sketch names repeat across components (every component has its Sketch1): the regions
     # found for an earlier sketch of the same name are not this one's.
@@ -4949,6 +4954,27 @@ def _mirror_plane_of_elements(x):
     return None
 
 
+def _features_of_input(it, ctx):
+    """The rebuild's features of the step a pattern or mirror repeats, or None. By the step's place
+    in the timeline where it was recorded: names repeat (every component has its Extrude1)."""
+    feats = ctx.get("sc_features") or {}
+    i = it.get("timeline_index")
+    return feats.get(i) if isinstance(i, int) else feats.get(it.get("name"))
+
+
+def _note_features(step, made, ctx):
+    """Which of the rebuild's features a step became, under its name and its place in the timeline.
+    `made` None: none, its result was taken from Fusion. 1 Jan: a hole that was built, did not
+    match and was frozen kept the name its try had; a later hole got that name, and a pattern of
+    the frozen hole repeated the later one."""
+    feats = ctx.setdefault("sc_features", {})
+    for k in (step.get("name"), step.get("index")):
+        if made:
+            feats[k] = made
+        else:
+            feats.pop(k, None)
+
+
 def _mirror_features(ie, ctx):
     """The rebuild's features a mirror of features repeats, or None if it mirrors no features."""
     items = (ie or {}).get("items") if isinstance(ie, dict) and ie.get("_") == "list" else None
@@ -4959,7 +4985,7 @@ def _mirror_features(ie, ctx):
         raise Skip("mirror of {} features is larger than what was recorded".format(ie["count"]))
     feats = []
     for it in items:
-        got = (ctx.get("sc_features") or {}).get(it.get("name"))
+        got = _features_of_input(it, ctx)
         if not it.get("name") or not got:
             raise Skip("mirror repeats {}, which is not in the rebuild".format(it.get("name") or "a feature"))
         feats.extend(got)
@@ -5207,7 +5233,7 @@ def _pattern_subject(x, ctx):
             nm = it.get("name")
             if not nm:
                 raise Skip("pattern repeats a feature whose name was not recorded (before schema 21)")
-            got = (ctx.get("sc_features") or {}).get(nm)
+            got = _features_of_input(it, ctx)
             if not got:
                 raise Skip("pattern repeats {}, which is not in the rebuild".format(nm))
             feats.extend(got)
@@ -5241,7 +5267,7 @@ def _faces_feature(items, x, ctx):
             hits.append(st)
     if len(hits) != 1:
         return None
-    return (ctx.get("sc_features") or {}).get(hits[0].get("name")) or None
+    return (ctx.get("sc_features") or {}).get(hits[0].get("index")) or None
 
 
 def _count_of(v):
@@ -6652,7 +6678,7 @@ def _switched_off(step, pos, places, cmds, ctx, cli):
         ctx["switched_off_cmds"] = list(earlier) + [off]
         ctx["built"], ctx["names"], ctx["groups"] = built, names, groups
         ctx["sc_tl_len"] = len(tl)
-        ctx.setdefault("sc_features", {})[step.get("name")] = names_off
+        _note_features(step, names_off, ctx)
         ctx.pop("switch_off_failed", None)
         rec = {k2: v for k2, v in detail.items()
                if k2 not in ("fallback", "fallbacks", "strict_ways", "kernel_ways", "faces_ways")}
@@ -8332,6 +8358,7 @@ def translate(doc, with_constraints=True, cli=None):
                 if err:
                     del cmds[mark:]
                     rec.update(status="build-failed", reason=err)
+                    _note_features(step, None, ctx)
                     if kind == "Sketch":
                         # a later feature must not reach for a sketch that is not in the script
                         nm = (step.get("sketch") or {}).get("name")
@@ -8352,7 +8379,7 @@ def translate(doc, with_constraints=True, cli=None):
                             ctx["sc_sketch"][nm] = sks[-1]
                     ctx["sc_tl_len"] = len(tl)
                     if made:
-                        ctx.setdefault("sc_features", {})[step.get("name")] = made
+                        _note_features(step, made, ctx)
                     if detail.get("drop_doubles"):
                         # A late import whose file holds the whole model: of the bodies that just
                         # came in, those that are bodies Fusion already had before this step are
@@ -8561,6 +8588,7 @@ def translate(doc, with_constraints=True, cli=None):
                 ctx["sc_tl_len"], ctx["built"], ctx["names"], ctx["groups"] = saved
             if use_frozen_state(step, cmds, mark, ctx, cli, rec):
                 checked_now = True
+                _note_features(step, None, ctx)
             elif undone:
                 ctx["sc_tl_len"], ctx["built"], ctx["names"], ctx["groups"] = undone
         if isinstance(step.get("bodies_after"), list):
