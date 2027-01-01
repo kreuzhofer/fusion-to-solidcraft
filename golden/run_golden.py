@@ -1328,6 +1328,64 @@ def case_pasted_two_bodies():
     return doc, 2 * vol, 6
 
 
+def case_captured_copies():
+    """A component of two blocks placed twice, then both copies dragged and the position captured
+    (a Snapshot step): the first moved 50 mm along X, the second turned a quarter about Z and
+    moved. A second Snapshot moves only the second copy, and back onto where the first one
+    stood. Each name is there once per copy, so a copy's bodies are told apart by their order."""
+    blocks = [("Body1", [0.0, 0.0, 0.0], [20.0, 10.0, 5.0], [20.0, 5.0, 2.5]),
+              ("Body2", [30.0, 0.0, 0.0], [40.0, 10.0, 15.0], [35.0, 10.0, 7.5])]
+
+    def at(x, y, z, quarter=False):
+        r = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0]] if quarter else [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        return r[0] + [x] + r[1] + [y] + [0.0, 0.0, 1.0, z, 0.0, 0.0, 0.0, 1.0]
+
+    def pair(m):
+        def pt(p):
+            return [sum(m[i * 4 + k] * p[k] for k in range(3)) + m[i * 4 + 3] for i in range(3)]
+        out = []
+        for name, lo, hi, pick in blocks:
+            a, b = pt(lo), pt(hi)
+            out.append({"name": name, "component": "Pair", "solid": True, "visible": True, "faces": 6,
+                        "volume_mm3": (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]),
+                        "center_of_mass": [(a[k] + b[k]) / 2 for k in range(3)], "pick": pt(pick),
+                        "bbox_mm": [[min(a[k], b[k]) for k in range(3)],
+                                    [max(a[k], b[k]) for k in range(3)]]})
+        return out
+
+    def cm(m):
+        return [v / 10.0 if k in (3, 7, 11) else v for k, v in enumerate(m)]
+
+    def captured(i, name, bodies):
+        return {"index": i, "name": name, "entity": "Snapshot", "suppressed": False,
+                "bodies_after": bodies, "x": {"props": {"type": "Snapshot", "name": name}}}
+    one, two = pair(at(0.0, 0.0, 0.0)), pair(at(0.0, 80.0, 0.0))
+    vol = sum(b["volume_mm3"] for b in one)
+    doc = design("CapturedCopies", [], [
+        {"index": 0, "name": "Pair:1", "entity": "Occurrence", "component": "Pair",
+         "full_path": "Pair:1", "bodies": 0, "bodies_after": [], "transform": cm(at(0.0, 0.0, 0.0))},
+        {"index": 1, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "parent_component": "Pair", "sketch": sketch_rect(20.0, 10.0), "bodies_after": []},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "parent_component": "Pair", "distance": {"expression": "5 mm", "value_mm": 5.0},
+         "operation": "3", "profiles": [{"sketch": "Sketch1", "point": [10.0, 5.0], "area_mm2": 200.0}],
+         "bodies_after": one[:1]},
+        {"index": 3, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "parent_component": "Pair", "sketch": sketch_rect(10.0, 10.0, "Sketch2", x0=30.0),
+         "bodies_after": one[:1]},
+        {"index": 4, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "parent_component": "Pair", "distance": {"expression": "15 mm", "value_mm": 15.0},
+         "operation": "3", "profiles": [{"sketch": "Sketch2", "point": [35.0, 5.0], "area_mm2": 100.0}],
+         "bodies_after": one},
+        {"index": 5, "name": "Pair:2", "entity": "Occurrence", "component": "Pair",
+         "full_path": "Pair:2", "bodies": 2, "bodies_after": one + two,
+         "transform": cm(at(0.0, 80.0, 0.0))},
+        captured(6, "Position1", pair(at(50.0, 0.0, 0.0)) + pair(at(-20.0, 30.0, 12.0, True))),
+        captured(7, "Position2", pair(at(50.0, 0.0, 0.0)) + pair(at(0.0, 0.0, 0.0)))])
+    doc["components"] = [{"name": "CapturedCopies"}, {"name": "Pair"}]
+    return doc, 2 * vol, 8
+
+
 def case_copy_placed_at_step():
     """The L-shaped bracket of PastedOccurrence placed again turned 37 degrees about Z and moved to
     (100, 50, 0) mm, then dragged elsewhere later (its last placement is turned 0 degrees at
@@ -3208,7 +3266,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
          case_chamfered_push_through_hole,
          case_moved_occurrence, case_captured_position, case_pasted_occurrence,
-         case_pasted_two_bodies,
+         case_pasted_two_bodies, case_captured_copies,
          case_chamfer_at_angle, case_fillet_of_a_face, case_fillet_given_face,
          case_tube_corner_rounds,
          case_fillet_two_bodies, case_rim_in_two_sets, case_chamfer_off_the_rim,
