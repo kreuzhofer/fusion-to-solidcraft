@@ -3404,6 +3404,49 @@ def clean_build_check():
     return bad
 
 
+def face_sketches_check():
+    """Two pockets drawn on the top face of a plate, each sketch at first a plane fixed in space:
+    both are put on the face, however long a build takes (the old way's time limit is set to
+    nothing here), and the pockets follow when the plate gets thicker. Then once more with the
+    first comparison said to differ, so the sketches are taken back and put on their faces one
+    at a time: an undo moves the numbers SolidCraft gives its features on, and the script must
+    still build from nothing."""
+    import timeline_to_solidcraft as t
+
+    def c(command, **params):
+        return {"command": command, "params": params}
+
+    def pocket(n, x):
+        return [c("sketch.create", plane={"origin": [0.0, 0.0, 10.0], "x_dir": [1.0, 0.0, 0.0],
+                                          "y_dir": [0.0, 1.0, 0.0]}),
+                c("sketch.line", closed=True, points=[[x, 5.0], [x + 10.0, 5.0], [x + 10.0, 15.0], [x, 15.0]]),
+                c("solid.extrude", sketch="Sketch{}".format(n), profiles=[0], distance="-4 mm", operation="cut")]
+    cmds = [c("parameters.add", name="thk", expression="10 mm"),
+            c("solid.box", length="60 mm", width="20 mm", height="thk", corner=[0, 0, 0], body_name="Body1")]
+    cmds += pocket(1, 5.0) + pocket(2, 40.0)
+    fails, budget, same = [], t.FACE_ATTACH_BUDGET_S, t._same_sig
+    for what, first in (("all at once", True), ("one at a time", False)):
+        left = [] if first else [False]
+        t.FACE_ATTACH_BUDGET_S = 0.0
+        t._same_sig = lambda a, b: left.pop() if left else same(a, b)
+        try:
+            new, stats = t.attach_faces(cmds, CLI)
+        finally:
+            t.FACE_ATTACH_BUDGET_S, t._same_sig = budget, same
+        vols = []
+        for thk in ("10 mm", "16 mm"):
+            tj = os.path.join(HERE, "_face_sketches.json")
+            with open(tj, "w", encoding="utf-8") as fh:
+                json.dump({"commands": new + [c("parameters.change", name="thk", expression=thk)]}, fh)
+            d, err = measure(tj)
+            vols.append(round(((d or {}).get("total") or {}).get("volume_mm3") or 0.0, 3))
+        ok = stats.get("attached") == 2 and not stats.get("in_session") and vols == [11200.0, 18400.0]
+        print("  {}: {} attached, {}: {}".format(what, stats.get("attached"), vols, "pass" if ok else "FAIL"))
+        if not ok:
+            fails.append(("face sketches, " + what, "{} {} {}".format(stats, vols, err)))
+    return fails
+
+
 def opposite_change_check():
     """A face moved the wrong way on a big body: the change is smaller than the measuring noise
     allowed on its volume, but it is the opposite of Fusion's."""
@@ -3985,6 +4028,9 @@ def main():
 
     print("\nother export check")
     failures.extend(other_export_check())
+
+    print("\nface sketches check")
+    failures.extend(face_sketches_check())
 
     print("\nopposite change check")
     failures.extend(opposite_change_check())

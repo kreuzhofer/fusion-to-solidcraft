@@ -147,6 +147,11 @@ Which designs are read:
   open. Golden check "other export".
 - A base feature with nothing in it (no body in its state, none in Fusion after it) is carried. Its STEP file has no
   solid, which SolidCraft refuses, and the step failed. Golden case EmptyBaseFeature.
+- Sketches are put on their faces (`attach_faces`) in one open design, which builds it twice and once more from nothing,
+  however many sketches it has; only a sketch that changes the bodies costs more. Until now each sketch took up to
+  eight builds of the whole design, and a design whose build takes more than 25 s was left out: 26 of the 78 designs of one library with such sketches, more on a busy
+  machine. Their sketches stayed fixed in space and did not follow a parameter. The checks are the same as before, and
+  the old way is kept for where an open design cannot do it. Golden check "face sketches".
 
 ## Documentation
 
