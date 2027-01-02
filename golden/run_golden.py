@@ -3529,6 +3529,111 @@ def clean_build_check():
     return bad
 
 
+def face_sketches_check():
+    """Two pockets drawn on the top face of a plate, each sketch at first a plane fixed in space:
+    both are put on the face, however long a build takes (the old way's time limit is set to
+    nothing here), and the pockets follow when the plate gets thicker. Then once more with the
+    first comparison said to differ, so the sketches are taken back and put on their faces one
+    at a time: an undo moves the numbers SolidCraft gives its features on, and the script must
+    still build from nothing. Last, the time runs out while the design is built again without a
+    sketch at fault: the one already found good stays on its face."""
+    import types
+    import timeline_to_solidcraft as t
+
+    def c(command, **params):
+        return {"command": command, "params": params}
+
+    def pocket(n, x):
+        return [c("sketch.create", plane={"origin": [0.0, 0.0, 10.0], "x_dir": [1.0, 0.0, 0.0],
+                                          "y_dir": [0.0, 1.0, 0.0]}),
+                c("sketch.line", closed=True, points=[[x, 5.0], [x + 10.0, 5.0], [x + 10.0, 15.0], [x, 15.0]]),
+                c("solid.extrude", sketch="Sketch{}".format(n), profiles=[0], distance="-4 mm", operation="cut")]
+    cmds = [c("parameters.add", name="thk", expression="10 mm"),
+            c("solid.box", length="60 mm", width="20 mm", height="thk", corner=[0, 0, 0], body_name="Body1")]
+    cmds += pocket(1, 5.0) + pocket(2, 40.0)
+    fails, budget, same = [], t.FACE_ATTACH_BUDGET_S, t._same_sig
+    for what, first in (("all at once", True), ("one at a time", False)):
+        left = [] if first else [False]
+        t.FACE_ATTACH_BUDGET_S = 0.0
+        t._same_sig = lambda a, b: left.pop() if left else same(a, b)
+        try:
+            new, stats = t.attach_faces(cmds, CLI)
+        finally:
+            t.FACE_ATTACH_BUDGET_S, t._same_sig = budget, same
+        vols = []
+        for thk in ("10 mm", "16 mm"):
+            tj = os.path.join(HERE, "_face_sketches.json")
+            with open(tj, "w", encoding="utf-8") as fh:
+                json.dump({"commands": new + [c("parameters.change", name="thk", expression=thk)]}, fh)
+            d, err = measure(tj)
+            vols.append(round(((d or {}).get("total") or {}).get("volume_mm3") or 0.0, 3))
+        ok = stats.get("attached") == 2 and not stats.get("in_session") and vols == [11200.0, 18400.0]
+        print("  {}: {} attached, {}: {}".format(what, stats.get("attached"), vols, "pass" if ok else "FAIL"))
+        if not ok:
+            fails.append(("face sketches, " + what, "{} {} {}".format(stats, vols, err)))
+
+    # the bodies as compared: right at the first mark; wrong at the end with the third sketch on
+    # its face and without it, so one from before the mark is at fault: the first alone is right
+    # at both marks, the first and second together are not. Then the clock is past the limit.
+    cmds = cmds[:2] + pocket(1, 5.0) + pocket(2, 40.0) + [
+        c("solid.box", length="5 mm", width="5 mm", height="5 mm", corner=[0, 50, 0], body_name="Spare"),
+        c("solid.remove", bodies=["Spare"])] + pocket(3, 22.0)
+    said, clock = [True, False, False, True, True, False], t.time
+    late = types.SimpleNamespace(**dict(vars(clock), time=lambda: clock.time() + (0.0 if said else 1e6)))
+    t.time, t._same_sig = late, lambda a, b: said.pop(0) if said else same(a, b)
+    try:
+        new, stats = t.attach_faces(cmds, CLI)
+    finally:
+        t.time, t._same_sig = clock, same
+    tj = os.path.join(HERE, "_face_sketches.json")
+    with open(tj, "w", encoding="utf-8") as fh:
+        json.dump({"commands": new}, fh)
+    d, err = measure(tj)
+    vol = round(((d or {}).get("total") or {}).get("volume_mm3") or 0.0, 3)
+    ok = stats.get("attached") == 1 and bool(stats.get("out_of_time")) and vol == 10800.0
+    print("  out of time: {} attached, {}: {}".format(stats.get("attached"), vol, "pass" if ok else "FAIL"))
+    if not ok:
+        fails.append(("face sketches, out of time", "{} {} {} left {}".format(stats, vol, err, said)))
+    return fails
+
+
+def slow_undo_check():
+    """An open design taken back from eight boxes to two: by undo where undo is fast; where each
+    undo takes longer than building again (40 s, stood in for by the clock), by a new design
+    after three. The bodies are the same either way."""
+    import types
+    import timeline_to_solidcraft as t
+    cmds = [{"command": "solid.box", "params": {"corner": [20 * i, 0, 0], "length": 10, "width": 10,
+                                                "height": 10 + i, "body_name": "Box{}".format(i)}}
+            for i in range(8)]
+    fails, real, clock = [], t.Session.call, t.time
+    for what, secs, want in (("fast", 0.0, (6, 0)), ("slow", 40.0, (3, 1))):
+        count, ahead = {"undo": 0, "new_design": 0}, [0.0]
+
+        def call(self, tool, args):
+            if tool in count:
+                count[tool] += 1
+            if tool == "undo":
+                ahead[0] += secs
+            return real(self, tool, args)
+        s = t.Session(CLI)
+        t.time = types.SimpleNamespace(**dict(vars(clock), time=lambda: clock.time() + ahead[0]))
+        t.Session.call = call
+        try:
+            s.build(cmds)
+            bodies, _tl, err = s.build(cmds[:2])
+        finally:
+            t.time, t.Session.call = clock, real
+            s.close()
+        vols = sorted(round(b["volume_mm3"], 3) for b in bodies or [])
+        ok = (count["undo"], count["new_design"]) == want and vols == [1000.0, 1100.0]
+        print("  {} undo: {} undone, {} built again, {}: {}".format(
+            what, count["undo"], count["new_design"], vols, "pass" if ok else "FAIL"))
+        if not ok:
+            fails.append(("slow undo, " + what, "{} {} {}".format(count, vols, err)))
+    return fails
+
+
 def pattern_seed_check():
     """What a pattern repeats is the step Fusion names, by its place in the timeline.
     FrozenSeed: Fusion's Extrude2 (recorded 4 mm deep, but its pocket is 9 mm) is frozen; the
@@ -4193,6 +4298,12 @@ def main():
 
     print("\nother export check")
     failures.extend(other_export_check())
+
+    print("\nface sketches check")
+    failures.extend(face_sketches_check())
+
+    print("\nslow undo check")
+    failures.extend(slow_undo_check())
 
     print("\npattern seed check")
     failures.extend(pattern_seed_check())

@@ -7107,7 +7107,7 @@ class Session(object):
         self.fresh()
 
     def fresh(self):
-        self.applied, self.undos, self.touched = [], [], []
+        self.applied, self.undos, self.touched, self.secs = [], [], [], []
         self.cache, self.stale, self.all_stale = {}, set(), False
         self.fps = [None]
         self.fps[0] = self.fingerprint()[0]
@@ -7221,28 +7221,38 @@ class Session(object):
         else:
             self.stale |= t
 
-    def back_to(self, k):
-        """Undo down to the first k commands. -> True, or False when undo did not get there"""
-        steps = 0
+    def back_to(self, k, or_again=False):
+        """Undo down to the first k commands. -> True, or False when undo did not get there
+
+        or_again: the caller applies the commands to a new design when this is False. Then undo
+        is given up where it would take longer than that (2 Jan: in a design of 2,400 bodies
+        each undo took 40 s after a heavy command; 500 of them would have taken 6 hours,
+        applying the commands again took 2 minutes)."""
+        steps, again, took = 0, sum(self.secs[:k]), []
         for i in range(len(self.applied) - 1, k - 1, -1):
             if self.undos[i] is None:
                 return False
             steps += self.undos[i]
             self.touch(i)
-        for _ in range(steps):
+        for left in range(steps, 0, -1):
+            if or_again and len(took) >= 3 and left * sum(took[-3:]) / 3.0 > again + 10.0:
+                return False
+            t0 = time.time()
             _r, err = self.call("undo", {})
             if err:
                 return False
+            took.append(time.time() - t0)
         if self.fingerprint()[0] != self.fps[k]:
             return False
-        del self.applied[k:], self.undos[k:], self.touched[k:], self.fps[k + 1:]
+        del self.applied[k:], self.undos[k:], self.touched[k:], self.secs[k:], self.fps[k + 1:]
         return True
 
     def apply(self, c):
         """One more command. -> None or the error, worded as the CLI words a script's"""
-        name = c.get("command") or ""
+        name, t0 = c.get("command") or "", time.time()
         before = self.fingerprint()
         res, err = self.ex(name, c.get("params") or {})
+        self.reply = res
         if err:
             if self.fingerprint()[0] != before[0]:
                 raise RuntimeError("a refused command left something behind")
@@ -7268,6 +7278,7 @@ class Session(object):
         self.applied.append(c)
         self.undos.append(n)
         self.touched.append(t)
+        self.secs.append(time.time() - t0)
         self.fps.append(after[0])
         self.touch(len(self.applied) - 1)
         return None
@@ -7277,7 +7288,7 @@ class Session(object):
         k = 0
         while k < len(self.applied) and k < len(cmds) and self.applied[k] == cmds[k]:
             k += 1
-        if k < len(self.applied) and not self.back_to(k):
+        if k < len(self.applied) and not self.back_to(k, or_again=True):
             _r, err = self.call("new_design", {})
             if err:
                 raise RuntimeError("new_design: " + err)
@@ -8762,6 +8773,8 @@ def translate(doc, with_constraints=True, cli=None):
 FACE_ATTACH = True
 FACE_ATTACH_BUDGET_S = 150
 FACE_ATTACH_MAX = 30
+FACE_ATTACH_OPEN_BUDGET_S = 3600   # the same pass in one open design (_attach_in_session)
+FACE_ATTACH_RESTARTS = 4
 
 
 def _dot(a, b):
@@ -8776,8 +8789,12 @@ def _body_sig(cli, cmds):
     d, err = _cli_json(cli, ["eval"], cmds)
     if err or not isinstance(d, dict):
         return None
+    return _sig_of(d.get("bodies"))
+
+
+def _sig_of(bodies):
     sig = []
-    for b in d.get("bodies") or []:
+    for b in bodies or []:
         bb = b.get("bbox") or {}
         sig.append((b.get("name"), b.get("volume_mm3") or 0.0, b.get("area_mm2") or 0.0,
                     list(bb.get("min") or []) + list(bb.get("max") or [])))
@@ -8814,8 +8831,265 @@ def _sketch_points(cmds, i, frame, limit=3):
     return pts[:limit]
 
 
+def _place_on_face(s, create, near, nth=0):
+    """In the open design `s`: the two commands that draw this sketch on the face of a body lying
+    in its plane, with its own frame kept, applied. -> (commands, None), or (None, why not) with
+    nothing applied. The nearest face, or from the second nearest on (`nth` 1)."""
+    fr = create["params"]["plane"]
+    xf, yf, of = fr["x_dir"], fr["y_dir"], fr.get("origin") or [0.0, 0.0, 0.0]
+    nf = _cross(xf, yf)
+    got, err = s.ex("inspect.measure", {"names_only": True})
+    if err:
+        return None, err[:200]
+    near = near or [list(of)]
+    mid = [sum(q[k] for q in near) / len(near) for k in range(3)]
+    faces = []
+    for name in [b["name"] for b in got.get("bodies") or []][:40]:
+        rb, err = s.ex("model.faces", {"body": name})
+        if err:
+            return None, err[:200]
+        for f in rb.get("faces") or []:
+            n, q = f.get("plane_normal"), f.get("point")
+            if not n or not q or _dot(n, nf) < 0.999999 or \
+                    abs(_dot([q[k] - of[k] for k in range(3)], nf)) > 1e-5:
+                continue
+            c = f.get("centroid") or q
+            faces.append((sum((c[k] - mid[k]) ** 2 for k in range(3)), rb.get("body"), f))
+    if not faces:
+        return None, "no face in the sketch's plane"
+    faces.sort(key=lambda t: t[0])
+    k, reason = len(s.applied), None
+    for _d, body, f in faces[nth:2]:
+        on = {"command": "sketch.create", "params": {
+            "plane": {"face": f["point"], "body": body, "index": f["index"]}, "project_edges": False}}
+        err = s.apply(on)
+        if err:
+            reason = re.sub(r"step \d+ ", "", err)[:200]
+            continue
+        reply = s.reply if isinstance(s.reply, dict) else {}
+        # by name: after an undo SolidCraft gives the next feature a new number, so the numbers of
+        # an open design are not those of the script built from nothing; its names are
+        sid = reply.get("name")
+        if [n for _i, n in s.fps[-1][0]].count(sid) != 1:
+            reason = "no name of its own"
+        elif reply.get("attachment") != "exact_face" or sid is None:
+            reason = "attachment: {}".format(reply.get("attachment"))
+        else:
+            res, err = s.ex("timeline.inspect", {"feature": sid})
+            try:
+                pl = res["definition"]["plane"]["plane"]
+                xa, ya, oa = pl["x_dir"], pl["y_dir"], pl["origin"]
+            except (KeyError, TypeError):
+                reason = "no plane in the reply"
+            else:
+                na = _cross(xa, ya)
+                d = [of[j] - oa[j] for j in range(3)]
+                if _dot(nf, na) < 0.999999 or abs(_dot(d, na)) > 1e-6:
+                    reason = "other side of the face" if _dot(nf, na) < 0 else "not this plane"
+                else:
+                    edit = {"command": "timeline.edit", "params": {"feature": sid, "set": {
+                        "plane.anchor.x_axis": [round(_dot(xf, xa), 12), round(_dot(xf, ya), 12)],
+                        "plane.anchor.coordinates": [round(_dot(d, xa), 9), round(_dot(d, ya), 9)]}}}
+                    err = s.apply(edit)
+                    if not err:
+                        return [on, edit], None
+                    reason = re.sub(r"step \d+ ", "", err)[:200]
+        if not s.back_to(k):
+            raise RuntimeError("a sketch tried on a face could not be taken back")
+    return None, reason
+
+
+def _attach_in_session(cmds, cli, cand, stats):
+    """The pass of attach_faces in one open design. 1 Jan: one script after the other, each sketch
+    took up to eight builds of the whole design, and a design whose build takes more than 25 s was
+    left out altogether: a third of those with sketches on faces, and which ones hung on how busy
+    the machine was. Here the design is built twice where every sketch can sit on its face, however
+    many there are; only those that change the bodies cost more.
+
+    First as it is, measured at every mark: before the first command after each sketch that
+    replaces or removes bodies, and at the end. Then again with every sketch on its face, measured
+    at the same marks. Where the bodies differ at a mark, the sketches since the mark before it
+    are put on their faces one at a time and those that change the bodies keep their plane; where
+    it is a sketch from further back, the design is built again with those the section uses one at
+    a time, and then without the ones at fault.
+    -> the commands, or None when the open design could not do it (the caller goes the old way)"""
+    t0 = time.time()
+    why, differs = {}, "bodies differ with it"     # sketch -> why it keeps its plane
+    at = {i: next((k for k in range(i + 1, len(cmds))
+                   if cmds[k]["command"] in ("file.insert_step", "solid.remove")), len(cmds)) for i in cand}
+    marks = sorted(set(at.values()) | {len(cmds)})
+    solid_from = next(i for i, c in enumerate(cmds) if not c["command"].startswith("sketch."))
+    end_session()      # the step checks are over; two open designs would hold the memory twice
+    s = Session(cli)
+    try:
+        want = {}
+        for m in marks:
+            bodies, _tl, err = s.build(cmds[:m])
+            if err:
+                return None
+            want[m] = _sig_of(bodies)
+        end = want[len(cmds)]
+        plain = set()          # sketches that keep their plane
+        second = set()         # sketches that do not belong on the nearest face
+        known = set()          # sketches found good on their face before the design was built again
+
+        def write(a, b, only=None):
+            """Commands a to b of the script, sketches on faces. -> (commands, {sketch: name}, ok)"""
+            made, on = [], {}
+            for i in range(a, b):
+                got = None
+                if i in at and i > solid_from and i not in plain and (only is None or i in only):
+                    got, no = _place_on_face(s, cmds[i],
+                                             _sketch_points(cmds, i, cmds[i]["params"]["plane"], 8),
+                                             1 if i in second else 0)
+                    if no:
+                        why[i] = no
+                    if got:
+                        on[i] = s.fps[-1][0][-1][1]
+                if not got:
+                    if s.apply(cmds[i]):
+                        return made, on, False
+                    got = [cmds[i]]
+                made.extend(got)
+            return made, on, True
+
+        def late():
+            return time.time() - t0 > FACE_ATTACH_OPEN_BUDGET_S
+
+        def afresh():
+            _r, err = s.call("new_design", {})
+            if err:
+                raise RuntimeError("new_design: " + err)
+            s.fresh()
+
+        def holds(upto, only):
+            """Built again up to a mark with these sketches on faces: the bodies of every mark?"""
+            afresh()
+            so_far, a = [], 0
+            for m in marks[:marks.index(upto) + 1]:
+                made, _on, ok = write(a, m, only)
+                so_far, a = so_far + made, m
+                if not ok:
+                    return False
+                bodies, _tl, err = s.build(so_far)
+                if err or not _same_sig(want[m], _sig_of(bodies)):
+                    return False
+            return True
+
+        for _try in range(FACE_ATTACH_RESTARTS + 1):
+            afresh()
+            new, held, a, again = [], {}, 0, False
+            for m in marks:
+                if late() and not stats.get("out_of_time"):
+                    # no more tries: what is known to be good stays, the rest keeps its plane
+                    stats["out_of_time"] = True
+                    for i in set(at) - known - plain:
+                        why.setdefault(i, "no time left")
+                    plain.update(set(at) - known)
+
+                def same(made):
+                    bodies, _tl, err = s.build(new + made)
+                    return not err and _same_sig(want[m], _sig_of(bodies))
+
+                def back():
+                    if s.build(new)[2]:
+                        raise RuntimeError("the script so far no longer builds")
+                made, on, ok = write(a, m)
+                if not (ok and same(made)):
+                    up = stats.get("out_of_time")
+                    # each of the section's sketches, also those after a command that was refused
+                    keep = {}
+                    mine = [i for i in range(a, m) if i in at and i > solid_from and i not in plain]
+                    alone = list(on) if ok and len(on) == 1 else []      # just tried
+                    for i in ([] if up else mine):
+                        # (also one that found no face: a sketch before it may have been at fault)
+                        if late():
+                            why.update((k, "no time left") for k in mine[mine.index(i):])
+                            break           # (the sketches not tried keep their plane)
+                        why.pop(i, None)
+                        for nth in ((1,) if i in alone or i in second else (0, 1)):
+                            if nth:
+                                second.add(i)
+                            back()
+                            made, on1, ok = write(a, m, set(keep) | {i})
+                            if i not in on1:
+                                if nth:
+                                    why[i] = differs      # the nearest face was one, and no other is
+                                break
+                            if ok and same(made):
+                                keep = on1
+                                break
+                            why[i] = differs
+                    plain.update(i for i in mine if i not in keep)
+                    back()
+                    made, on, ok = write(a, m, set(keep))
+                    if not (ok and same(made)):
+                        # not one of these: a sketch from before the last mark, used here
+                        text = json.dumps(cmds[a:m])
+                        far = [i for i, n in held.items() if json.dumps(n) in text] or list(held)
+                        if not far:
+                            return None
+                        for i in ([] if up else mine):     # tried on top of it: once more without
+                            plain.discard(i)
+                            why.pop(i, None)
+                        good = set(held) - set(far)
+                        for i in (sorted(far) if len(far) > 1 else []):
+                            if not late() and holds(m, good | {i}):
+                                good.add(i)
+                        why.update((i, differs) for i in set(far) - good)
+                        plain.update(set(far) - good)
+                        known = (known | good) - plain
+                        again = True
+                        break
+                new = new + made
+                held.update(on)
+                a = m
+            if not again:
+                break
+        else:
+            return None
+    finally:
+        s.close()
+    stats["tried"] = sum(1 for i in cand if i > solid_from)
+    stats["why_not"] = collections.Counter(why[i] for i in why if i not in held)
+    if not held:
+        return cmds
+    # the open design only speeds this up: the script must build the same bodies from nothing
+    if not _same_sig(end, _body_sig(cli, new)):
+        return None
+    stats["attached"] = len(held)
+    return new
+
+
 def attach_faces(cmds, cli):
     """-> (commands, {"tried", "attached", ...}). The commands are the input when nothing held."""
+    if not USE_SESSION:
+        return _attach_by_scripts(cmds, cli)
+    cand = [i for i, c in enumerate(cmds)
+            if c["command"] == "sketch.create" and isinstance((c.get("params") or {}).get("plane"), dict)
+            and "x_dir" in c["params"]["plane"] and "face" not in c["params"]["plane"]
+            and len(c["params"]) == 1]
+    if not cand or not any(not c["command"].startswith("sketch.") for c in cmds[:cand[-1]]):
+        return cmds, {"tried": 0, "attached": 0}
+    key = BUILD_CACHE.key("attach", cli, cmds) if BUILD_CACHE is not None else None
+    got = BUILD_CACHE.get(key) if key else None
+    if got is not None:
+        return got["cmds"], got["stats"]
+    stats, failed = {"tried": 0, "attached": 0}, "the bodies differ or a command is refused"
+    try:
+        new = _attach_in_session(cmds, cli, cand, stats)
+    except Exception as e:
+        new, failed = None, "{}: {}".format(type(e).__name__, e)[:200]
+    if new is None:
+        new, stats = _attach_by_scripts(cmds, cli)
+        stats["in_session"] = failed
+    elif key and not stats.get("out_of_time"):
+        BUILD_CACHE.put(key, {"cmds": new, "stats": stats})
+    return new, stats
+
+
+def _attach_by_scripts(cmds, cli):
+    """attach_faces without an open design: every look and every check is a script of its own."""
     stats = {"tried": 0, "attached": 0}
     cand = [i for i, c in enumerate(cmds)
             if c["command"] == "sketch.create" and isinstance((c.get("params") or {}).get("plane"), dict)
