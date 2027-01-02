@@ -147,6 +147,12 @@ Which designs are read:
   open. Golden check "other export".
 - A base feature with nothing in it (no body in its state, none in Fusion after it) is carried. Its STEP file has no
   solid, which SolidCraft refuses, and the step failed. Golden case EmptyBaseFeature.
+- A pattern or mirror finds the feature it repeats by its place in Fusion's timeline, not by its name: names repeat
+  (every component has its Extrude1), and the later of two features of one name was taken. A feature whose result is
+  taken from Fusion (frozen) is no longer remembered under the name its own try had: a later feature of the rebuild got
+  that name, and a pattern of the frozen one repeated the later one. Where such a pattern was switched off in Fusion,
+  no check could see it. Golden check "pattern seed" (FrozenSeed, SharedName).
+- A pipe, a sweep or a pattern along a path may run along a spline of the sketch. Golden case PipeAlongSpline.
 
 ## Documentation
 
