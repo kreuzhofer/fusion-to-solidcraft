@@ -3410,7 +3410,9 @@ def face_sketches_check():
     nothing here), and the pockets follow when the plate gets thicker. Then once more with the
     first comparison said to differ, so the sketches are taken back and put on their faces one
     at a time: an undo moves the numbers SolidCraft gives its features on, and the script must
-    still build from nothing."""
+    still build from nothing. Last, the time runs out while the design is built again without a
+    sketch at fault: the one already found good stays on its face."""
+    import types
     import timeline_to_solidcraft as t
 
     def c(command, **params):
@@ -3444,6 +3446,29 @@ def face_sketches_check():
         print("  {}: {} attached, {}: {}".format(what, stats.get("attached"), vols, "pass" if ok else "FAIL"))
         if not ok:
             fails.append(("face sketches, " + what, "{} {} {}".format(stats, vols, err)))
+
+    # the bodies as compared: right at the first mark; wrong at the end with the third sketch on
+    # its face and without it, so one from before the mark is at fault: the first alone is right
+    # at both marks, the first and second together are not. Then the clock is past the limit.
+    cmds = cmds[:2] + pocket(1, 5.0) + pocket(2, 40.0) + [
+        c("solid.box", length="5 mm", width="5 mm", height="5 mm", corner=[0, 50, 0], body_name="Spare"),
+        c("solid.remove", bodies=["Spare"])] + pocket(3, 22.0)
+    said, clock = [True, False, False, True, True, False], t.time
+    late = types.SimpleNamespace(**dict(vars(clock), time=lambda: clock.time() + (0.0 if said else 1e6)))
+    t.time, t._same_sig = late, lambda a, b: said.pop(0) if said else same(a, b)
+    try:
+        new, stats = t.attach_faces(cmds, CLI)
+    finally:
+        t.time, t._same_sig = clock, same
+    tj = os.path.join(HERE, "_face_sketches.json")
+    with open(tj, "w", encoding="utf-8") as fh:
+        json.dump({"commands": new}, fh)
+    d, err = measure(tj)
+    vol = round(((d or {}).get("total") or {}).get("volume_mm3") or 0.0, 3)
+    ok = stats.get("attached") == 1 and bool(stats.get("out_of_time")) and vol == 10800.0
+    print("  out of time: {} attached, {}: {}".format(stats.get("attached"), vol, "pass" if ok else "FAIL"))
+    if not ok:
+        fails.append(("face sketches, out of time", "{} {} {} left {}".format(stats, vol, err, said)))
     return fails
 
 
