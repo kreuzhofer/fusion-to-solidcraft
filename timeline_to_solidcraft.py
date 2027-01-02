@@ -8859,6 +8859,9 @@ def _attach_in_session(cmds, cli, cand, stats):
                 made.extend(got)
             return made, on, True
 
+        def late():
+            return time.time() - t0 > FACE_ATTACH_OPEN_BUDGET_S
+
         def afresh():
             _r, err = s.call("new_design", {})
             if err:
@@ -8883,10 +8886,12 @@ def _attach_in_session(cmds, cli, cand, stats):
             afresh()
             new, held, a, again = [], {}, 0, False
             for m in marks:
-                if time.time() - t0 > FACE_ATTACH_OPEN_BUDGET_S and not stats.get("out_of_time"):
+                if late() and not stats.get("out_of_time"):
                     # no more tries: what is known to be good stays, the rest keeps its plane
                     stats["out_of_time"] = True
-                    plain.update(i for i in at if i not in known)
+                    for i in set(at) - known - plain:
+                        why.setdefault(i, "no time left")
+                    plain.update(set(at) - known)
 
                 def same(made):
                     bodies, _tl, err = s.build(new + made)
@@ -8897,13 +8902,16 @@ def _attach_in_session(cmds, cli, cand, stats):
                         raise RuntimeError("the script so far no longer builds")
                 made, on, ok = write(a, m)
                 if not (ok and same(made)):
-                    late = stats.get("out_of_time")
+                    up = stats.get("out_of_time")
                     # each of the section's sketches, also those after a command that was refused
                     keep = {}
                     mine = [i for i in range(a, m) if i in at and i > solid_from and i not in plain]
                     alone = list(on) if ok and len(on) == 1 else []      # just tried
-                    for i in ([] if late else mine):
+                    for i in ([] if up else mine):
                         # (also one that found no face: a sketch before it may have been at fault)
+                        if late():
+                            why.update((k, "no time left") for k in mine[mine.index(i):])
+                            break           # (the sketches not tried keep their plane)
                         why.pop(i, None)
                         for nth in ((1,) if i in alone or i in second else (0, 1)):
                             if nth:
@@ -8927,12 +8935,12 @@ def _attach_in_session(cmds, cli, cand, stats):
                         far = [i for i, n in held.items() if json.dumps(n) in text] or list(held)
                         if not far:
                             return None
-                        for i in ([] if late else mine):   # tried on top of it: once more without
+                        for i in ([] if up else mine):     # tried on top of it: once more without
                             plain.discard(i)
                             why.pop(i, None)
                         good = set(held) - set(far)
                         for i in (sorted(far) if len(far) > 1 else []):
-                            if time.time() - t0 < FACE_ATTACH_OPEN_BUDGET_S and holds(m, good | {i}):
+                            if not late() and holds(m, good | {i}):
                                 good.add(i)
                         why.update((i, differs) for i in set(far) - good)
                         plain.update(set(far) - good)
