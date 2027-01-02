@@ -147,6 +147,12 @@ Which designs are read:
   open. Golden check "other export".
 - A base feature with nothing in it (no body in its state, none in Fusion after it) is carried. Its STEP file has no
   solid, which SolidCraft refuses, and the step failed. Golden case EmptyBaseFeature.
+- A pattern or mirror finds the feature it repeats by its place in Fusion's timeline, not by its name: names repeat
+  (every component has its Extrude1), and the later of two features of one name was taken. A feature whose result is
+  taken from Fusion (frozen) is no longer remembered under the name its own try had: a later feature of the rebuild got
+  that name, and a pattern of the frozen one repeated the later one. Where such a pattern was switched off in Fusion,
+  no check could see it. Golden check "pattern seed" (FrozenSeed, SharedName).
+- A pipe, a sweep or a pattern along a path may run along a spline of the sketch. Golden case PipeAlongSpline.
 - Sketches are put on their faces (`attach_faces`) in one open design, which builds it twice and once more from nothing,
   however many sketches it has; only a sketch that changes the bodies costs more. Until now each sketch took up to
   eight builds of the whole design, and a design whose build takes more than 25 s was left out: 26 of the 78 designs of
@@ -301,6 +307,12 @@ All from Fusion STEP exports, SolidCraft CLI 0.41.0; worth reporting upstream wi
   the component seen elsewhere in the timeline; where several fit (a body that looks the same
   turned), no turn is preferred. A Snapshot that moves no body is carried. Before, every
   Snapshot was taken from Fusion as a frozen state. Golden case CapturedPosition.
+  Where a component is placed several times, each copy is moved by itself (2 Jan): its bodies
+  have the same names in every copy and are told apart by their order, which Fusion keeps.
+  Copies that move alike are moved by one command. Before, a repeated name made the step fail.
+  Where several turns carry a block along the axes to its new place, one is taken: the result is
+  the same block. A component of several bodies turned by any other angle is placed by their
+  centres and points. Golden cases CapturedCopies and CapturedPlate.
 
 - An occurrence placed again (a component copied and pasted, or placed once more) is translated:
   its bodies are copies of bodies the design already has (same component, name, faces and

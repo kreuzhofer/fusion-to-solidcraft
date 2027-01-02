@@ -574,6 +574,7 @@ def emit_sketch(step, out, ctx):
     seq = {"line": 0, "circle": 0, "arc": 0}
     prefix = {"line": "l", "circle": "c", "arc": "a"}
     ids = {}  # Fusion entity token -> SolidCraft curve id
+    spline_ids, splines = {}, 0   # the same for splines (s1, s2, both kinds of them): for paths only
     point_ids = {}  # Fusion point token -> SolidCraft point id ("l1.start", "c1.center")
     at = {}   # SolidCraft point id -> where it was drawn
     zero_lines = 0
@@ -644,6 +645,10 @@ def emit_sketch(step, out, ctx):
             else:
                 raise ValueError("no mapping")
             made += 1
+            if out[-1]["command"].startswith("sketch.spline."):
+                splines += 1
+                if c.get("token"):
+                    spline_ids[c["token"]] = "s{}".format(splines)
             if kind in seq:
                 seq[kind] += 1
                 cid = "{}{}".format(prefix[kind], seq[kind])
@@ -669,7 +674,7 @@ def emit_sketch(step, out, ctx):
         dict(sk, transform=sk["transform_local"]) if sk.get("transform_local") else sk)
     ctx.setdefault("curve_bounds", {})[sk.get("name")] = curve_bounds(curves)
     # Fusion curve token -> the engine's curve id, for a feature that names curves (a pipe's path)
-    ctx.setdefault("curve_ids", {})[sk.get("name")] = dict(ids)
+    ctx.setdefault("curve_ids", {})[sk.get("name")] = dict(ids, **spline_ids)
     ctx.setdefault("sketch_cmds", {})[sk.get("name")] = list(out[first_cmd:])
     # Sketch names repeat across components (every component has its Sketch1): the regions
     # found for an earlier sketch of the same name are not this one's.
@@ -3963,62 +3968,118 @@ def occurrence_places(doc, turns_out=None):
     return places
 
 
+def _fills_its_box(b):
+    """Is the body a block along the axes: six faces and the volume of its box?"""
+    bb, vol = b.get("bbox_mm"), b.get("volume_mm3")
+    if not bb or not vol or b.get("faces") != 6:
+        return False
+    box = (bb[1][0] - bb[0][0]) * (bb[1][1] - bb[0][1]) * (bb[1][2] - bb[0][2])
+    return abs(box - vol) <= 1e-6 * vol
+
+
 def emit_snapshot(step, out, ctx):
     """A captured position (Snapshot): occurrences moved by hand and kept where they are. Each
     component whose bodies moved is moved by the one rigid motion that carries every body of it
     from where it stood before the step to where it stands after (centre of mass, a point on it,
     its box). The turns tried are those along the world axes and those between the component's
-    placements seen elsewhere in the timeline; a motion with another turn is not found."""
+    placements seen elsewhere in the timeline; a motion with another turn is not found.
+
+    2 Jan: a component placed several times has bodies of one name in each copy, and each copy
+    is moved by itself. Fusion keeps the order of its bodies through a captured position, so
+    the first "Body1" before is the first "Body1" after; a copy is the run of a component's
+    bodies up to the next one whose name the run has already. Blocks along the axes may fit
+    several turns, all with the same result: one is taken. A component of several bodies turned
+    by any other angle is placed by their centres and points."""
     before, after = ctx.get("fusion_bodies"), step.get("bodies_after")
     if not isinstance(after, list) or before is None:
         raise Skip("position capture without the bodies before and after it")
 
     def by(lst):
         d = {}
-        for b in lst:
+        for i, b in enumerate(lst):
             if isinstance(b, dict) and b.get("solid") is not False and b.get("name"):
-                d.setdefault((b.get("component"), b["name"]), []).append(b)
+                d.setdefault((b.get("component"), b["name"]), []).append(i)
         return d
     a, b = by(before), by(after)
-    if set(a) != set(b) or any(len(v) != 1 for v in list(a.values()) + list(b.values())):
+    if {k: len(v) for k, v in a.items()} != {k: len(v) for k, v in b.items()}:
         raise Skip("position capture changes which bodies there are")
-    comps = {}
-    for key in sorted(a, key=lambda k: (str(k[0]), k[1])):
-        x, y = a[key][0], b[key][0]
-        if not all(isinstance(q, list) and len(q) == 3 for q in (
-                x.get("center_of_mass"), y.get("center_of_mass"), x.get("pick"), y.get("pick"))):
+    partner = {i: j for key in a for i, j in zip(a[key], b[key])}
+    copies, current = {}, {}        # (component, number of the copy) -> [(body, where, moved)]
+    for i in sorted(partner):
+        x, y = before[i], after[partner[i]]
+        if not (_placed(x) and _placed(y)):
             raise Skip("position capture of a body without its centre of mass")
-        vx, vy = x.get("volume_mm3") or 0.0, y.get("volume_mm3") or 0.0
-        if abs(vx - vy) > 1e-6 * max(abs(vx), abs(vy), 1.0):
+        if not _same_vol(x, y):
             raise Skip("position capture changes a body")
-        moved = max(abs(x[k][i] - y[k][i]) for k in ("center_of_mass", "pick") for i in range(3)) > 1e-6
-        comps.setdefault(key[0], []).append((x, y, moved))
-    moves = []
-    for comp, lst in comps.items():
+        moved = max(abs(x[k][j] - y[k][j]) for k in ("center_of_mass", "pick") for j in range(3)) > 1e-6
+        comp = x.get("component")
+        n = current.setdefault(comp, 0)
+        if any(before[o]["name"] == x["name"] for o, _, _ in copies.get((comp, n)) or []):
+            n = current[comp] = n + 1
+        copies.setdefault((comp, n), []).append((i, y, moved))
+    moves, unsure, turns_of = [], [], {}
+    for comp, n in sorted(copies, key=lambda c: (str(c[0]), c[1])):
+        lst = sorted(copies[(comp, n)], key=lambda q: before[q[0]]["name"])
         if not any(m for _, _, m in lst):
             continue
         # A body that looks the same turned (a block with its centre and pick point on one
         # axis) fits several turns: then no turn, or the turn between two placements of the
         # component seen elsewhere, is taken, in that order.
-        seen = (ctx.get("occ_turns") or {}).get(comp) or []
-        likely = [AXIS_TURNS[0]]
-        for rb in seen:
-            for ra in seen + [AXIS_TURNS[0]]:
-                t = _m_mul(rb, _m_inv(ra))
-                if not any(_same_place(t, u) for u in likely):
-                    likely.append(t)
-        turns = likely + [t for t in AXIS_TURNS if not any(_same_place(t, u) for u in likely)]
-        fits = _rigid_fits([(x, y) for x, y, _ in lst], turns)
-        if len(fits) > 1 and any(_same_place(_turn_of(fits[0]), u) for u in likely):
-            fits = fits[:1]
-        if len(fits) != 1:
+        if comp not in turns_of:
+            seen = (ctx.get("occ_turns") or {}).get(comp) or []
+            likely = [AXIS_TURNS[0]]
+            for rb in seen:
+                for ra in seen + [AXIS_TURNS[0]]:
+                    t = _m_mul(rb, _m_inv(ra))
+                    if not any(_same_place(t, u) for u in likely):
+                        likely.append(t)
+            turns_of[comp] = likely, likely + [
+                t for t in AXIS_TURNS if not any(_same_place(t, u) for u in likely)]
+        likely, turns = turns_of[comp]
+        ends = [(before[i], y) for i, y, _ in lst]
+        fits = _rigid_fits(ends, turns)
+        if len(fits) > 1 and (any(_same_place(_turn_of(fits[0]), u) for u in likely)
+                              or all(_fills_its_box(x) and _fills_its_box(y) for x, y in ends)):
+            fits = fits[:1]         # (blocks along the axes: every turn that fits gives the same blocks)
+        if not fits and len(ends) > 1:
+            # turned by some other angle: with several bodies their centres and points fix it
+            hit = _copy_by_points([x for x, _ in ends], [y for _, y in ends],
+                                  [[k] for k in range(len(ends))], list(range(len(ends))), 0)
+            if hit:
+                fits = _rigid_fits(ends, [_turn_of(hit[0])], turned_box=True)
+        if not fits:
             raise Skip("the bodies of {} do not move together by one motion that was found".format(comp))
-        moves.append((comp, fits[0], [x["name"] for x, _, _ in lst]))
+        (moves if len(fits) == 1 else unsure).append((comp, fits, [i for i, _, _ in lst]))
+    sure = [f[0] for _, f, _ in moves]
+    for comp, fits, idx in unsure:
+        # several turns fit and none is likelier: the one motion that other copies make too
+        shared = [f for f in fits if any(_same_place(f, m) for m in sure)]
+        if len(shared) != 1:
+            raise Skip("the bodies of {} do not move together by one motion that was found".format(comp))
+        moves.append((comp, shared, idx))
     if not moves:
         return {"carried": True}
-    for comp, m, names in moves:
-        out.append({"command": "solid.move", "params": {
-            "bodies": [sb for n in names for sb in sc_bodies(n, ctx)], "matrix": [round(v, 12) for v in m]}})
+    pairs = getattr(ctx.get("names"), "pairs", None)
+    if not isinstance(pairs, list) or len(pairs) != len(before):
+        pairs = None
+    cmds = []                       # [matrix, rebuilt bodies]: copies that move alike in one command
+    for comp, fits, idx in moves:
+        m, built = [round(v, 12) for v in _m_orthonormal(fits[0])], []
+        for i in idx:
+            name = before[i]["name"]
+            if pairs and pairs[i]:
+                built.extend(pairs[i])
+            elif len(a[(comp, name)]) == 1:
+                built.extend(sc_bodies(name, ctx))
+            else:
+                raise Skip("a copy of body {} has no counterpart in the rebuild".format(name))
+        same = next((c for c in cmds if max(abs(p - q) for p, q in zip(c[0], m)) <= 1e-6), None)
+        if same:
+            same[1].extend(built)
+        else:
+            cmds.append([m, built])
+    for m, built in cmds:
+        out.append({"command": "solid.move", "params": {"bodies": built, "matrix": m}})
     return {"moved_components": [c for c, _, _ in moves]}
 
 
@@ -4949,6 +5010,27 @@ def _mirror_plane_of_elements(x):
     return None
 
 
+def _features_of_input(it, ctx):
+    """The rebuild's features of the step a pattern or mirror repeats, or None. By the step's place
+    in the timeline where it was recorded: names repeat (every component has its Extrude1)."""
+    feats = ctx.get("sc_features") or {}
+    i = it.get("timeline_index")
+    return feats.get(i) if isinstance(i, int) else feats.get(it.get("name"))
+
+
+def _note_features(step, made, ctx):
+    """Which of the rebuild's features a step became, under its name and its place in the timeline.
+    `made` None: none, its result was taken from Fusion. 1 Jan: a hole that was built, did not
+    match and was frozen kept the name its try had; a later hole got that name, and a pattern of
+    the frozen hole repeated the later one."""
+    feats = ctx.setdefault("sc_features", {})
+    for k in (step.get("name"), step.get("index")):
+        if made:
+            feats[k] = made
+        else:
+            feats.pop(k, None)
+
+
 def _mirror_features(ie, ctx):
     """The rebuild's features a mirror of features repeats, or None if it mirrors no features."""
     items = (ie or {}).get("items") if isinstance(ie, dict) and ie.get("_") == "list" else None
@@ -4959,7 +5041,7 @@ def _mirror_features(ie, ctx):
         raise Skip("mirror of {} features is larger than what was recorded".format(ie["count"]))
     feats = []
     for it in items:
-        got = (ctx.get("sc_features") or {}).get(it.get("name"))
+        got = _features_of_input(it, ctx)
         if not it.get("name") or not got:
             raise Skip("mirror repeats {}, which is not in the rebuild".format(it.get("name") or "a feature"))
         feats.extend(got)
@@ -5207,7 +5289,7 @@ def _pattern_subject(x, ctx):
             nm = it.get("name")
             if not nm:
                 raise Skip("pattern repeats a feature whose name was not recorded (before schema 21)")
-            got = (ctx.get("sc_features") or {}).get(nm)
+            got = _features_of_input(it, ctx)
             if not got:
                 raise Skip("pattern repeats {}, which is not in the rebuild".format(nm))
             feats.extend(got)
@@ -5241,7 +5323,7 @@ def _faces_feature(items, x, ctx):
             hits.append(st)
     if len(hits) != 1:
         return None
-    return (ctx.get("sc_features") or {}).get(hits[0].get("name")) or None
+    return (ctx.get("sc_features") or {}).get(hits[0].get("index")) or None
 
 
 def _count_of(v):
@@ -6657,7 +6739,7 @@ def _switched_off(step, pos, places, cmds, ctx, cli):
         ctx["switched_off_cmds"] = list(earlier) + [off]
         ctx["built"], ctx["names"], ctx["groups"] = built, names, groups
         ctx["sc_tl_len"] = len(tl)
-        ctx.setdefault("sc_features", {})[step.get("name")] = names_off
+        _note_features(step, names_off, ctx)
         ctx.pop("switch_off_failed", None)
         rec = {k2: v for k2, v in detail.items()
                if k2 not in ("fallback", "fallbacks", "strict_ways", "kernel_ways", "faces_ways")}
@@ -8365,6 +8447,7 @@ def translate(doc, with_constraints=True, cli=None):
                 if err:
                     del cmds[mark:]
                     rec.update(status="build-failed", reason=err)
+                    _note_features(step, None, ctx)
                     if kind == "Sketch":
                         # a later feature must not reach for a sketch that is not in the script
                         nm = (step.get("sketch") or {}).get("name")
@@ -8385,7 +8468,7 @@ def translate(doc, with_constraints=True, cli=None):
                             ctx["sc_sketch"][nm] = sks[-1]
                     ctx["sc_tl_len"] = len(tl)
                     if made:
-                        ctx.setdefault("sc_features", {})[step.get("name")] = made
+                        _note_features(step, made, ctx)
                     if detail.get("drop_doubles"):
                         # A late import whose file holds the whole model: of the bodies that just
                         # came in, those that are bodies Fusion already had before this step are
@@ -8594,6 +8677,7 @@ def translate(doc, with_constraints=True, cli=None):
                 ctx["sc_tl_len"], ctx["built"], ctx["names"], ctx["groups"] = saved
             if use_frozen_state(step, cmds, mark, ctx, cli, rec):
                 checked_now = True
+                _note_features(step, None, ctx)
             elif undone:
                 ctx["sc_tl_len"], ctx["built"], ctx["names"], ctx["groups"] = undone
         if isinstance(step.get("bodies_after"), list):

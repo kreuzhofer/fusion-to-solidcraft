@@ -1328,6 +1328,94 @@ def case_pasted_two_bodies():
     return doc, 2 * vol, 6
 
 
+def case_captured_copies():
+    """A component of two blocks placed twice, then both copies dragged and the position captured
+    (a Snapshot step): the first moved 50 mm along X, the second turned a quarter about Z and
+    moved. A second Snapshot moves only the second copy, and back onto where the first one
+    stood; a third turns it 25 degrees about the axis (1, 1, 1). Each name is there once per
+    copy, so a copy's bodies are told apart by their order."""
+    blocks = [("Body1", [0.0, 0.0, 0.0], [20.0, 10.0, 5.0], [20.0, 5.0, 2.5]),
+              ("Body2", [30.0, 0.0, 0.0], [40.0, 10.0, 15.0], [35.0, 10.0, 7.5])]
+
+    def at(x, y, z, quarter=False):
+        r = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0]] if quarter else [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        return r[0] + [x] + r[1] + [y] + [0.0, 0.0, 1.0, z, 0.0, 0.0, 0.0, 1.0]
+    c, s = math.cos(math.radians(25.0)), math.sin(math.radians(25.0)) / math.sqrt(3.0)
+    e, p, q = c + (1.0 - c) / 3.0, (1.0 - c) / 3.0 + s, (1.0 - c) / 3.0 - s
+    slanted = [e, q, p, 0.0, p, e, q, 90.0, q, p, e, 20.0, 0.0, 0.0, 0.0, 1.0]
+
+    def pair(m):
+        def pt(p):
+            return [sum(m[i * 4 + k] * p[k] for k in range(3)) + m[i * 4 + 3] for i in range(3)]
+        out = []
+        for name, lo, hi, pick in blocks:
+            ends = [pt([x, y, z]) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])]
+            out.append({"name": name, "component": "Pair", "solid": True, "visible": True, "faces": 6,
+                        "volume_mm3": (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]),
+                        "center_of_mass": pt([(lo[k] + hi[k]) / 2 for k in range(3)]), "pick": pt(pick),
+                        "bbox_mm": [[min(v[k] for v in ends) for k in range(3)],
+                                    [max(v[k] for v in ends) for k in range(3)]]})
+        return out
+
+    def cm(m):
+        return [v / 10.0 if k in (3, 7, 11) else v for k, v in enumerate(m)]
+
+    def captured(i, name, bodies):
+        return {"index": i, "name": name, "entity": "Snapshot", "suppressed": False,
+                "bodies_after": bodies, "x": {"props": {"type": "Snapshot", "name": name}}}
+    one, two = pair(at(0.0, 0.0, 0.0)), pair(at(0.0, 80.0, 0.0))
+    vol = sum(b["volume_mm3"] for b in one)
+    doc = design("CapturedCopies", [], [
+        {"index": 0, "name": "Pair:1", "entity": "Occurrence", "component": "Pair",
+         "full_path": "Pair:1", "bodies": 0, "bodies_after": [], "transform": cm(at(0.0, 0.0, 0.0))},
+        {"index": 1, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "parent_component": "Pair", "sketch": sketch_rect(20.0, 10.0), "bodies_after": []},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "parent_component": "Pair", "distance": {"expression": "5 mm", "value_mm": 5.0},
+         "operation": "3", "profiles": [{"sketch": "Sketch1", "point": [10.0, 5.0], "area_mm2": 200.0}],
+         "bodies_after": one[:1]},
+        {"index": 3, "name": "Sketch2", "entity": "Sketch", "suppressed": False,
+         "parent_component": "Pair", "sketch": sketch_rect(10.0, 10.0, "Sketch2", x0=30.0),
+         "bodies_after": one[:1]},
+        {"index": 4, "name": "Extrude2", "entity": "ExtrudeFeature", "suppressed": False,
+         "parent_component": "Pair", "distance": {"expression": "15 mm", "value_mm": 15.0},
+         "operation": "3", "profiles": [{"sketch": "Sketch2", "point": [35.0, 5.0], "area_mm2": 100.0}],
+         "bodies_after": one},
+        {"index": 5, "name": "Pair:2", "entity": "Occurrence", "component": "Pair",
+         "full_path": "Pair:2", "bodies": 2, "bodies_after": one + two,
+         "transform": cm(at(0.0, 80.0, 0.0))},
+        captured(6, "Position1", pair(at(50.0, 0.0, 0.0)) + pair(at(-20.0, 30.0, 12.0, True))),
+        captured(7, "Position2", pair(at(50.0, 0.0, 0.0)) + pair(at(0.0, 0.0, 0.0))),
+        captured(8, "Position3", pair(at(50.0, 0.0, 0.0)) + pair(slanted))])
+    doc["components"] = [{"name": "CapturedCopies"}, {"name": "Pair"}]
+    return doc, 2 * vol, 9
+
+
+def case_captured_plate():
+    """A flat plate stood on its edge and the position captured (a Snapshot step). Several turns
+    along the axes carry the plate there and all give the same plate; the step was refused
+    because no single one was found."""
+    def plate(lo, hi, pick):
+        return dict(solid("Body1", lo, hi, 40.0 * 20.0 * 2.0), component="Plate", faces=6, visible=True,
+                    center_of_mass=[(lo[k] + hi[k]) / 2 for k in range(3)], pick=pick)
+    flat = plate((0.0, 0.0, 0.0), (40.0, 20.0, 2.0), [20.0, 20.0, 1.0])
+    stood = plate((60.0, 5.0, 10.0), (62.0, 25.0, 50.0), [61.0, 25.0, 30.0])
+    one = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    doc = design("CapturedPlate", [], [
+        {"index": 0, "name": "Plate:1", "entity": "Occurrence", "component": "Plate",
+         "full_path": "Plate:1", "bodies": 0, "bodies_after": [], "transform": one},
+        {"index": 1, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+         "parent_component": "Plate", "sketch": sketch_rect(40.0, 20.0), "bodies_after": []},
+        {"index": 2, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+         "parent_component": "Plate", "distance": {"expression": "2 mm", "value_mm": 2.0},
+         "operation": "3", "profiles": [{"sketch": "Sketch1", "point": [20.0, 10.0], "area_mm2": 800.0}],
+         "bodies_after": [flat]},
+        {"index": 3, "name": "Position1", "entity": "Snapshot", "suppressed": False,
+         "bodies_after": [stood], "x": {"props": {"type": "Snapshot", "name": "Position1"}}}])
+    doc["components"] = [{"name": "CapturedPlate"}, {"name": "Plate"}]
+    return doc, 1600.0, 4
+
+
 def case_copy_placed_at_step():
     """The L-shaped bracket of PastedOccurrence placed again turned 37 degrees about Z and moved to
     (100, 50, 0) mm, then dragged elsewhere later (its last placement is turned 0 degrees at
@@ -2104,6 +2192,42 @@ def case_hollow_pipe():
                "inputs": {"path": {"_": "list", "type": "Path", "count": 2,
                                    "items": [piece("t1", "SketchLine"),
                                              piece("t2", "SketchArc")]}}}}])
+    return doc, vol, 2
+
+
+def case_pipe_along_spline():
+    """A round rod 2 mm across along a fitted spline, the parabola y = x^2/40 from x 0 to 40. The
+    sketch holds a line and a spline before it, so the path is the sketch's second spline."""
+    A, r = 40.0, 1.0
+    u = 2.0 * A / 40.0       # slope at the end; length of y = x^2/40
+    length = 10.0 * (u * math.sqrt(1 + u * u) + math.asinh(u))
+    vol = math.pi * r * r * length
+
+    def spline(tok, y0, n=33):
+        pts = [[A * k / (n - 1.0), (A * k / (n - 1.0)) ** 2 / 40.0 + y0] for k in range(n)]
+        return {"type": "fitted_spline", "construction": False, "token": tok,
+                "points": [pts[0], pts[n // 2], pts[-1]], "samples": pts}
+    sk = {"name": "Sketch1", "plane": {"name": "XY", "kind": "ConstructionPlane"},
+          "curves": [{"type": "line", "construction": False, "token": "t1",
+                      "start": [0.0, -20.0], "end": [40.0, -20.0]},
+                     spline("t2", -10.0), spline("t3", 0.0)],
+          "constraints": [], "dimensions": [], "profile_count": 0}
+    c, sn = 1 / math.sqrt(1 + u * u), u / math.sqrt(1 + u * u)
+    doc = design("PipeAlongSpline", [], [
+        {"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False, "sketch": sk,
+         "bodies_after": []},
+        {"index": 1, "name": "Pipe1", "entity": "PipeFeature", "suppressed": False, "operation": 3,
+         "bodies_after": [{"name": "Body1", "solid": True, "visible": True, "volume_mm3": vol,
+                           "bbox_mm": [[0.0, -r, -r], [A + r * sn, A + r * c, r]]}],
+         "x": {"props": {"type": "PipeFeature", "name": "Pipe1", "isHollow": False,
+                         "sectionType": 0, "operation": 3,
+                         "distanceOne": {"_": "parameter", "expression": "1", "value": 1.0},
+                         "sectionSize": {"_": "parameter", "expression": "2 mm", "value": 0.2}},
+               "body_count": 1,
+               "inputs": {"path": {"_": "list", "type": "Path", "count": 1, "items": [
+                   {"_": "object", "type": "PathEntity",
+                    "entity": {"_": "sketch_entity", "type": "SketchFittedSpline", "token": "t3",
+                               "sketch": "Sketch1"}}]}}}}])
     return doc, vol, 2
 
 
@@ -3208,7 +3332,7 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_torus_ring, case_offset_faces_two_bodies, case_press_pull_through_hole,
          case_chamfered_push_through_hole,
          case_moved_occurrence, case_captured_position, case_pasted_occurrence,
-         case_pasted_two_bodies,
+         case_pasted_two_bodies, case_captured_copies, case_captured_plate,
          case_chamfer_at_angle, case_fillet_of_a_face, case_fillet_given_face,
          case_tube_corner_rounds,
          case_fillet_two_bodies, case_rim_in_two_sets, case_chamfer_off_the_rim,
@@ -3234,7 +3358,8 @@ CASES = [case_rounded_plate, case_chamfered_block, case_shelled_box,
          case_shell_two_bodies, case_window_rim_straight_first,
          case_faces_moved_whole, case_faces_turned_not_moved, case_copy_placed_at_step,
          case_copy_nested_at_step,
-         case_switched_off_round, case_switched_off_too_big]
+         case_switched_off_round, case_switched_off_too_big,
+         case_pipe_along_spline]
 
 # Parameter changes that the rebuilt part must follow: (case, parameter, new expression, volume).
 REBUILDS = [
@@ -3506,6 +3631,89 @@ def slow_undo_check():
             what, count["undo"], count["new_design"], vols, "pass" if ok else "FAIL"))
         if not ok:
             fails.append(("slow undo, " + what, "{} {} {}".format(count, vols, err)))
+    return fails
+
+
+def pattern_seed_check():
+    """What a pattern repeats is the step Fusion names, by its place in the timeline.
+    FrozenSeed: Fusion's Extrude2 (recorded 4 mm deep, but its pocket is 9 mm) is frozen; the
+    Extrude3 after it then is the rebuild's own "Extrude2", and a switched-off pattern of Fusion's
+    Extrude2 must not repeat that one: it stays left out. SharedName: two cuts are both called
+    Extrude2, and a pattern repeats the first, smaller one."""
+    import timeline_to_solidcraft as t
+    W, H, T = 100.0, 40.0, 10.0
+
+    def body(v, faces):
+        return [{"name": "Body1", "solid": True, "visible": True, "volume_mm3": v, "faces": faces,
+                 "bbox_mm": [[0.0, 0.0, 0.0], [W, H, T]]}]
+
+    def cut(i, name, sk, x0, side, deep, after, **more):
+        return [{"index": i, "name": sk, "entity": "Sketch", "suppressed": False,
+                 "sketch": sketch_rect(side, side, name=sk, x0=x0, y0=4.0)},
+                dict({"index": i + 1, "name": name, "entity": "ExtrudeFeature", "suppressed": False,
+                      "distance": {"expression": "{:g} mm".format(deep), "value_mm": deep},
+                      "operation": "1", "profiles": [{"sketch": sk, "point": [x0 + side / 2, 4.0 + side / 2],
+                                                      "area_mm2": side * side}],
+                      "bodies_after": after}, **more)]
+
+    def pattern(i, seed, seed_at, off, after):
+        return {"index": i, "name": "R-Pattern1", "entity": "RectangularPatternFeature",
+                "suppressed": off, "bodies_after": after,
+                "x": {"props": {"type": "RectangularPatternFeature", "name": "R-Pattern1",
+                                "directionOne": {"_": "vector", "v": [0.0, 1.0, 0.0]},
+                                "distanceOne": {"_": "parameter", "expression": "20 mm", "value": 2.0},
+                                "quantityOne": {"_": "parameter", "expression": "2", "value": 2.0},
+                                "isSymmetricInDirectionOne": False, "patternDistanceType": 1},
+                      "body_count": 1, "faces": [], "face_count": 0,
+                      "inputs": {"inputEntities": {
+                          "_": "list", "type": "ObjectCollection", "count": 1,
+                          "items": [{"_": "object", "type": "ExtrudeFeature", "name": seed,
+                                     "timeline_index": seed_at}]}}}}
+    full = W * H * T
+    plate = [{"index": 0, "name": "Sketch1", "entity": "Sketch", "suppressed": False,
+              "sketch": sketch_rect(W, H)},
+             {"index": 1, "name": "Extrude1", "entity": "ExtrudeFeature", "suppressed": False,
+              "distance": {"expression": "10 mm", "value_mm": T}, "operation": "3",
+              "profiles": [{"sketch": "Sketch1", "point": [W / 2, H / 2], "area_mm2": W * H}],
+              "bodies_after": body(full, 6)}]
+    one, two = full - 8 * 8 * 9.0, full - 8 * 8 * 9.0 - 14 * 14 * 4.0
+    state = "FrozenSeed.base3.step"
+    frozen = plate + cut(2, "Extrude2", "Sketch2", 4.0, 8.0, 4.0, body(one, 11), state_step={
+        "file": state, "scope": "changed", "bodies": ["Body1"], "frozen": True}) + \
+        cut(4, "Extrude3", "Sketch3", 40.0, 14.0, 4.0, body(two, 16)) + \
+        [pattern(6, "Extrude2", 3, True, body(two, 16))]
+    a, b = full - 8 * 8 * 4.0, full - 8 * 8 * 4.0 - 14 * 14 * 4.0
+    shared = plate + cut(2, "Extrude2", "Sketch2", 4.0, 8.0, 4.0, body(a, 11)) + \
+        cut(4, "Extrude2", "Sketch3", 40.0, 14.0, 4.0, body(b, 16)) + \
+        [pattern(6, "Extrude2", 3, False, body(b - 8 * 8 * 4.0, 21))]
+
+    made = os.path.join(HERE, "_frozen_seed.json")
+    with open(made, "w", encoding="utf-8") as fh:
+        json.dump({"commands": [
+            {"command": "solid.box", "params": {"length": W, "width": H, "height": T,
+                                                "corner": [0, 0, 0], "body_name": "Body1"}},
+            {"command": "solid.box", "params": {"length": 8, "width": 8, "height": 9, "corner": [4, 4, 0],
+                                                "operation": "cut"}}]}, fh)
+    p = run([CLI, "run", made, "--out", os.path.join(HERE, state)])
+    if p.returncode:
+        return [("FrozenSeed", "no state file: " + (p.stderr or "")[-200:])]
+    fails = []
+    for name, steps, at, want in (("FrozenSeed", frozen, 3, ("frozen", "skipped")),
+                                  ("SharedName", shared, 3, ("translated", "translated"))):
+        tj = os.path.join(HERE, name + ".timeline.json")
+        with open(tj, "w", encoding="utf-8") as fh:
+            json.dump(design(name, [], steps), fh, indent=2)
+        r = t.one(tj, os.path.join(HERE, name + ".json"), CLI, True)
+        by = {s.get("index"): s for s in r.get("steps") or []}
+        got = (by[at].get("status"), by[6].get("status"))
+        why = by[6].get("switch_off_failed") or by[6].get("reason") or ""
+        ok = got == want and (want[1] != "skipped" or "not in the rebuild" in why) and \
+            (want[1] != "translated" or (by[6].get("lockstep") or {}).get("ok") is True)
+        if os.path.exists(os.path.join(HERE, name + ".sc")):
+            os.remove(os.path.join(HERE, name + ".sc"))
+        print("  {}: {}: {}".format(name, got, "pass" if ok else "FAIL"))
+        if not ok:
+            fails.append((name, "{}, expected {}: {}".format(got, want, why)))
     return fails
 
 
@@ -4096,6 +4304,9 @@ def main():
 
     print("\nslow undo check")
     failures.extend(slow_undo_check())
+
+    print("\npattern seed check")
+    failures.extend(pattern_seed_check())
 
     print("\nopposite change check")
     failures.extend(opposite_change_check())
