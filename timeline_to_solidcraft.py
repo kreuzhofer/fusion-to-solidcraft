@@ -7025,7 +7025,7 @@ class Session(object):
         self.fresh()
 
     def fresh(self):
-        self.applied, self.undos, self.touched = [], [], []
+        self.applied, self.undos, self.touched, self.secs = [], [], [], []
         self.cache, self.stale, self.all_stale = {}, set(), False
         self.fps = [None]
         self.fps[0] = self.fingerprint()[0]
@@ -7139,26 +7139,35 @@ class Session(object):
         else:
             self.stale |= t
 
-    def back_to(self, k):
-        """Undo down to the first k commands. -> True, or False when undo did not get there"""
-        steps = 0
+    def back_to(self, k, or_again=False):
+        """Undo down to the first k commands. -> True, or False when undo did not get there
+
+        or_again: the caller applies the commands to a new design when this is False. Then undo
+        is given up where it would take longer than that (2 Jan: in a design of 2,400 bodies
+        each undo took 40 s after a heavy command; 500 of them would have taken 6 hours,
+        applying the commands again took 2 minutes)."""
+        steps, again, took = 0, sum(self.secs[:k]), []
         for i in range(len(self.applied) - 1, k - 1, -1):
             if self.undos[i] is None:
                 return False
             steps += self.undos[i]
             self.touch(i)
-        for _ in range(steps):
+        for left in range(steps, 0, -1):
+            if or_again and len(took) >= 3 and left * sum(took[-3:]) / 3.0 > again + 10.0:
+                return False
+            t0 = time.time()
             _r, err = self.call("undo", {})
             if err:
                 return False
+            took.append(time.time() - t0)
         if self.fingerprint()[0] != self.fps[k]:
             return False
-        del self.applied[k:], self.undos[k:], self.touched[k:], self.fps[k + 1:]
+        del self.applied[k:], self.undos[k:], self.touched[k:], self.secs[k:], self.fps[k + 1:]
         return True
 
     def apply(self, c):
         """One more command. -> None or the error, worded as the CLI words a script's"""
-        name = c.get("command") or ""
+        name, t0 = c.get("command") or "", time.time()
         before = self.fingerprint()
         res, err = self.ex(name, c.get("params") or {})
         self.reply = res
@@ -7187,6 +7196,7 @@ class Session(object):
         self.applied.append(c)
         self.undos.append(n)
         self.touched.append(t)
+        self.secs.append(time.time() - t0)
         self.fps.append(after[0])
         self.touch(len(self.applied) - 1)
         return None
@@ -7196,7 +7206,7 @@ class Session(object):
         k = 0
         while k < len(self.applied) and k < len(cmds) and self.applied[k] == cmds[k]:
             k += 1
-        if k < len(self.applied) and not self.back_to(k):
+        if k < len(self.applied) and not self.back_to(k, or_again=True):
             _r, err = self.call("new_design", {})
             if err:
                 raise RuntimeError("new_design: " + err)

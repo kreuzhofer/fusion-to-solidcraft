@@ -3472,6 +3472,43 @@ def face_sketches_check():
     return fails
 
 
+def slow_undo_check():
+    """An open design taken back from eight boxes to two: by undo where undo is fast; where each
+    undo takes longer than building again (40 s, stood in for by the clock), by a new design
+    after three. The bodies are the same either way."""
+    import types
+    import timeline_to_solidcraft as t
+    cmds = [{"command": "solid.box", "params": {"corner": [20 * i, 0, 0], "length": 10, "width": 10,
+                                                "height": 10 + i, "body_name": "Box{}".format(i)}}
+            for i in range(8)]
+    fails, real, clock = [], t.Session.call, t.time
+    for what, secs, want in (("fast", 0.0, (6, 0)), ("slow", 40.0, (3, 1))):
+        count, ahead = {"undo": 0, "new_design": 0}, [0.0]
+
+        def call(self, tool, args):
+            if tool in count:
+                count[tool] += 1
+            if tool == "undo":
+                ahead[0] += secs
+            return real(self, tool, args)
+        s = t.Session(CLI)
+        t.time = types.SimpleNamespace(**dict(vars(clock), time=lambda: clock.time() + ahead[0]))
+        t.Session.call = call
+        try:
+            s.build(cmds)
+            bodies, _tl, err = s.build(cmds[:2])
+        finally:
+            t.time, t.Session.call = clock, real
+            s.close()
+        vols = sorted(round(b["volume_mm3"], 3) for b in bodies or [])
+        ok = (count["undo"], count["new_design"]) == want and vols == [1000.0, 1100.0]
+        print("  {} undo: {} undone, {} built again, {}: {}".format(
+            what, count["undo"], count["new_design"], vols, "pass" if ok else "FAIL"))
+        if not ok:
+            fails.append(("slow undo, " + what, "{} {} {}".format(count, vols, err)))
+    return fails
+
+
 def opposite_change_check():
     """A face moved the wrong way on a big body: the change is smaller than the measuring noise
     allowed on its volume, but it is the opposite of Fusion's."""
@@ -4056,6 +4093,9 @@ def main():
 
     print("\nface sketches check")
     failures.extend(face_sketches_check())
+
+    print("\nslow undo check")
+    failures.extend(slow_undo_check())
 
     print("\nopposite change check")
     failures.extend(opposite_change_check())

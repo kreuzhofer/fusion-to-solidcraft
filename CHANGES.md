@@ -154,6 +154,9 @@ Which designs are read:
   parameter. The checks are the same as before, and the old way is kept for where an open design cannot do it. After
   an hour no more sketches are tried: those already good stay on their faces, the others are reported as "no time
   left". Golden check "face sketches".
+- An open design is taken back to an earlier step by undo only where that is the faster way. After a heavy command in a
+  design of 2,400 bodies each undo took 40 s, and going back 500 steps would have taken hours; applying the commands
+  again to a new design took two minutes. Golden check "slow undo".
 
 ## Documentation
 
