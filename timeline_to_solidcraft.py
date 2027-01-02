@@ -3968,62 +3968,118 @@ def occurrence_places(doc, turns_out=None):
     return places
 
 
+def _fills_its_box(b):
+    """Is the body a block along the axes: six faces and the volume of its box?"""
+    bb, vol = b.get("bbox_mm"), b.get("volume_mm3")
+    if not bb or not vol or b.get("faces") != 6:
+        return False
+    box = (bb[1][0] - bb[0][0]) * (bb[1][1] - bb[0][1]) * (bb[1][2] - bb[0][2])
+    return abs(box - vol) <= 1e-6 * vol
+
+
 def emit_snapshot(step, out, ctx):
     """A captured position (Snapshot): occurrences moved by hand and kept where they are. Each
     component whose bodies moved is moved by the one rigid motion that carries every body of it
     from where it stood before the step to where it stands after (centre of mass, a point on it,
     its box). The turns tried are those along the world axes and those between the component's
-    placements seen elsewhere in the timeline; a motion with another turn is not found."""
+    placements seen elsewhere in the timeline; a motion with another turn is not found.
+
+    2 Jan: a component placed several times has bodies of one name in each copy, and each copy
+    is moved by itself. Fusion keeps the order of its bodies through a captured position, so
+    the first "Body1" before is the first "Body1" after; a copy is the run of a component's
+    bodies up to the next one whose name the run has already. Blocks along the axes may fit
+    several turns, all with the same result: one is taken. A component of several bodies turned
+    by any other angle is placed by their centres and points."""
     before, after = ctx.get("fusion_bodies"), step.get("bodies_after")
     if not isinstance(after, list) or before is None:
         raise Skip("position capture without the bodies before and after it")
 
     def by(lst):
         d = {}
-        for b in lst:
+        for i, b in enumerate(lst):
             if isinstance(b, dict) and b.get("solid") is not False and b.get("name"):
-                d.setdefault((b.get("component"), b["name"]), []).append(b)
+                d.setdefault((b.get("component"), b["name"]), []).append(i)
         return d
     a, b = by(before), by(after)
-    if set(a) != set(b) or any(len(v) != 1 for v in list(a.values()) + list(b.values())):
+    if {k: len(v) for k, v in a.items()} != {k: len(v) for k, v in b.items()}:
         raise Skip("position capture changes which bodies there are")
-    comps = {}
-    for key in sorted(a, key=lambda k: (str(k[0]), k[1])):
-        x, y = a[key][0], b[key][0]
-        if not all(isinstance(q, list) and len(q) == 3 for q in (
-                x.get("center_of_mass"), y.get("center_of_mass"), x.get("pick"), y.get("pick"))):
+    partner = {i: j for key in a for i, j in zip(a[key], b[key])}
+    copies, current = {}, {}        # (component, number of the copy) -> [(body, where, moved)]
+    for i in sorted(partner):
+        x, y = before[i], after[partner[i]]
+        if not (_placed(x) and _placed(y)):
             raise Skip("position capture of a body without its centre of mass")
-        vx, vy = x.get("volume_mm3") or 0.0, y.get("volume_mm3") or 0.0
-        if abs(vx - vy) > 1e-6 * max(abs(vx), abs(vy), 1.0):
+        if not _same_vol(x, y):
             raise Skip("position capture changes a body")
-        moved = max(abs(x[k][i] - y[k][i]) for k in ("center_of_mass", "pick") for i in range(3)) > 1e-6
-        comps.setdefault(key[0], []).append((x, y, moved))
-    moves = []
-    for comp, lst in comps.items():
+        moved = max(abs(x[k][j] - y[k][j]) for k in ("center_of_mass", "pick") for j in range(3)) > 1e-6
+        comp = x.get("component")
+        n = current.setdefault(comp, 0)
+        if any(before[o]["name"] == x["name"] for o, _, _ in copies.get((comp, n)) or []):
+            n = current[comp] = n + 1
+        copies.setdefault((comp, n), []).append((i, y, moved))
+    moves, unsure, turns_of = [], [], {}
+    for comp, n in sorted(copies, key=lambda c: (str(c[0]), c[1])):
+        lst = sorted(copies[(comp, n)], key=lambda q: before[q[0]]["name"])
         if not any(m for _, _, m in lst):
             continue
         # A body that looks the same turned (a block with its centre and pick point on one
         # axis) fits several turns: then no turn, or the turn between two placements of the
         # component seen elsewhere, is taken, in that order.
-        seen = (ctx.get("occ_turns") or {}).get(comp) or []
-        likely = [AXIS_TURNS[0]]
-        for rb in seen:
-            for ra in seen + [AXIS_TURNS[0]]:
-                t = _m_mul(rb, _m_inv(ra))
-                if not any(_same_place(t, u) for u in likely):
-                    likely.append(t)
-        turns = likely + [t for t in AXIS_TURNS if not any(_same_place(t, u) for u in likely)]
-        fits = _rigid_fits([(x, y) for x, y, _ in lst], turns)
-        if len(fits) > 1 and any(_same_place(_turn_of(fits[0]), u) for u in likely):
-            fits = fits[:1]
-        if len(fits) != 1:
+        if comp not in turns_of:
+            seen = (ctx.get("occ_turns") or {}).get(comp) or []
+            likely = [AXIS_TURNS[0]]
+            for rb in seen:
+                for ra in seen + [AXIS_TURNS[0]]:
+                    t = _m_mul(rb, _m_inv(ra))
+                    if not any(_same_place(t, u) for u in likely):
+                        likely.append(t)
+            turns_of[comp] = likely, likely + [
+                t for t in AXIS_TURNS if not any(_same_place(t, u) for u in likely)]
+        likely, turns = turns_of[comp]
+        ends = [(before[i], y) for i, y, _ in lst]
+        fits = _rigid_fits(ends, turns)
+        if len(fits) > 1 and (any(_same_place(_turn_of(fits[0]), u) for u in likely)
+                              or all(_fills_its_box(x) and _fills_its_box(y) for x, y in ends)):
+            fits = fits[:1]         # (blocks along the axes: every turn that fits gives the same blocks)
+        if not fits and len(ends) > 1:
+            # turned by some other angle: with several bodies their centres and points fix it
+            hit = _copy_by_points([x for x, _ in ends], [y for _, y in ends],
+                                  [[k] for k in range(len(ends))], list(range(len(ends))), 0)
+            if hit:
+                fits = _rigid_fits(ends, [_turn_of(hit[0])], turned_box=True)
+        if not fits:
             raise Skip("the bodies of {} do not move together by one motion that was found".format(comp))
-        moves.append((comp, fits[0], [x["name"] for x, _, _ in lst]))
+        (moves if len(fits) == 1 else unsure).append((comp, fits, [i for i, _, _ in lst]))
+    sure = [f[0] for _, f, _ in moves]
+    for comp, fits, idx in unsure:
+        # several turns fit and none is likelier: the one motion that other copies make too
+        shared = [f for f in fits if any(_same_place(f, m) for m in sure)]
+        if len(shared) != 1:
+            raise Skip("the bodies of {} do not move together by one motion that was found".format(comp))
+        moves.append((comp, shared, idx))
     if not moves:
         return {"carried": True}
-    for comp, m, names in moves:
-        out.append({"command": "solid.move", "params": {
-            "bodies": [sb for n in names for sb in sc_bodies(n, ctx)], "matrix": [round(v, 12) for v in m]}})
+    pairs = getattr(ctx.get("names"), "pairs", None)
+    if not isinstance(pairs, list) or len(pairs) != len(before):
+        pairs = None
+    cmds = []                       # [matrix, rebuilt bodies]: copies that move alike in one command
+    for comp, fits, idx in moves:
+        m, built = [round(v, 12) for v in _m_orthonormal(fits[0])], []
+        for i in idx:
+            name = before[i]["name"]
+            if pairs and pairs[i]:
+                built.extend(pairs[i])
+            elif len(a[(comp, name)]) == 1:
+                built.extend(sc_bodies(name, ctx))
+            else:
+                raise Skip("a copy of body {} has no counterpart in the rebuild".format(name))
+        same = next((c for c in cmds if max(abs(p - q) for p, q in zip(c[0], m)) <= 1e-6), None)
+        if same:
+            same[1].extend(built)
+        else:
+            cmds.append([m, built])
+    for m, built in cmds:
+        out.append({"command": "solid.move", "params": {"bodies": built, "matrix": m}})
     return {"moved_components": [c for c, _, _ in moves]}
 
 
